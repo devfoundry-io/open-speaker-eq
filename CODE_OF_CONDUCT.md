@@ -44,7 +44,7 @@ Los mantenedores del proyecto tienen el derecho y la responsabilidad de editar, 
 Si presencias o sufres un comportamiento que incumpla este Código de Conducta:
 
 1. Puedes reportar directamente el comentario o usuario abusivo mediante la herramienta integrada de **Report content** (en el menú `...` de cada comentario en GitHub).
-2. También puedes contactar al mantenedor del proyecto (`@devfoundry-io`) a través de un mensaje privado en **[Patreon (@devfoundry_io)](https://www.patreon.com/devfoundry_io)** o al correo de contacto del proyecto *(reemplaza esta línea con un correo dedicado si decides crear uno, por ejemplo `contacto@tudominio.com`)*.
+2. También puedes contactar al mantenedor del proyecto (`@devfoundry-io`) a través de un mensaje privado en **[Patreon (@devfoundry_io)](https://www.patreon.com/devfoundry_io)** o al correo de contacto del proyecto joelmonge804@gmail.com.
 
 Todos los reportes serán revisados con confidencialidad y respeto hacia la persona que denuncia.
 

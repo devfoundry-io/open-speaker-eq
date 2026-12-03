@@ -1,0 +1,6 @@
+{
+  "name": "Open Speaker EQ",
+  "description": "Ecualizador DSP de 10 bandas, filtro pasa-altos protector y limitador para bocinas Bluetooth genéricas.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,71 @@
+name: Validar base de datos de bocinas
+
+on:
+  push:
+    paths:
+      - "data/**"
+      - ".github/workflows/validate-data.yml"
+  pull_request:
+    paths:
+      - "data/**"
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Descargar repositorio
+        uses: actions/checkout@v4
+
+      - name: Configurar Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Instalar jsonschema
+        run: python -m pip install --no-cache-dir jsonschema
+
+      - name: Validar data/speakers.json contra data/schema.json y reglas éticas
+        run: |
+          python - << 'EOF'
+          import json
+          import re
+          import sys
+          from jsonschema import validate, ValidationError
+
+          with open("data/schema.json", "r", encoding="utf-8") as f:
+              schema = json.load(f)
+
+          with open("data/speakers.json", "r", encoding="utf-8") as f:
+              data = json.load(f)
+
+          try:
+              validate(instance=data, schema=schema)
+          except ValidationError as exc:
+              print(f"ERROR DE ESQUEMA: {exc.message}")
+              sys.exit(1)
+
+          seen_ids = set()
+          forbidden_clone_brand = re.compile(r"\bjbl\b", re.IGNORECASE)
+
+          for spk in data["speakers"]:
+              sid = spk["id"]
+              if sid in seen_ids:
+                  print(f"ERROR: ID duplicado '{sid}'")
+                  sys.exit(1)
+              seen_ids.add(sid)
+
+              specs = spk["specs"]
+              if specs["freq_min_hz"] >= specs["freq_max_hz"]:
+                  print(f"ERROR en {sid}: freq_min_hz debe ser menor que freq_max_hz")
+                  sys.exit(1)
+
+              # Regla estricta: prohibido usar marcas registradas en clones o perfiles genéricos
+              if spk.get("is_generic_category_profile", False) or spk.get("confidence_level") == "estimado":
+                  fields_to_check = [spk["model_name"], spk["brand"], *spk.get("model_aliases", [])]
+                  for text in fields_to_check:
+                      if forbidden_clone_brand.search(text):
+                          print(f"ERROR LEGAL en {sid}: No uses marca registrada ('JBL') en clones o perfiles genéricos: '{text}'")
+                          sys.exit(1)
+
+          print(f"OK: {len(data['speakers'])} perfiles validados correctamente.")
+          EOF

@@ -1,0 +1,416 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Open Speaker EQ — Protección y Ecualización DSP</title>
+  <meta name="description" content="Ecualizador DSP de 10 bandas, filtro pasa-altos protector y limitador para bocinas Bluetooth genéricas.">
+  <meta name="theme-color" content="#0b0f14">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="SpeakerEQ">
+  <link rel="manifest" href="./manifest.json">
+  <link rel="icon" type="image/svg+xml" href="./icons/icon-192.svg">
+  <link rel="stylesheet" href="./css/styles.css">
+</head>
+<body>
+  <!-- Barra superior fija (compacta <= 56px, 1 fila) -->
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a href="#top" class="brand-wordmark">Open Speaker EQ</a>
+      <div class="topbar-actions">
+        <button id="installPwaBtn" type="button" class="btn-secondary btn-compact" hidden>
+          Instalar PWA
+        </button>
+        <button id="abToggleBtn" type="button" class="btn-ab is-active" aria-pressed="true">
+          EQ: ACTIVADO
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main id="top" class="app-shell">
+    <!-- Columna izquierda: Selección de bocina, reproductor y transparencia -->
+    <section class="panel-column" aria-label="Configuración de bocina y fuente de audio">
+      <!-- 1. Buscador y selector de bocina -->
+      <article class="card">
+        <div class="card-header-row">
+          <h1 class="section-title">Perfil de Bocina</h1>
+          <button id="toggleManualBtn" type="button" class="btn-ghost" aria-expanded="false" aria-controls="manualSpeakerPanel">
+            Ingreso manual
+          </button>
+        </div>
+
+        <div class="field-group">
+          <label for="speakerSearchInput" class="field-label">Buscar modelo o tipo (incluye alias locales)</label>
+          <input
+            id="speakerSearchInput"
+            type="search"
+            class="text-input"
+            placeholder="Ej. Charge 3, Kimiso, GTS, trolley, torre..."
+            autocomplete="off"
+          >
+        </div>
+
+        <div class="field-group">
+          <label for="speakerSelect" class="field-label">Perfiles disponibles (<span id="speakerCount" class="tabular">3</span>)</label>
+          <select id="speakerSelect" class="select-input"></select>
+        </div>
+
+        <!-- Tarjeta de trazabilidad, confianza y advertencias -->
+        <div id="speakerInfoCard" class="info-box" aria-live="polite">
+          <div class="info-title-row">
+            <h2 id="infoModelName" class="info-title">Cargando perfil...</h2>
+          </div>
+          <p id="infoMetaLine" class="meta-line tabular"></p>
+          <p id="infoDataSource" class="info-text"></p>
+          <p id="infoPmpo" class="info-pmpo"></p>
+          <p id="infoNotes" class="info-notes"></p>
+        </div>
+
+        <!-- Panel desplegable de ingreso manual -->
+        <form id="manualSpeakerPanel" class="manual-form" hidden novalidate>
+          <h2 class="subsection-title">Ingresar bocina manualmente</h2>
+          <p class="help-text">
+            Usa solo potencia RMS real o estimada conservadora (nunca PMPO). En réplicas, usa nombres descriptivos sin marcas registradas.
+          </p>
+
+          <div class="form-grid-2">
+            <div class="field-group">
+              <label for="manualModelName" class="field-label">Nombre descriptivo</label>
+              <input id="manualModelName" type="text" class="text-input" placeholder="Ej. Bocina cilíndrica local 10W" required>
+            </div>
+            <div class="field-group">
+              <label for="manualBrand" class="field-label">Marca o etiqueta</label>
+              <input id="manualBrand" type="text" class="text-input" value="Genérica" required>
+            </div>
+          </div>
+
+          <div class="form-grid-2">
+            <div class="field-group">
+              <label for="manualFreqMin" class="field-label">Frec. mínima (Hz, 30–300)</label>
+              <input id="manualFreqMin" type="number" class="text-input tabular" min="30" max="300" step="5" value="90" required>
+            </div>
+            <div class="field-group">
+              <label for="manualFreqMax" class="field-label">Frec. máxima (Hz, 8k–24k)</label>
+              <input id="manualFreqMax" type="number" class="text-input tabular" min="8000" max="24000" step="500" value="15000" required>
+            </div>
+          </div>
+
+          <div class="form-grid-2">
+            <div class="field-group">
+              <label for="manualPowerRms" class="field-label">Potencia RMS real (W, 1–500)</label>
+              <input id="manualPowerRms" type="number" class="text-input tabular" min="1" max="500" step="1" value="10" required>
+            </div>
+            <div class="field-group">
+              <label for="manualImpedance" class="field-label">Impedancia (Ohmios, 2–16)</label>
+              <input id="manualImpedance" type="number" class="text-input tabular" min="2" max="16" step="1" value="4" required>
+            </div>
+          </div>
+
+          <div class="form-grid-2">
+            <div class="field-group">
+              <label for="manualDriverType" class="field-label">Tipo de altavoz</label>
+              <select id="manualDriverType" class="select-input">
+                <option value="full_range">Rango completo (1 vía)</option>
+                <option value="2_way_woofer_tweeter">2 vías (Woofer + Tweeter)</option>
+              </select>
+            </div>
+            <div class="field-group">
+              <label for="manualEnclosureType" class="field-label">Gabinete / Caja</label>
+              <select id="manualEnclosureType" class="select-input">
+                <option value="passive_radiator_compact">Compacto con radiador pasivo</option>
+                <option value="bass_reflex_plastic">Torre Bass-Reflex plástica</option>
+                <option value="bass_reflex_plastic_large">Cabina Trolley grande</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="field-group">
+            <label for="manualPmpoLabel" class="field-label">Texto PMPO de la caja (opcional, solo informativo)</label>
+            <input id="manualPmpoLabel" type="text" class="text-input" placeholder="Ej. Caja dice 2500W PMPO (ignorado en DSP)">
+          </div>
+
+          <div id="manualErrors" class="error-box" role="alert" hidden></div>
+
+          <div class="form-actions">
+            <button type="submit" class="btn-primary">Aplicar perfil manual</button>
+          </div>
+        </form>
+      </article>
+
+      <!-- 2. Reproductor local + Generadores acústicos -->
+      <article class="card">
+        <h2 class="section-title">Reproductor y Señales de Prueba</h2>
+
+        <div class="field-group">
+          <label for="audioFileInput" class="field-label">Archivo de audio local (MP3, WAV, FLAC)</label>
+          <input
+            id="audioFileInput"
+            type="file"
+            class="file-input"
+            accept=".mp3,.wav,.flac,audio/mpeg,audio/wav,audio/flac,audio/*"
+          >
+        </div>
+
+        <audio id="localAudioElement" preload="metadata"></audio>
+
+        <div class="player-bar">
+          <button id="playPauseBtn" type="button" class="btn-secondary" disabled>
+            Reproducir
+          </button>
+          <div class="player-track-meta">
+            <span id="trackTitle" class="track-name">Ningún archivo cargado</span>
+            <span id="trackTime" class="track-time tabular">00:00 / 00:00</span>
+          </div>
+        </div>
+
+        <div class="field-group">
+          <label for="trackSeekSlider" class="sr-only">Progreso de reproducción</label>
+          <input id="trackSeekSlider" type="range" class="horizontal-slider" min="0" max="100" step="0.5" value="0" disabled>
+        </div>
+
+        <div class="divider"></div>
+
+        <p class="field-label">Generadores acústicos internos</p>
+        <div class="generator-row">
+          <button id="pinkNoiseBtn" type="button" class="btn-secondary" aria-pressed="false">
+            Ruido Rosa
+          </button>
+          <button id="sineSweepBtn" type="button" class="btn-secondary" aria-pressed="false">
+            Barrido (40 Hz–16 kHz)
+          </button>
+        </div>
+        <div id="sweepReadoutRow" class="sweep-readout" aria-live="polite">
+          <span>Frecuencia actual del barrido:</span>
+          <strong id="sweepFreqValue" class="tabular">Detenido</strong>
+        </div>
+      </article>
+
+      <!-- 3. Transparencia obligatoria -->
+      <article class="card">
+        <h2 class="section-title">Transparencia y Alcance Real</h2>
+        <ul class="transparency-list">
+          <li><strong>Sin acceso al DSP interno de la bocina:</strong> No es posible reprogramar chips Bluetooth genéricos; la ecualización se aplica en este navegador antes de transmitir el audio.</li>
+          <li><strong>Alcance en Web (PWA):</strong> Por seguridad del navegador, solo se procesa el audio reproducido dentro de esta pestaña (MP3, WAV, FLAC o señales internas).</li>
+          <li><strong>Calibración con micrófono orientativa:</strong> Los micrófonos de celular atenúan graves profundos y la habitación altera la respuesta; por eso ignoramos frecuencias bajo 125 Hz.</li>
+          <li><strong>Teléfonos Xiaomi / HyperOS (Redmi 15C):</strong> Al usar la app Android nativa, desactiva <em>Xiaomi Sound / Dolby</em> en Ajustes de sonido para evitar doble procesamiento.</li>
+        </ul>
+      </article>
+    </section>
+
+    <!-- Columna derecha: Etapa DSP, Curva en Canvas, Sliders y Calibración -->
+    <section class="dsp-stage" aria-label="Procesador DSP y ecualizador de 10 bandas">
+      <!-- Barra de telemetría DSP y controles de protección -->
+      <article class="card">
+        <div class="telemetry-grid">
+          <div class="telemetry-cell">
+            <span class="telemetry-label">Pre-Ganancia Segura</span>
+            <strong id="preGainReadout" class="telemetry-value tabular">-3.0 dB · 0.708x</strong>
+          </div>
+          <div class="telemetry-cell">
+            <span class="telemetry-label">Corte Pasa-Altos (HPF)</span>
+            <strong id="hpfReadout" class="telemetry-value tabular">100 Hz · 24 dB/oct</strong>
+          </div>
+          <div class="telemetry-cell">
+            <span class="telemetry-label">Limitador Protector</span>
+            <strong id="limiterReadout" class="telemetry-value tabular">-3.0 dBFS · 20:1</strong>
+          </div>
+        </div>
+
+        <div class="protection-toolbar">
+          <div class="toggle-group">
+            <label class="switch-label" for="hpfToggle">
+              <input id="hpfToggle" type="checkbox" checked>
+              <span>HPF 24 dB/oct activo</span>
+            </label>
+            <label class="switch-label" for="limiterToggle">
+              <input id="limiterToggle" type="checkbox" checked>
+              <span>Limitador activo</span>
+            </label>
+          </div>
+          <button id="exportJsonBtn" type="button" class="btn-primary">
+            Exportar JSON para GitHub
+          </button>
+        </div>
+
+        <!-- Gráfico Canvas en tiempo real -->
+        <div class="canvas-wrapper">
+          <canvas
+            id="eqCurveCanvas"
+            data-testid="eq-curve-canvas"
+            width="900"
+            height="280"
+            aria-label="Curva de respuesta en frecuencia del ecualizador DSP de 20 Hz a 20 kHz"
+          ></canvas>
+        </div>
+      </article>
+
+      <!-- Presets y perfiles guardados en localStorage y cuenta Google -->
+      <article class="card">
+        <div class="card-header-row">
+          <h2 class="section-title">Presets y Perfiles Guardados</h2>
+          <button id="resetBandsBtn" type="button" class="btn-ghost">
+            Restablecer ajustes manuales
+          </button>
+        </div>
+
+        <div id="cloudSyncSection" class="account-sync-bar" hidden>
+          <div class="account-sync-meta">
+            <span id="accountUserLabel" class="account-user-label">Inicia sesión con Google para guardar tus perfiles y bocinas personalizadas en tu cuenta.</span>
+            <span id="accountStatusMsg" class="account-status-msg" aria-live="polite" hidden></span>
+          </div>
+          <div class="account-sync-actions">
+            <button id="googleSignInBtn" type="button" class="btn-secondary btn-compact">
+              Iniciar sesión con Google
+            </button>
+            <button id="googleSignOutBtn" type="button" class="btn-ghost btn-compact" hidden>
+              Cerrar sesión
+            </button>
+          </div>
+        </div>
+
+        <div id="presetButtonsRow" class="preset-row" role="group" aria-label="Presets acústicos">
+          <button type="button" class="preset-btn is-selected" data-preset="flat_target">Corrección Base</button>
+          <button type="button" class="preset-btn" data-preset="music">Música Balanceada</button>
+          <button type="button" class="preset-btn" data-preset="voice">Voz / Podcast</button>
+          <button type="button" class="preset-btn" data-preset="cinema">Cine / Diálogos</button>
+          <button type="button" class="preset-btn" data-preset="bass_safe">Graves Seguros</button>
+        </div>
+
+        <div class="save-profile-row">
+          <label for="customProfileName" class="sr-only">Nombre del perfil personalizado</label>
+          <input
+            id="customProfileName"
+            type="text"
+            class="text-input"
+            placeholder="Nombre para guardar ajuste (ej. Sala noche)"
+            maxlength="60"
+          >
+          <button id="saveProfileBtn" type="button" class="btn-secondary">
+            Guardar perfil
+          </button>
+        </div>
+
+        <div id="savedProfilesContainer" class="saved-profiles-list" aria-live="polite"></div>
+      </article>
+
+      <!-- 10 Sliders verticales táctiles + Graves / Agudos / Ancho Estéreo -->
+      <article class="card">
+        <h2 class="section-title">Ecualizador de 10 Bandas ISO (Q = 1.414)</h2>
+        <div id="eqSlidersGrid" class="eq-faders-grid" role="group" aria-label="Controles de ganancia por banda"></div>
+
+        <div class="divider"></div>
+
+        <div class="shelves-grid">
+          <div class="shelf-control">
+            <div class="shelf-header">
+              <label for="bassShelfSlider" class="field-label">Graves extra (140 Hz)</label>
+              <span id="bassShelfValue" class="shelf-value tabular">0.0 dB</span>
+            </div>
+            <input id="bassShelfSlider" type="range" class="horizontal-slider" min="-6" max="6" step="0.5" value="0">
+          </div>
+
+          <div class="shelf-control">
+            <div class="shelf-header">
+              <label for="trebleShelfSlider" class="field-label">Agudos extra (6000 Hz)</label>
+              <span id="trebleShelfValue" class="shelf-value tabular">0.0 dB</span>
+            </div>
+            <input id="trebleShelfSlider" type="range" class="horizontal-slider" min="-6" max="6" step="0.5" value="0">
+          </div>
+
+          <div class="shelf-control">
+            <div class="shelf-header">
+              <label for="stereoWidthSlider" class="field-label">Ancho Estéreo (Mid-Side)</label>
+              <span id="stereoWidthValue" class="shelf-value tabular">100%</span>
+            </div>
+            <input id="stereoWidthSlider" type="range" class="horizontal-slider" min="50" max="150" step="5" value="100">
+          </div>
+        </div>
+      </article>
+
+      <!-- Calibración orientativa con micrófono -->
+      <article class="card">
+        <div class="card-header-row">
+          <h2 class="section-title">Calibración Orientativa con Micrófono</h2>
+          <button id="clearMicOffsetsBtn" type="button" class="btn-ghost" hidden>
+            Quitar ajuste de mic
+          </button>
+        </div>
+
+        <p class="help-text">
+          Coloca el teléfono a ~60 cm frente a la bocina en un cuarto silencioso. Se emitirá Ruido Rosa durante 4 segundos con la referencia centrada en 500 Hz–2 kHz.
+          <strong>Las bandas por debajo de 125 Hz se ignoran automáticamente</strong> y las correcciones se limitan al 50% con tope de ±4.5 dB.
+        </p>
+
+        <div class="mic-actions">
+          <button id="startMicCalBtn" type="button" class="btn-primary">
+            Iniciar calibración (4 s)
+          </button>
+          <button id="cancelMicCalBtn" type="button" class="btn-secondary" hidden>
+            Cancelar medición
+          </button>
+        </div>
+
+        <div id="micProgressWrapper" class="mic-progress-box" hidden>
+          <div class="mic-progress-track">
+            <div id="micProgressFill" class="mic-progress-fill"></div>
+          </div>
+          <span id="micStatusText" class="help-text tabular">Midiendo...</span>
+        </div>
+
+        <div id="micResultBox" class="info-box" aria-live="polite" hidden></div>
+      </article>
+    </section>
+  </main>
+
+  <footer class="app-footer">
+    <p>Open Speaker EQ · Código bajo licencia MIT · Base de datos comunitaria bajo licencia CC BY 4.0</p>
+  </footer>
+
+  <!-- Modal: Exportar JSON para GitHub -->
+  <dialog id="exportJsonModal" class="modal-dialog" aria-labelledby="exportModalTitle">
+    <div class="modal-card">
+      <div class="card-header-row">
+        <h2 id="exportModalTitle" class="section-title">Exportar JSON para GitHub</h2>
+        <button id="closeExportModalBtn" type="button" class="btn-ghost" aria-label="Cerrar ventana de exportación">
+          Cerrar
+        </button>
+      </div>
+      <p class="help-text">
+        Copia este JSON y pégalo en un nuevo Issue usando la plantilla <code>agregar-bocina.md</code> junto con 2 fotos reales de tu bocina.
+      </p>
+      <label for="exportJsonTextarea" class="sr-only">Contenido JSON exportado</label>
+      <textarea id="exportJsonTextarea" class="json-textarea tabular" readonly rows="14"></textarea>
+      <div class="modal-actions">
+        <button id="copyExportJsonBtn" type="button" class="btn-primary">Copiar JSON</button>
+        <button id="downloadExportJsonBtn" type="button" class="btn-secondary">Descargar .json</button>
+      </div>
+      <p id="exportCopyStatus" class="help-text" aria-live="polite"></p>
+    </div>
+  </dialog>
+
+  <!-- Modal: Instrucciones de instalación iOS Safari -->
+  <dialog id="iosInstallModal" class="modal-dialog" aria-labelledby="iosModalTitle">
+    <div class="modal-card">
+      <div class="card-header-row">
+        <h2 id="iosModalTitle" class="section-title">Instalar en iPhone / iPad</h2>
+        <button id="closeIosModalBtn" type="button" class="btn-ghost" aria-label="Cerrar guía de instalación iOS">
+          Cerrar
+        </button>
+      </div>
+      <ol class="ios-steps">
+        <li>Toca el botón <strong>Compartir</strong> en la barra inferior de Safari.</li>
+        <li>Desplázate hacia abajo y selecciona <strong>Agregar a inicio</strong>.</li>
+        <li>Confirma tocando <strong>Agregar</strong> para usar la app sin conexión.</li>
+      </ol>
+    </div>
+  </dialog>
+
+  <script src="./js/eqCalculator.js"></script>
+  <script src="./js/audioEngine.js"></script>
+  <script src="./js/micCalibrator.js"></script>
+  <script src="./js/app.js"></script>
+</body>
+</html>

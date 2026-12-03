@@ -1,0 +1,90 @@
+{
+  "schema_version": "1.0.0",
+  "license": "CC-BY-4.0",
+  "updated_at": "2026-12-03",
+  "speakers": [
+    {
+      "id": "cat-compact-passive-radiator",
+      "model_name": "Bocina portátil compacta con radiadores pasivos (ej. tipo Charge 3 genérica)",
+      "brand": "Genérica (Categoría Base)",
+      "category": "compact_portable",
+      "is_generic_category_profile": true,
+      "confidence_level": "estimado",
+      "data_source": "Estimación acústica comunitaria para gabinetes portátiles compactos de plástico con radiadores pasivos laterales (sin ficha oficial verificada).",
+      "claimed_pmpo_label": "Etiquetas comerciales comunes: 20W–50W (a menudo copian fichas ajenas)",
+      "model_aliases": [
+        "Bocina tipo Charge 3 (genérica)",
+        "Clon tipo Charge 3+",
+        "Clon tipo Charge 3 Mini",
+        "Bocina cilíndrica Bluetooth con radiadores laterales"
+      ],
+      "specs": {
+        "freq_min_hz": 100,
+        "freq_max_hz": 14000,
+        "impedance_ohms": 4,
+        "power_rms_watts": 6,
+        "power_peak_watts": 10,
+        "sensitivity_db": null,
+        "driver_type": "full_range",
+        "enclosure_type": "passive_radiator_compact"
+      },
+      "connections": ["bluetooth", "aux", "usb", "microsd"],
+      "notes": "Las cajas falsas o réplicas suelen copiar especificaciones originales (65 Hz–20 kHz, 2x50 mm, 20 W RMS) sin cumplirlas físicamente. Este perfil protege los conos pequeños cortando subgraves bajo 100 Hz y suavizando resonancias plásticas en 250 Hz y estridencia en 2–4 kHz."
+    },
+    {
+      "id": "cat-tower-subwoofer",
+      "model_name": "Torre de sonido económica con subwoofer (genérica)",
+      "brand": "Genérica (Categoría Base)",
+      "category": "tower_subwoofer",
+      "is_generic_category_profile": true,
+      "confidence_level": "estimado",
+      "data_source": "Estimación acústica comunitaria para torres multimedia económicas de gabinete plástico Bass-Reflex vendidas en El Salvador y Latinoamérica.",
+      "claimed_pmpo_label": "Etiquetas comerciales comunes: 1500W–5000W PMPO (marketing, ignorado en DSP)",
+      "model_aliases": [
+        "Torre Bluetooth con luces LED y radio FM",
+        "Torre estilo Kimiso KMS (sin ficha verificada)",
+        "Torre estilo GTS con subwoofer (sin ficha verificada)",
+        "Torre Single Electronics / Multimedia Speaker System"
+      ],
+      "specs": {
+        "freq_min_hz": 65,
+        "freq_max_hz": 16000,
+        "impedance_ohms": 4,
+        "power_rms_watts": 20,
+        "power_peak_watts": 35,
+        "sensitivity_db": null,
+        "driver_type": "2_way_woofer_tweeter",
+        "enclosure_type": "bass_reflex_plastic"
+      },
+      "connections": ["bluetooth", "aux", "usb", "microsd", "fm", "mic_in"],
+      "notes": "Las cifras PMPO impresas en cajas locales son publicidad y no representan potencia real. Se estima un amplificador Clase D de ~20 W RMS totales con tendencia a resonar en 250 Hz y presentar agudos duros alrededor de 4 kHz."
+    },
+    {
+      "id": "cat-party-trolley",
+      "model_name": "Bocina portátil grande tipo trolley de fiesta (genérica)",
+      "brand": "Genérica (Categoría Base)",
+      "category": "party_trolley",
+      "is_generic_category_profile": true,
+      "confidence_level": "estimado",
+      "data_source": "Estimación acústica comunitaria para cabinas portátiles grandes con ruedas y batería interna de 8 a 12 pulgadas (sin ficha técnica verificada).",
+      "claimed_pmpo_label": "Etiquetas comerciales comunes: 3000W–10000W PMPO (marketing, ignorado en DSP)",
+      "model_aliases": [
+        "Bocina tipo trolley con ruedas y asa",
+        "Bocina grande estilo Hopestar fiesta (sin ficha verificada)",
+        "Karaoke Speaker / Wireless Party Speaker"
+      ],
+      "specs": {
+        "freq_min_hz": 55,
+        "freq_max_hz": 16500,
+        "impedance_ohms": 4,
+        "power_rms_watts": 35,
+        "power_peak_watts": 60,
+        "sensitivity_db": null,
+        "driver_type": "2_way_woofer_tweeter",
+        "enclosure_type": "bass_reflex_plastic_large"
+      },
+      "connections": ["bluetooth", "aux", "usb", "mic_in"],
+      "notes": "Diseñada para alto volumen en exteriores, pero con gabinete plástico grande que suele presentar pico medio-grave en 250 Hz y tweeter piezoeléctrico o de compresión agresivo en 4 kHz."
+    }
+  ]
+}

@@ -1,0 +1,102 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { createRequire } from 'node:module';
+
+const require = createRequire(import.meta.url);
+const EqCalc = require('../web-pwa/js/eqCalculator.js');
+
+const speakersDb = JSON.parse(
+  fs.readFileSync(path.resolve(process.cwd(), 'data/speakers.json'), 'utf-8')
+);
+
+test('data/speakers.json contains exact 3 generic profiles without forbidden clone brand names', () => {
+  assert.equal(speakersDb.speakers.length, 3);
+  const ids = speakersDb.speakers.map((s: { id: string }) => s.id);
+  assert.deepEqual(ids, [
+    'cat-compact-passive-radiator',
+    'cat-tower-subwoofer',
+    'cat-party-trolley'
+  ]);
+
+  for (const spk of speakersDb.speakers) {
+    assert.equal(spk.is_generic_category_profile, true);
+    assert.equal(spk.confidence_level, 'estimado');
+    const allLabels = [spk.model_name, spk.brand, ...(spk.model_aliases || [])].join(' ');
+    assert.equal(/\bjbl\b/i.test(allLabels), false, `Forbidden brand detected in ${spk.id}`);
+  }
+});
+
+test('DSP formula computes exact HPF, bands, pre-gain, and limiter for compact passive radiator', () => {
+  const compact = EqCalc.EMBEDDED_SPEAKERS[0];
+  const dsp = EqCalc.calculateDspProfile(compact, { presetId: 'flat_target' });
+
+  // fMin = 100, kEnclosure = 1.00 => hpfHz = 100
+  assert.equal(dsp.hpfHz, 100);
+  // pRms = 6 <= 10 => limiter threshold = -3.0 dBFS, punch capped at +2.0
+  assert.equal(dsp.limiter.thresholdDb, -3.0);
+  assert.equal(dsp.limiter.ratio, 20);
+
+  // 31 Hz: -6*log2(100/31) = -10.14 -> -10.0
+  // 62 Hz: -6*log2(100/62) = -4.14 -> -4.0
+  // 125 Hz: punch = min(1.5 + 0.08*6 = 1.98, 2.0) = +2.0
+  // 250 Hz: -2.0 (enclosure)
+  // 500 Hz: -1.0 (enclosure)
+  // 1000 Hz: 0
+  // 2000 Hz: -1.5 (full_range)
+  // 4000 Hz: -2.0 (full_range)
+  // 8000 Hz: +2.0 (fMax 14000 <= 15000)
+  // 16000 Hz: 0.0 (fMax < 16000)
+  assert.deepEqual(dsp.finalGains, [-10, -4, 2, -2, -1, 0, -1.5, -2, 2, 0]);
+  // max gain = 2.0 => preGainDb = -(2.0 + 1.0) = -3.0
+  assert.equal(dsp.preGainDb, -3.0);
+  assert.ok(Math.abs(dsp.preGainLinear - Math.pow(10, -3 / 20)) < 1e-6);
+});
+
+test('DSP formula computes exact HPF and limiter for tower subwoofer and party trolley', () => {
+  const tower = EqCalc.EMBEDDED_SPEAKERS[1]; // fMin=65, fMax=16000, pRms=20, 2_way, bass_reflex_plastic
+  const dspTower = EqCalc.calculateDspProfile(tower, { presetId: 'flat_target' });
+  assert.equal(dspTower.hpfHz, Math.round(65 * 0.95)); // 62 Hz
+  assert.equal(dspTower.limiter.thresholdDb, -2.0); // 10 < 20 <= 40
+  // 125 Hz is >= 65 and closest to 1.25 * 65 = 81.25 (|62 - 81.25| ignored since 62 < 65, |125 - 81.25|=43.75)
+  // punch = min(1.5 + 0.08*20 = 3.1, 3.0) = +3.0 at 125 Hz
+  assert.deepEqual(dspTower.finalGains, [-6.5, -0.5, 3, -2, -1, 0, -1, -2.5, 1, 1]);
+  assert.equal(dspTower.preGainDb, -4.0);
+
+  const trolley = EqCalc.EMBEDDED_SPEAKERS[2]; // fMin=55, fMax=16500, pRms=35, 2_way, bass_reflex_plastic_large
+  const dspTrolley = EqCalc.calculateDspProfile(trolley, { presetId: 'flat_target' });
+  assert.equal(dspTrolley.hpfHz, Math.round(55 * 0.90)); // 50 Hz
+  assert.equal(dspTrolley.limiter.thresholdDb, -2.0);
+  // 62 Hz is >= 55 and closest to 1.25 * 55 = 68.75 -> punch +3.0 at 62 Hz
+  assert.deepEqual(dspTrolley.finalGains, [-5, 3, 0, -1.5, 0, 0, -1, -2.5, 1, 1]);
+  assert.equal(dspTrolley.preGainDb, -4.0);
+});
+
+test('Use presets add offsets and recalculate safe pre-gain', () => {
+  const compact = EqCalc.EMBEDDED_SPEAKERS[0];
+  const dspBassSafe = EqCalc.calculateDspProfile(compact, { presetId: 'bass_safe' });
+  // Base 125 Hz (+2.0) + bass_safe 125 Hz (+3.0) = +5.0 dB => preGainDb = -6.0 dB
+  assert.equal(dspBassSafe.finalGains[2], 5.0);
+  assert.equal(dspBassSafe.preGainDb, -6.0);
+});
+
+test('searchSpeakers matches model aliases like Kimiso, GTS, Charge 3, and trolley', () => {
+  assert.equal(EqCalc.searchSpeakers(speakersDb.speakers, 'Kimiso').length, 1);
+  assert.equal(EqCalc.searchSpeakers(speakersDb.speakers, 'Kimiso')[0].id, 'cat-tower-subwoofer');
+  assert.equal(EqCalc.searchSpeakers(speakersDb.speakers, 'Charge 3').length, 1);
+  assert.equal(EqCalc.searchSpeakers(speakersDb.speakers, 'Hopestar').length, 1);
+});
+
+test('validateManualSpeakerInput rejects invalid physical ranges', () => {
+  const bad = EqCalc.validateManualSpeakerInput({
+    model_name: 'AB',
+    brand: 'X',
+    freq_min_hz: 15,
+    freq_max_hz: 5000,
+    power_rms_watts: 3000,
+    impedance_ohms: 4
+  });
+  assert.equal(bad.valid, false);
+  assert.ok(bad.errors.length >= 4);
+});

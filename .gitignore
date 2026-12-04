@@ -7,3 +7,8 @@ coverage/
 .env*
 !.env.example
 firebase-applet-config.json
+# Permitir rastrear activos de diseño y íconos generados
+!assets/
+!web-pwa/icons/
+!android-app/app/src/main/res/mipmap-*/
+!android-app/app/src/main/res/drawable-nodpi/

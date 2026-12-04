@@ -4,7 +4,7 @@
  * tras la primera carga en GitHub Pages o servidor local.
  */
 
-const CACHE_NAME = 'open-speaker-eq-v1';
+const CACHE_NAME = 'open-speaker-eq-v2';
 
 const CORE_ASSETS = [
   './',

@@ -1,5 +1,5 @@
 import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
-import { auth, googleAuthProvider } from './lib/firebase';
+import { auth, googleAuthProvider, isFirebaseConfigured } from './lib/firebase';
 
 export interface CloudUserInfo {
   uid: string;
@@ -65,116 +65,120 @@ function toUserInfo(user: User | null): CloudUserInfo | null {
   };
 }
 
-onAuthStateChanged(auth, (user) => {
-  activeFirebaseUser = user;
-  const info = toUserInfo(user);
-  authListeners.forEach((listener) => listener(info));
-});
+if (isFirebaseConfigured && auth && googleAuthProvider) {
+  const firebaseAuth = auth;
+  const provider = googleAuthProvider;
 
-async function authorizedFetch(url: string, options: RequestInit = {}): Promise<Response> {
-  const user = auth.currentUser || activeFirebaseUser;
-  if (!user) {
-    throw new Error('Debes iniciar sesión para sincronizar tus ajustes.');
-  }
-
-  // Token obtenido en memoria directamente desde Firebase Auth (nunca guardado en localStorage)
-  const idToken = await user.getIdToken();
-  const headers = new Headers(options.headers || {});
-  headers.set('Authorization', `Bearer ${idToken}`);
-  if (options.body && !headers.has('Content-Type')) {
-    headers.set('Content-Type', 'application/json');
-  }
-
-  return fetch(url, {
-    ...options,
-    headers,
+  onAuthStateChanged(firebaseAuth, (user) => {
+    activeFirebaseUser = user;
+    const info = toUserInfo(user);
+    authListeners.forEach((listener) => listener(info));
   });
+
+  const authorizedFetch = async (url: string, options: RequestInit = {}): Promise<Response> => {
+    const user = firebaseAuth.currentUser || activeFirebaseUser;
+    if (!user) {
+      throw new Error('Debes iniciar sesión para sincronizar tus ajustes.');
+    }
+
+    const idToken = await user.getIdToken();
+    const headers = new Headers(options.headers || {});
+    headers.set('Authorization', `Bearer ${idToken}`);
+    if (options.body && !headers.has('Content-Type')) {
+      headers.set('Content-Type', 'application/json');
+    }
+
+    return fetch(url, {
+      ...options,
+      headers,
+    });
+  };
+
+  const bridge: CloudBridge = {
+    getCurrentUser() {
+      return toUserInfo(firebaseAuth.currentUser || activeFirebaseUser);
+    },
+
+    subscribeAuth(listener) {
+      authListeners.add(listener);
+      listener(toUserInfo(firebaseAuth.currentUser || activeFirebaseUser));
+      return () => {
+        authListeners.delete(listener);
+      };
+    },
+
+    async signInWithGoogle() {
+      const cred = await signInWithPopup(firebaseAuth, provider);
+      activeFirebaseUser = cred.user;
+      return toUserInfo(cred.user);
+    },
+
+    async signOutUser() {
+      await signOut(firebaseAuth);
+      activeFirebaseUser = null;
+    },
+
+    async fetchProfiles() {
+      const res = await authorizedFetch('/api/profiles');
+      if (!res.ok) {
+        throw new Error('No se pudieron cargar los perfiles guardados.');
+      }
+      const data = await res.json();
+      return Array.isArray(data.profiles) ? data.profiles : [];
+    },
+
+    async saveProfile(payload) {
+      const res = await authorizedFetch('/api/profiles', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+      if (!res.ok) {
+        throw new Error('No se pudo guardar el perfil en tu cuenta.');
+      }
+      const data = await res.json();
+      return data.profile;
+    },
+
+    async deleteProfile(id) {
+      const res = await authorizedFetch(`/api/profiles/${id}`, {
+        method: 'DELETE',
+      });
+      if (!res.ok) {
+        throw new Error('No se pudo eliminar el perfil.');
+      }
+    },
+
+    async fetchCustomSpeakers() {
+      const res = await authorizedFetch('/api/speakers/custom');
+      if (!res.ok) {
+        throw new Error('No se pudieron cargar las bocinas personalizadas.');
+      }
+      const data = await res.json();
+      return Array.isArray(data.speakers) ? data.speakers : [];
+    },
+
+    async saveCustomSpeaker(payload) {
+      const res = await authorizedFetch('/api/speakers/custom', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+      if (!res.ok) {
+        throw new Error('No se pudo guardar la bocina personalizada.');
+      }
+      const data = await res.json();
+      return data.speaker;
+    },
+
+    async deleteCustomSpeaker(id) {
+      const res = await authorizedFetch(`/api/speakers/custom/${id}`, {
+        method: 'DELETE',
+      });
+      if (!res.ok) {
+        throw new Error('No se pudo eliminar la bocina personalizada.');
+      }
+    },
+  };
+
+  window.OpenSpeakerCloudBridge = bridge;
+  window.dispatchEvent(new CustomEvent('open-speaker-cloud-ready'));
 }
-
-const bridge: CloudBridge = {
-  getCurrentUser() {
-    return toUserInfo(auth.currentUser || activeFirebaseUser);
-  },
-
-  subscribeAuth(listener) {
-    authListeners.add(listener);
-    listener(toUserInfo(auth.currentUser || activeFirebaseUser));
-    return () => {
-      authListeners.delete(listener);
-    };
-  },
-
-  async signInWithGoogle() {
-    const cred = await signInWithPopup(auth, googleAuthProvider);
-    activeFirebaseUser = cred.user;
-    return toUserInfo(cred.user);
-  },
-
-  async signOutUser() {
-    await signOut(auth);
-    activeFirebaseUser = null;
-  },
-
-  async fetchProfiles() {
-    const res = await authorizedFetch('/api/profiles');
-    if (!res.ok) {
-      throw new Error('No se pudieron cargar los perfiles guardados.');
-    }
-    const data = await res.json();
-    return Array.isArray(data.profiles) ? data.profiles : [];
-  },
-
-  async saveProfile(payload) {
-    const res = await authorizedFetch('/api/profiles', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    });
-    if (!res.ok) {
-      throw new Error('No se pudo guardar el perfil en tu cuenta.');
-    }
-    const data = await res.json();
-    return data.profile;
-  },
-
-  async deleteProfile(id) {
-    const res = await authorizedFetch(`/api/profiles/${id}`, {
-      method: 'DELETE',
-    });
-    if (!res.ok) {
-      throw new Error('No se pudo eliminar el perfil.');
-    }
-  },
-
-  async fetchCustomSpeakers() {
-    const res = await authorizedFetch('/api/speakers/custom');
-    if (!res.ok) {
-      throw new Error('No se pudieron cargar las bocinas personalizadas.');
-    }
-    const data = await res.json();
-    return Array.isArray(data.speakers) ? data.speakers : [];
-  },
-
-  async saveCustomSpeaker(payload) {
-    const res = await authorizedFetch('/api/speakers/custom', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    });
-    if (!res.ok) {
-      throw new Error('No se pudo guardar la bocina personalizada.');
-    }
-    const data = await res.json();
-    return data.speaker;
-  },
-
-  async deleteCustomSpeaker(id) {
-    const res = await authorizedFetch(`/api/speakers/custom/${id}`, {
-      method: 'DELETE',
-    });
-    if (!res.ok) {
-      throw new Error('No se pudo eliminar la bocina personalizada.');
-    }
-  },
-};
-
-window.OpenSpeakerCloudBridge = bridge;
-window.dispatchEvent(new CustomEvent('open-speaker-cloud-ready'));

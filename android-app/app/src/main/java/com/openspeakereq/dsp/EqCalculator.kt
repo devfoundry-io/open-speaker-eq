@@ -3,6 +3,7 @@ package com.openspeakereq.dsp
 import android.content.Context
 import org.json.JSONObject
 import kotlin.math.abs
+import kotlin.math.exp
 import kotlin.math.log2
 import kotlin.math.max
 import kotlin.math.min
@@ -11,11 +12,12 @@ import kotlin.math.round
 
 /**
  * EqCalculator.kt
- * Traducción exacta en Kotlin del algoritmo DSP de Open Speaker EQ (eqCalculator.js).
+ * Motor matemático DSP puro para Open Speaker EQ (idéntico a eqCalculator.js).
  *
  * Reglas estrictas:
  *  - Nunca usar cifras comerciales PMPO en ningún cálculo DSP.
- *  - Solo usa especificaciones RMS estimadas o medidas.
+ *  - Solo usa especificaciones RMS reales o estimadas.
+ *  - Recalcula Pre-Ganancia negativa automáticamente para evitar clipping.
  */
 object EqCalculator {
 
@@ -47,6 +49,7 @@ object EqCalculator {
         val confidenceLevel: String,
         val dataSource: String,
         val claimedPmpoLabel: String?,
+        val aliases: List<String>,
         val notes: String,
         val specs: SpeakerSpecs
     )
@@ -59,6 +62,17 @@ object EqCalculator {
         val kneeDb: Float = 0.0f
     )
 
+    data class DspEffects(
+        val bassBoostPct: Int,
+        val safeBassHz: Int,
+        val safeBassGainDb: Double,
+        val vocalClarityPct: Int,
+        val vocalClarityBoostDb: Double,
+        val vocalClarityCutDb: Double,
+        val safeLoudnessPct: Int,
+        val safeLoudnessGainDb: Double
+    )
+
     data class DspProfile(
         val bandsHz: IntArray,
         val qFactor: Float,
@@ -66,6 +80,8 @@ object EqCalculator {
         val baseGains: DoubleArray,
         val presetId: String,
         val finalGains: DoubleArray,
+        val combinedGains: DoubleArray,
+        val effects: DspEffects,
         val preGainDb: Double,
         val preGainLinear: Double,
         val limiter: LimiterConfig
@@ -79,10 +95,19 @@ object EqCalculator {
         return round(value * 2.0) / 2.0
     }
 
+    private fun bellWeight(freqHz: Double, centerHz: Double, sigmaOctaves: Double): Double {
+        val octDist = log2(max(1.0, freqHz) / max(1.0, centerHz))
+        return exp(-0.5 * (octDist / sigmaOctaves).pow(2.0))
+    }
+
     fun calculateDspProfile(
         speaker: SpeakerProfile,
         preset: UsePreset = UsePreset.FLAT_TARGET,
-        userOffsetsDb: DoubleArray = DoubleArray(10)
+        userOffsetsDb: DoubleArray = DoubleArray(10),
+        micOffsetsDb: DoubleArray = DoubleArray(10),
+        bassBoostPct: Int = 0,
+        vocalClarityPct: Int = 0,
+        safeLoudnessPct: Int = 0
     ): DspProfile {
         val specs = speaker.specs
         val fMin = clamp(specs.freqMinHz, 30.0, 300.0)
@@ -161,25 +186,55 @@ object EqCalculator {
         rawBase[idx8k] += if (fMax <= 15000.0) 2.0 else 1.0
         rawBase[idx16k] += if (fMax >= 16000.0) 1.0 else 0.0
 
-        // 7. Redondeo a 0.5 dB y límite [-12, +12] dB
+        // 7. Curva base y final (10 bandas ISO)
         val baseGains = DoubleArray(10) { i ->
             clamp(roundToHalfDb(rawBase[i]), -12.0, 12.0)
         }
 
         val finalGains = DoubleArray(10) { i ->
             val userExtra = if (i < userOffsetsDb.size) userOffsetsDb[i] else 0.0
-            clamp(roundToHalfDb(baseGains[i] + preset.offsets[i] + userExtra), -12.0, 12.0)
+            val micExtra = if (i < micOffsetsDb.size) micOffsetsDb[i] else 0.0
+            clamp(roundToHalfDb(baseGains[i] + preset.offsets[i] + userExtra + micExtra), -12.0, 12.0)
         }
 
-        // 8. Pre-Ganancia segura anti-clipping
-        var maxGain = 0.0
-        for (g in finalGains) {
-            if (g > maxGain) maxGain = g
+        // 8. Efectos DSP seguros
+        // 8a. Safe Bass Boost centrado en ~1.35 * fMin entre [80, 160] Hz (0 a +6.0 dB)
+        val cleanBassPct = bassBoostPct.coerceIn(0, 100)
+        val safeBassHz = round(clamp(1.35 * fMin, 80.0, 160.0)).toInt()
+        val safeBassGainDb = roundToHalfDb((cleanBassPct / 100.0) * 6.0)
+
+        // 8b. Claridad Vocal (1–3 kHz hasta +4.5 dB + limpieza 250 Hz hasta -1.5 dB)
+        val cleanVocalPct = vocalClarityPct.coerceIn(0, 100)
+        val vocalClarityBoostDb = roundToHalfDb((cleanVocalPct / 100.0) * 4.5)
+        val vocalClarityCutDb = roundToHalfDb(-(cleanVocalPct / 100.0) * 1.5)
+
+        // 8c. Safe Loudness (tope estricto +6.0 dB = 600 mB en Android)
+        val cleanLoudnessPct = safeLoudnessPct.coerceIn(0, 100)
+        val safeLoudnessGainDb = clamp(roundToHalfDb((cleanLoudnessPct / 100.0) * 6.0), 0.0, 6.0)
+
+        // Combinación integrada dentro de las 10 bandas para DynamicsProcessing PostEq
+        val combinedGains = DoubleArray(10) { i ->
+            val freq = ISO_BANDS_HZ[i].toDouble()
+            var delta = 0.0
+            if (safeBassGainDb > 0.0 && freq >= max(60.0, hpfHz * 0.8)) {
+                delta += safeBassGainDb * bellWeight(freq, safeBassHz.toDouble(), 0.55)
+            }
+            if (cleanVocalPct > 0) {
+                delta += vocalClarityCutDb * bellWeight(freq, 250.0, 0.45)
+                delta += vocalClarityBoostDb * bellWeight(freq, 1750.0, 0.72)
+            }
+            clamp(roundToHalfDb(finalGains[i] + delta), -12.0, 12.0)
         }
+
+        // 9. Pre-Ganancia segura anti-clipping
+        var maxGain = 0.0
+        for (g in finalGains) if (g > maxGain) maxGain = g
+        for (g in combinedGains) if (g > maxGain) maxGain = g
+
         val preGainDb = -roundToHalfDb(maxGain + 1.0)
         val preGainLinear = 10.0.pow(preGainDb / 20.0)
 
-        // 9. Limitador según potencia RMS
+        // 10. Limitador según potencia RMS
         val limThreshold = when {
             pRms <= 10.0 -> -3.0
             pRms <= 40.0 -> -2.0
@@ -193,15 +248,38 @@ object EqCalculator {
             baseGains = baseGains,
             presetId = preset.id,
             finalGains = finalGains,
+            combinedGains = combinedGains,
+            effects = DspEffects(
+                bassBoostPct = cleanBassPct,
+                safeBassHz = safeBassHz,
+                safeBassGainDb = safeBassGainDb,
+                vocalClarityPct = cleanVocalPct,
+                vocalClarityBoostDb = vocalClarityBoostDb,
+                vocalClarityCutDb = vocalClarityCutDb,
+                safeLoudnessPct = cleanLoudnessPct,
+                safeLoudnessGainDb = safeLoudnessGainDb
+            ),
             preGainDb = preGainDb,
             preGainLinear = preGainLinear,
             limiter = LimiterConfig(thresholdDb = limThreshold)
         )
     }
 
-    /**
-     * Carga los perfiles de bocina desde assets/speakers.json sin librerías externas.
-     */
+    fun searchSpeakers(speakers: List<SpeakerProfile>, query: String): List<SpeakerProfile> {
+        val clean = query.trim().lowercase()
+        if (clean.isEmpty()) return speakers
+        return speakers.filter { spk ->
+            val haystack = buildString {
+                append(spk.modelName).append(' ')
+                append(spk.brand).append(' ')
+                append(spk.category).append(' ')
+                append(spk.claimedPmpoLabel ?: "").append(' ')
+                append(spk.aliases.joinToString(" "))
+            }.lowercase()
+            haystack.contains(clean)
+        }
+    }
+
     fun loadSpeakersFromAssets(context: Context): List<SpeakerProfile> {
         val jsonText = context.assets.open("speakers.json").bufferedReader().use { it.readText() }
         val root = JSONObject(jsonText)
@@ -211,6 +289,13 @@ object EqCalculator {
         for (i in 0 until array.length()) {
             val obj = array.getJSONObject(i)
             val specsObj = obj.getJSONObject("specs")
+            val aliasList = mutableListOf<String>()
+            val aliasesJson = obj.optJSONArray("model_aliases")
+            if (aliasesJson != null) {
+                for (j in 0 until aliasesJson.length()) {
+                    aliasList.add(aliasesJson.optString(j))
+                }
+            }
             val specs = SpeakerSpecs(
                 freqMinHz = specsObj.getDouble("freq_min_hz"),
                 freqMaxHz = specsObj.getDouble("freq_max_hz"),
@@ -228,6 +313,7 @@ object EqCalculator {
                     confidenceLevel = obj.getString("confidence_level"),
                     dataSource = obj.getString("data_source"),
                     claimedPmpoLabel = if (obj.isNull("claimed_pmpo_label")) null else obj.optString("claimed_pmpo_label"),
+                    aliases = aliasList,
                     notes = obj.optString("notes", ""),
                     specs = specs
                 )

@@ -3,8 +3,8 @@
  * Motor matemático DSP puro (sin dependencias) para Open Speaker EQ.
  * Idéntico al algoritmo implementado en Kotlin (EqCalculator.kt).
  *
- * También incluye los 3 perfiles genéricos embebidos para que la PWA
- * funcione al abrir index.html con doble clic (protocolo file://).
+ * Incluye los 3 perfiles genéricos embebidos para que la PWA funcione
+ * también al abrir index.html directamente desde disco (protocolo file://).
  */
 
 (function (globalScope) {
@@ -144,7 +144,6 @@
   }
 
   function roundToHalfDb(value) {
-    // Redondeo estándar a pasos de 0.5 dB
     return Math.round(value * 2) / 2;
   }
 
@@ -152,9 +151,14 @@
     return ISO_BANDS_HZ.indexOf(freqHz);
   }
 
+  function bellWeight(freqHz, centerHz, sigmaOctaves) {
+    const octDist = Math.log2(Math.max(1, freqHz) / Math.max(1, centerHz));
+    return Math.exp(-0.5 * Math.pow(octDist / sigmaOctaves, 2));
+  }
+
   /**
    * Calcula la curva DSP completa a partir de las especificaciones físicas de la bocina,
-   * el preset activo y cualquier ajuste manual o calibración por micrófono.
+   * el preset activo, ajustes manuales, calibración y efectos seguros (Bajos, Claridad Vocal, Nivelador).
    */
   function calculateDspProfile(speaker, options) {
     const opts = options || {};
@@ -170,7 +174,6 @@
     const kEnclosure = ENCLOSURE_HPF_FACTOR[enclosureType] ?? 1.00;
     const hpfHz = Math.round(fMin * kEnclosure);
 
-    // Inicializamos las 10 bandas en 0 dB
     const rawBase = new Array(ISO_BANDS_HZ.length).fill(0);
 
     // 2. Atenuación progresiva por debajo de fMin para proteger la excursión del cono
@@ -231,10 +234,9 @@
     rawBase[idx8k] += (fMax <= 15000) ? 2.0 : 1.0;
     rawBase[idx16k] += (fMax >= 16000) ? 1.0 : 0.0;
 
-    // 7a. Redondeo y límites de la curva base
+    // 7a. Curva base redondeada a 0.5 dB
     const baseGains = rawBase.map((g) => clamp(roundToHalfDb(g), -12, 12));
 
-    // Aplicar desplazamientos de preset + ajustes manuales del usuario + calibración de micrófono
     const preset = USE_PRESETS[opts.presetId] || USE_PRESETS.flat_target;
     const userOffsets = Array.isArray(opts.userOffsetsDb) && opts.userOffsetsDb.length === 10
       ? opts.userOffsetsDb
@@ -243,18 +245,79 @@
       ? opts.micOffsetsDb
       : new Array(10).fill(0);
 
-    // 7b. Redondeo a 0.5 dB y límite [-12, +12] dB sobre la curva final
+    // 7b. Curva de las 10 bandas ISO (Base + Preset + Manual + Mic)
     const finalGains = baseGains.map((baseVal, i) => {
       const combined = baseVal + (preset.offsets[i] || 0) + (Number(userOffsets[i]) || 0) + (Number(micOffsets[i]) || 0);
       return clamp(roundToHalfDb(combined), -12, 12);
     });
 
-    // 8. Pre-Ganancia segura anti-clipping
-    const maxBoost = Math.max(0, ...finalGains);
-    const preGainDb = -roundToHalfDb(maxBoost + 1.0);
+    // 8. Efectos DSP seguros
+    // 8a. Refuerzo de Bajos Seguro: centrado en ~1.35 * fMin entre [80, 160] Hz, 0 a +6.0 dB
+    const bassBoostPct = clamp(Number(opts.bassBoostPct) || 0, 0, 100);
+    const safeBassHz = Math.round(clamp(1.35 * fMin, 80, 160));
+    const safeBassGainDb = roundToHalfDb((bassBoostPct / 100) * 6.0);
+
+    // 8b. Claridad Vocal: refuerzo entre 1 kHz y 3 kHz (0 a +4.5 dB) + limpieza en 250 Hz (-1.5 dB)
+    const vocalClarityPct = clamp(Number(opts.vocalClarityPct) || 0, 0, 100);
+    const vocalClarityBoostDb = roundToHalfDb((vocalClarityPct / 100) * 4.5);
+    const vocalClarityCutDb = roundToHalfDb(-(vocalClarityPct / 100) * 1.5);
+
+    // 8c. Volumen Inteligente / Nivelador: makeup controlado 0 a +5.0 dB (antes del limitador)
+    const safeLoudnessPct = clamp(Number(opts.safeLoudnessPct) || 0, 0, 100);
+    const safeLoudnessGainDb = roundToHalfDb((safeLoudnessPct / 100) * 5.0);
+
+    // Tono fino opcional (shelves legacy para compatibilidad con perfiles guardados)
+    const bassShelfDb = clamp(Number(opts.bassDb) || 0, -6, 6);
+    const trebleShelfDb = clamp(Number(opts.trebleDb) || 0, -6, 6);
+
+    // Contribución combinada por banda (usada para cálculo preciso de headroom y PostEq en Android)
+    const effectBandOffsets = ISO_BANDS_HZ.map((freq) => {
+      let delta = 0;
+      if (safeBassGainDb > 0 && freq >= Math.max(60, hpfHz * 0.8)) {
+        delta += safeBassGainDb * bellWeight(freq, safeBassHz, 0.55);
+      }
+      if (vocalClarityPct > 0) {
+        delta += vocalClarityCutDb * bellWeight(freq, 250, 0.45);
+        delta += vocalClarityBoostDb * bellWeight(freq, 1750, 0.72);
+      }
+      return roundToHalfDb(delta);
+    });
+
+    const combinedGains = finalGains.map((g, i) => clamp(roundToHalfDb(g + effectBandOffsets[i]), -12, 12));
+
+    // 9. Pre-Ganancia segura anti-clipping (incluye Safe Bass Boost, Claridad Vocal y shelves positivos)
+    let maxBandBoost = Math.max(0, ...finalGains);
+    if (safeBassGainDb > 0 || vocalClarityBoostDb > 0 || bassShelfDb > 0 || trebleShelfDb > 0) {
+      let peakAtSafeBass = safeBassGainDb;
+      let nearestIdx = 0;
+      let minBassDist = Infinity;
+      ISO_BANDS_HZ.forEach((f, idx) => {
+        const d = Math.abs(f - safeBassHz);
+        if (d < minBassDist) {
+          minBassDist = d;
+          nearestIdx = idx;
+        }
+      });
+      peakAtSafeBass += Math.max(0, finalGains[nearestIdx] || 0) + Math.max(0, bassShelfDb);
+
+      const peakAtVocal = vocalClarityBoostDb + Math.max(0, finalGains[5] || 0, finalGains[6] || 0);
+      const peakAtShelfLow = Math.max(0, bassShelfDb) + Math.max(0, finalGains[1] || 0, finalGains[2] || 0);
+      const peakAtShelfHigh = Math.max(0, trebleShelfDb) + Math.max(0, finalGains[8] || 0, finalGains[9] || 0);
+
+      maxBandBoost = Math.max(
+        maxBandBoost,
+        ...combinedGains,
+        peakAtSafeBass,
+        peakAtVocal,
+        peakAtShelfLow,
+        peakAtShelfHigh
+      );
+    }
+
+    const preGainDb = -roundToHalfDb(maxBandBoost + 1.0);
     const preGainLinear = Math.pow(10, preGainDb / 20);
 
-    // 9. Parámetros del limitador protector
+    // 10. Parámetros del limitador protector
     let limiterThresholdDb = -1.0;
     if (pRms <= 10) {
       limiterThresholdDb = -3.0;
@@ -279,6 +342,18 @@
       presetId: preset.id,
       presetOffsets: preset.offsets,
       finalGains,
+      combinedGains,
+      effectBandOffsets,
+      effects: {
+        bassBoostPct,
+        safeBassHz,
+        safeBassGainDb,
+        vocalClarityPct,
+        vocalClarityBoostDb,
+        vocalClarityCutDb,
+        safeLoudnessPct,
+        safeLoudnessGainDb
+      },
       preGainDb,
       preGainLinear,
       limiter
@@ -345,9 +420,6 @@
     };
   }
 
-  /**
-   * Genera un ID tipo slug limpio a partir de texto libre.
-   */
   function toSlug(text) {
     return (text || 'bocina-personalizada')
       .toLowerCase()
@@ -358,9 +430,6 @@
       .slice(0, 60) || 'bocina-personalizada';
   }
 
-  /**
-   * Construye un objeto JSON compatible con data/schema.json para reportar en GitHub.
-   */
   function buildSpeakerExportJson(speaker, dspMeta) {
     const id = speaker.id && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(speaker.id)
       ? speaker.id

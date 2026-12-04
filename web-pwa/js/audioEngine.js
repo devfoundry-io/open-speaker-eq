@@ -4,10 +4,10 @@
  *
  * Cadena exacta de procesamiento:
  *   Entrada -> Pre-Ganancia Segura -> HPF 24 dB/oct -> EQ 10 Bandas ISO
- *   -> Graves/Agudos (Shelves) -> Matriz Estéreo Mid-Side -> Limitador -> Salida
- *
- * Incluye una ruta paralela directa (Dry) para comparación A/B sin clics
- * usando transiciones exponenciales suaves (setTargetAtTime).
+ *   -> Safe Bass Boost + Claridad Vocal + Shelves
+ *   -> Nivelador Seguro (Compresor suave + Makeup controlado)
+ *   -> Matriz Estéreo Mid-Side con compensación de volumen
+ *   -> Limitador Protector -> Analizador de Salida
  */
 
 (function (globalScope) {
@@ -25,6 +25,9 @@
       this.bassDb = 0;
       this.trebleDb = 0;
       this.stereoWidthPct = 100;
+      this.bassBoostPct = 0;
+      this.vocalClarityPct = 0;
+      this.safeLoudnessPct = 0;
       this.currentDsp = null;
 
       // Nodos Web Audio
@@ -35,19 +38,28 @@
       this.hpf1 = null;
       this.hpf2 = null;
       this.eqFilters = [];
+      this.safeBassFilter = null;
+      this.vocalCutFilter = null;
+      this.vocalBoostFilter = null;
       this.bassShelf = null;
       this.trebleShelf = null;
 
-      // Matriz Mid-Side
+      // Nivelador Seguro (Safe Loudness)
+      this.loudnessCompressor = null;
+      this.loudnessMakeupGain = null;
+
+      // Matriz Mid-Side con compensación de energía
       this.msSplitter = null;
       this.msMerger = null;
       this.midSumGain = null;
       this.sideGain = null;
       this.sideInvertGain = null;
+      this.stereoCompGain = null;
 
       // Limitador y analizador maestro
       this.limiter = null;
       this.outputAnalyser = null;
+      this.meterTimeBuffer = null;
 
       // Fuentes de audio
       this.audioElement = null;
@@ -64,9 +76,6 @@
       this.activeGenerator = 'none'; // 'none' | 'pink' | 'sweep'
     }
 
-    /**
-     * Inicializa el AudioContext bajo una interacción del usuario (política de navegadores).
-     */
     init() {
       if (this.isInitialized && this.ctx) {
         if (this.ctx.state === 'suspended') {
@@ -117,7 +126,25 @@
         return filter;
       });
 
-      // 4. Controles de Graves (lowshelf 140 Hz) y Agudos (highshelf 6000 Hz)
+      // 4. Efectos DSP seguros (Safe Bass Boost + Claridad Vocal + Shelves finos)
+      this.safeBassFilter = this.ctx.createBiquadFilter();
+      this.safeBassFilter.type = 'peaking';
+      this.safeBassFilter.frequency.value = 135;
+      this.safeBassFilter.Q.value = 1.05;
+      this.safeBassFilter.gain.value = 0;
+
+      this.vocalCutFilter = this.ctx.createBiquadFilter();
+      this.vocalCutFilter.type = 'peaking';
+      this.vocalCutFilter.frequency.value = 250;
+      this.vocalCutFilter.Q.value = 1.4;
+      this.vocalCutFilter.gain.value = 0;
+
+      this.vocalBoostFilter = this.ctx.createBiquadFilter();
+      this.vocalBoostFilter.type = 'peaking';
+      this.vocalBoostFilter.frequency.value = 1750;
+      this.vocalBoostFilter.Q.value = 0.85;
+      this.vocalBoostFilter.gain.value = 0;
+
       this.bassShelf = this.ctx.createBiquadFilter();
       this.bassShelf.type = 'lowshelf';
       this.bassShelf.frequency.value = 140;
@@ -128,12 +155,21 @@
       this.trebleShelf.frequency.value = 6000;
       this.trebleShelf.gain.value = this.trebleDb;
 
-      // 5. Matriz Estéreo Mid-Side (M = 0.5*(L+R), S = 0.5*(L-R) * width)
-      // L_out = M + S, R_out = M - S
+      // 5. Volumen Inteligente / Nivelador (compresor suave + makeup gain <= +5 dB antes del limitador)
+      this.loudnessCompressor = this.ctx.createDynamicsCompressor();
+      this.loudnessCompressor.threshold.value = -22;
+      this.loudnessCompressor.knee.value = 18;
+      this.loudnessCompressor.ratio.value = 1.0;
+      this.loudnessCompressor.attack.value = 0.015;
+      this.loudnessCompressor.release.value = 0.22;
+
+      this.loudnessMakeupGain = this.ctx.createGain();
+      this.loudnessMakeupGain.gain.value = 1.0;
+
+      // 6. Matriz Estéreo Mid-Side con compensación de volumen
       this.msSplitter = this.ctx.createChannelSplitter(2);
       this.msMerger = this.ctx.createChannelMerger(2);
 
-      // Canal Mid (L + R) * 0.5
       const lToMid = this.ctx.createGain();
       const rToMid = this.ctx.createGain();
       lToMid.gain.value = 0.5;
@@ -141,7 +177,6 @@
       this.midSumGain = this.ctx.createGain();
       this.midSumGain.gain.value = 1.0;
 
-      // Canal Side (L - R) * 0.5 * widthFactor
       const lToSide = this.ctx.createGain();
       const rToSideInvert = this.ctx.createGain();
       lToSide.gain.value = 0.5;
@@ -153,7 +188,10 @@
       this.sideInvertGain = this.ctx.createGain();
       this.sideInvertGain.gain.value = -1.0;
 
-      // 6. Limitador protector
+      this.stereoCompGain = this.ctx.createGain();
+      this.stereoCompGain.gain.value = computeStereoCompensationGain(this.stereoWidthPct);
+
+      // 7. Limitador protector final
       this.limiter = this.ctx.createDynamicsCompressor();
       this.limiter.threshold.value = -3.0;
       this.limiter.knee.value = 0;
@@ -161,15 +199,16 @@
       this.limiter.attack.value = 0.003;
       this.limiter.release.value = 0.15;
 
-      // Analizador de salida (para medidor visual y diagnóstico opcional)
+      // Analizador de salida (para medidor visual en tiempo real)
       this.outputAnalyser = this.ctx.createAnalyser();
       this.outputAnalyser.fftSize = 2048;
+      this.meterTimeBuffer = new Float32Array(this.outputAnalyser.fftSize);
 
-      // Conexión de ruta directa (Bypass)
+      // Ruta directa (Bypass A/B)
       this.inputBus.connect(this.dryGain);
       this.dryGain.connect(this.outputAnalyser);
 
-      // Conexión de ruta procesada (Wet) en orden estricto
+      // Ruta procesada (Wet)
       this.inputBus.connect(this.preGainNode);
       this.preGainNode.connect(this.hpf1);
       this.hpf1.connect(this.hpf2);
@@ -180,13 +219,17 @@
         prevNode = bandFilter;
       }
 
-      prevNode.connect(this.bassShelf);
+      prevNode.connect(this.safeBassFilter);
+      this.safeBassFilter.connect(this.vocalCutFilter);
+      this.vocalCutFilter.connect(this.vocalBoostFilter);
+      this.vocalBoostFilter.connect(this.bassShelf);
       this.bassShelf.connect(this.trebleShelf);
 
-      // Entrada a la Matriz Mid-Side
-      this.trebleShelf.connect(this.msSplitter);
+      // Nivelador -> Mid-Side -> Compensación -> Limitador -> Salida
+      this.trebleShelf.connect(this.loudnessCompressor);
+      this.loudnessCompressor.connect(this.loudnessMakeupGain);
+      this.loudnessMakeupGain.connect(this.msSplitter);
 
-      // Mid: 0.5*L + 0.5*R -> L_out y R_out
       this.msSplitter.connect(lToMid, 0);
       this.msSplitter.connect(rToMid, 1);
       lToMid.connect(this.midSumGain);
@@ -194,7 +237,6 @@
       this.midSumGain.connect(this.msMerger, 0, 0);
       this.midSumGain.connect(this.msMerger, 0, 1);
 
-      // Side: (0.5*L - 0.5*R) * width -> +S a L_out, -S a R_out
       this.msSplitter.connect(lToSide, 0);
       this.msSplitter.connect(rToSideInvert, 1);
       lToSide.connect(this.sideGain);
@@ -203,8 +245,8 @@
       this.sideGain.connect(this.sideInvertGain);
       this.sideInvertGain.connect(this.msMerger, 0, 1);
 
-      // Salida de Matriz -> Limitador -> WetGain -> Analizador -> Destino
-      this.msMerger.connect(this.limiter);
+      this.msMerger.connect(this.stereoCompGain);
+      this.stereoCompGain.connect(this.limiter);
       this.limiter.connect(this.wetGain);
       this.wetGain.connect(this.outputAnalyser);
       this.outputAnalyser.connect(this.ctx.destination);
@@ -218,9 +260,6 @@
       return this.ctx;
     }
 
-    /**
-     * Vincula un elemento <audio> HTML5 al motor Web Audio para reproducir MP3, WAV y FLAC.
-     */
     attachAudioElement(audioEl) {
       this.audioElement = audioEl;
       if (!this.isInitialized) {
@@ -232,9 +271,6 @@
       }
     }
 
-    /**
-     * Carga un archivo local (MP3, WAV, FLAC) en el reproductor.
-     */
     loadLocalFile(file, audioEl) {
       this.init();
       if (!this.mediaElementSource) {
@@ -249,9 +285,6 @@
       return this.currentObjectUrl;
     }
 
-    /**
-     * Aplica los parámetros DSP calculados por eqCalculator.js suavemente.
-     */
     applyDspProfile(dsp) {
       this.currentDsp = dsp;
       if (!this.isInitialized || !this.ctx) {
@@ -264,7 +297,7 @@
       // Pre-ganancia lineal
       this.preGainNode.gain.setTargetAtTime(dsp.preGainLinear, now, tau);
 
-      // HPF 24 dB/octava (si está desactivado bajamos corte a 5 Hz para dejar pasar todo sin clics)
+      // HPF 24 dB/octava
       const hpfFreq = this.hpfEnabled ? dsp.hpfHz : 5;
       this.hpf1.frequency.setTargetAtTime(hpfFreq, now, tau);
       this.hpf2.frequency.setTargetAtTime(hpfFreq, now, tau);
@@ -275,7 +308,30 @@
         this.eqFilters[i].gain.setTargetAtTime(gainDb, now, tau);
       }
 
-      // Limitador
+      // Efectos seguros calculados
+      const fx = dsp.effects || {
+        safeBassHz: 135,
+        safeBassGainDb: 0,
+        vocalClarityBoostDb: 0,
+        vocalClarityCutDb: 0,
+        safeLoudnessPct: 0,
+        safeLoudnessGainDb: 0
+      };
+
+      this.safeBassFilter.frequency.setTargetAtTime(fx.safeBassHz || 135, now, tau);
+      this.safeBassFilter.gain.setTargetAtTime(fx.safeBassGainDb || 0, now, tau);
+
+      this.vocalCutFilter.gain.setTargetAtTime(fx.vocalClarityCutDb || 0, now, tau);
+      this.vocalBoostFilter.gain.setTargetAtTime(fx.vocalClarityBoostDb || 0, now, tau);
+
+      // Nivelador Seguro (ratio de 1.0 a 2.8 + makeup gain de 0 a +5.0 dB)
+      const loudFrac = Math.max(0, Math.min(1, (fx.safeLoudnessPct || 0) / 100));
+      const loudRatio = 1.0 + loudFrac * 1.8;
+      const makeupLinear = Math.pow(10, (fx.safeLoudnessGainDb || 0) / 20);
+      this.loudnessCompressor.ratio.setTargetAtTime(loudRatio, now, tau);
+      this.loudnessMakeupGain.gain.setTargetAtTime(makeupLinear, now, tau);
+
+      // Limitador final
       const limThreshold = this.limiterEnabled ? dsp.limiter.thresholdDb : 0;
       const limRatio = this.limiterEnabled ? dsp.limiter.ratio : 1;
       this.limiter.threshold.setTargetAtTime(limThreshold, now, tau);
@@ -285,9 +341,6 @@
       this.limiter.knee.setTargetAtTime(dsp.limiter.kneeDb, now, tau);
     }
 
-    /**
-     * Conmutación A/B sin clics (EQ ACTIVADO / APAGADO).
-     */
     setBypass(bypassed) {
       this.bypassed = Boolean(bypassed);
       if (!this.isInitialized || !this.ctx) {
@@ -330,11 +383,47 @@
       }
       const now = this.ctx.currentTime;
       this.sideGain.gain.setTargetAtTime(this.stereoWidthPct / 100, now, 0.02);
+      this.stereoCompGain.gain.setTargetAtTime(
+        computeStereoCompensationGain(this.stereoWidthPct),
+        now,
+        0.02
+      );
     }
 
     /**
-     * Genera un búfer de Ruido Rosa usando el filtro de Paul Kellet (-3 dB/octava).
+     * Lee el nivel RMS de salida en dBFS (0..1 normalizado) y la reducción activa del limitador.
      */
+    getOutputMeterStats() {
+      if (!this.isInitialized || !this.outputAnalyser || !this.meterTimeBuffer) {
+        return {
+          rmsDb: -60,
+          levelNorm: 0,
+          limiterReductionDb: 0,
+          limiterEngaged: false
+        };
+      }
+
+      this.outputAnalyser.getFloatTimeDomainData(this.meterTimeBuffer);
+      let sumSq = 0;
+      for (let i = 0; i < this.meterTimeBuffer.length; i += 1) {
+        const s = this.meterTimeBuffer[i];
+        sumSq += s * s;
+      }
+      const rms = Math.sqrt(sumSq / this.meterTimeBuffer.length);
+      const rmsDb = rms > 1e-5 ? 20 * Math.log10(rms) : -60;
+      const levelNorm = Math.max(0, Math.min(1, (rmsDb + 54) / 54));
+      const reductionDb = (!this.bypassed && this.limiterEnabled && this.limiter)
+        ? (Number(this.limiter.reduction) || 0)
+        : 0;
+
+      return {
+        rmsDb,
+        levelNorm,
+        limiterReductionDb: reductionDb,
+        limiterEngaged: reductionDb < -0.35
+      };
+    }
+
     createPinkNoiseBuffer(durationSec) {
       const sampleRate = this.ctx.sampleRate;
       const length = Math.floor(sampleRate * durationSec);
@@ -382,7 +471,7 @@
           this.pinkNoiseSource.stop();
           this.pinkNoiseSource.disconnect();
         } catch (_) {
-          // Ignoramos si ya estaba detenido
+          // Ya detenido
         }
         this.pinkNoiseSource = null;
       }
@@ -395,9 +484,6 @@
       }
     }
 
-    /**
-     * Inicia un barrido logarítmico de tonos (40 Hz a 16 kHz) durante 12 segundos.
-     */
     startSineSweep(onFreqUpdate, onComplete) {
       this.stopGenerators();
       this.init();
@@ -478,7 +564,6 @@
 
     /**
      * Calcula la magnitud combinada (en dB) de toda la cadena de filtros para dibujarla en el <canvas>.
-     * Si el AudioContext aún no existe, evalúa analíticamente para mostrar la gráfica desde el inicio.
      */
     computeCombinedResponseDb(freqArrayHz, dsp) {
       const length = freqArrayHz.length;
@@ -503,27 +588,28 @@
         for (const f of this.eqFilters) {
           accumulateFilter(f);
         }
+        accumulateFilter(this.safeBassFilter);
+        accumulateFilter(this.vocalCutFilter);
+        accumulateFilter(this.vocalBoostFilter);
         accumulateFilter(this.bassShelf);
         accumulateFilter(this.trebleShelf);
         return totalDb;
       }
 
-      // Cálculo analítico exacto con Audio EQ Cookbook (para vista inicial sin AudioContext)
       const sampleRate = 48000;
       const bands = dsp.bandsHz;
+      const fx = dsp.effects || {};
 
       for (let i = 0; i < length; i += 1) {
         const f = freqArrayHz[i];
         let db = 0;
 
-        // HPF Butterworth 24 dB/octava aproximado en magnitud exacta: 1 / sqrt(1 + (fc/f)^8)
         if (this.hpfEnabled && dsp.hpfHz > 10) {
           const ratio = dsp.hpfHz / f;
           const magSq = 1 / (1 + Math.pow(ratio, 8));
           db += 10 * Math.log10(Math.max(1e-8, magSq));
         }
 
-        // 10 bandas peaking
         for (let b = 0; b < bands.length; b += 1) {
           const gainDb = dsp.finalGains[b] || 0;
           if (Math.abs(gainDb) > 0.01) {
@@ -531,7 +617,16 @@
           }
         }
 
-        // Graves y Agudos extra
+        if (fx.safeBassGainDb && Math.abs(fx.safeBassGainDb) > 0.01) {
+          db += evalBiquadPeakingDb(f, fx.safeBassHz || 135, 1.05, fx.safeBassGainDb, sampleRate);
+        }
+        if (fx.vocalClarityCutDb && Math.abs(fx.vocalClarityCutDb) > 0.01) {
+          db += evalBiquadPeakingDb(f, 250, 1.4, fx.vocalClarityCutDb, sampleRate);
+        }
+        if (fx.vocalClarityBoostDb && Math.abs(fx.vocalClarityBoostDb) > 0.01) {
+          db += evalBiquadPeakingDb(f, 1750, 0.85, fx.vocalClarityBoostDb, sampleRate);
+        }
+
         if (Math.abs(this.bassDb) > 0.01) {
           db += evalBiquadShelfDb(f, 140, 0.707, this.bassDb, 'low', sampleRate);
         }
@@ -544,6 +639,13 @@
 
       return totalDb;
     }
+  }
+
+  function computeStereoCompensationGain(widthPct) {
+    const w = Math.max(0.5, Math.min(1.5, widthPct / 100));
+    // Mantiene energía RMS equilibrada al estrechar o ensanchar la imagen estéreo
+    const gain = 1 / Math.sqrt(0.55 + 0.45 * w * w);
+    return Math.max(0.75, Math.min(1.12, gain));
   }
 
   function evalBiquadPeakingDb(freq, fc, q, gainDb, fs) {

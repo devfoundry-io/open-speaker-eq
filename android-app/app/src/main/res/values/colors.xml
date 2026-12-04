@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="oled_bg">#0B1120</color>
+    <color name="oled_card">#162032</color>
+    <color name="oled_control">#0F172A</color>
+    <color name="oled_border">#26354D</color>
+    <color name="text_primary">#F1F5F9</color>
+    <color name="text_secondary">#94A3B8</color>
+    <color name="accent_cyan">#38BDF8</color>
+    <color name="accent_cyan_ink">#071324</color>
+    <color name="state_active">#22C55E</color>
+    <color name="state_active_ink">#052E16</color>
+    <color name="state_amber">#F59E0B</color>
+    <color name="state_amber_ink">#1E1B08</color>
+    <color name="state_danger">#F43F5E</color>
+</resources>

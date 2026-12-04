@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<menu xmlns:android="http://schemas.android.com/apk/res/android">
+    <item
+        android:id="@+id/nav_inicio"
+        android:icon="@drawable/ic_nav_home"
+        android:title="Inicio" />
+    <item
+        android:id="@+id/nav_ecualizador"
+        android:icon="@drawable/ic_nav_eq"
+        android:title="Ecualizador" />
+    <item
+        android:id="@+id/nav_efectos"
+        android:icon="@drawable/ic_nav_effects"
+        android:title="Efectos" />
+    <item
+        android:id="@+id/nav_ajustes"
+        android:icon="@drawable/ic_nav_settings"
+        android:title="Ajustes" />
+</menu>

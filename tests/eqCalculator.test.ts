@@ -100,3 +100,68 @@ test('validateManualSpeakerInput rejects invalid physical ranges', () => {
   assert.equal(bad.valid, false);
   assert.ok(bad.errors.length >= 4);
 });
+
+test('Safe Bass Boost centers dynamically near 1.35 * fMin within [80, 160] Hz and recalculates negative pre-gain', () => {
+  const compact = EqCalc.EMBEDDED_SPEAKERS[0]; // fMin = 100 -> 135 Hz
+  const baseline = EqCalc.calculateDspProfile(compact, { presetId: 'flat_target' });
+  const boosted = EqCalc.calculateDspProfile(compact, {
+    presetId: 'flat_target',
+    bassBoostPct: 100
+  });
+
+  assert.equal(boosted.effects.safeBassHz, 135);
+  assert.equal(boosted.effects.safeBassGainDb, 6.0);
+  // Sub-bass bands 31 Hz & 62 Hz must NEVER be boosted on small speakers
+  assert.equal(boosted.combinedGains[0], baseline.finalGains[0]);
+  assert.equal(boosted.combinedGains[1], baseline.finalGains[1]);
+  // 125 Hz receives Safe Bass Boost while Pre-Gain lowers safely to prevent clipping
+  assert.ok(boosted.combinedGains[2] > baseline.finalGains[2]);
+  assert.ok(boosted.preGainDb <= -7.0, `Expected preGainDb <= -7.0, got ${boosted.preGainDb}`);
+
+  // Large trolley (fMin = 55 -> 1.35*55 = 74.25 -> clamped to 80 Hz)
+  const trolley = EqCalc.EMBEDDED_SPEAKERS[2];
+  const trolleyBoosted = EqCalc.calculateDspProfile(trolley, { bassBoostPct: 50 });
+  assert.equal(trolleyBoosted.effects.safeBassHz, 80);
+  assert.equal(trolleyBoosted.effects.safeBassGainDb, 3.0);
+});
+
+test('Vocal Clarity boosts 1-3 kHz up to +4.5 dB, cleans 250 Hz (-1.5 dB), and caps Safe Loudness at +5.0 dB', () => {
+  const compact = EqCalc.EMBEDDED_SPEAKERS[0];
+  const fx = EqCalc.calculateDspProfile(compact, {
+    presetId: 'flat_target',
+    vocalClarityPct: 100,
+    safeLoudnessPct: 100
+  });
+
+  assert.equal(fx.effects.vocalClarityBoostDb, 4.5);
+  assert.equal(fx.effects.vocalClarityCutDb, -1.5);
+  assert.equal(fx.effects.safeLoudnessGainDb, 5.0);
+  // 250 Hz (index 3) cleaned further negative; 1 kHz / 2 kHz (indices 5,6) lifted cleanly
+  assert.ok(fx.combinedGains[3] < fx.finalGains[3]);
+  assert.ok(fx.combinedGains[5] > fx.finalGains[5]);
+  assert.ok(fx.combinedGains[6] > fx.finalGains[6]);
+  assert.ok(fx.preGainDb < -3.0);
+});
+
+test('Repository contains zero phone-model notices (redmi/xiaomi/hyperos) across Web, Android, and docs', () => {
+  const forbidden = /\b(redmi|xiaomi|hyperos)\b/i;
+  const targets = [
+    'README.md',
+    'index.html',
+    'web-pwa/index.html',
+    'web-pwa/css/styles.css',
+    'web-pwa/js/app.js',
+    'web-pwa/js/audioEngine.js',
+    'web-pwa/js/eqCalculator.js',
+    'android-app/app/src/main/AndroidManifest.xml',
+    'android-app/app/src/main/res/layout/activity_main.xml',
+    'android-app/app/src/main/java/com/openspeakereq/ui/MainActivity.kt',
+    'android-app/app/src/main/java/com/openspeakereq/service/AudioGlobalService.kt',
+    'android-app/app/src/main/java/com/openspeakereq/service/SessionManager.kt'
+  ];
+
+  for (const rel of targets) {
+    const content = fs.readFileSync(path.resolve(process.cwd(), rel), 'utf-8');
+    assert.equal(forbidden.test(content), false, `Forbidden device reference found in ${rel}`);
+  }
+});

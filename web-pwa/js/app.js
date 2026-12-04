@@ -1,9 +1,9 @@
 /**
  * app.js
- * Controlador principal de la PWA Open Speaker EQ.
- * Conecta la interfaz DOM, la carga resiliente de speakers.json (HTTP o file://),
- * el calculador DSP (eqCalculator.js), el motor Web Audio (audioEngine.js),
- * la calibración por micrófono (micCalibrator.js), localStorage y exportación JSON.
+ * Controlador principal de la PWA Open Speaker EQ (4 pestañas).
+ * Conecta el DOM, carga resiliente de speakers.json (HTTP o file://),
+ * calculadora DSP (eqCalculator.js), motor Web Audio (audioEngine.js),
+ * calibración por micrófono (micCalibrator.js), medidor VU en tiempo real y exportación JSON.
  */
 
 (function () {
@@ -15,14 +15,17 @@
   const audioEngine = new window.SpeakerAudioEngine();
   const micCalibrator = new window.MicCalibrator(audioEngine);
 
-  // Estado global de la aplicación
   const state = {
+    activeTab: 'inicio',
     speakers: EqCalc.EMBEDDED_SPEAKERS.slice(),
     filteredSpeakers: EqCalc.EMBEDDED_SPEAKERS.slice(),
     activeSpeaker: EqCalc.EMBEDDED_SPEAKERS[0],
     presetId: 'flat_target',
     userBandOffsets: new Array(10).fill(0),
     micBandOffsets: new Array(10).fill(0),
+    bassBoostPct: 0,
+    vocalClarityPct: 0,
+    safeLoudnessPct: 0,
     bassDb: 0,
     trebleDb: 0,
     stereoWidthPct: 100,
@@ -33,13 +36,24 @@
     deferredInstallPrompt: null,
     cloudUser: null,
     cloudProfiles: [],
-    cloudBridgeInitialized: false
+    cloudBridgeInitialized: false,
+    meterRafId: null
   };
 
-  // Referencias DOM
   const dom = {
+    topStatusPill: document.getElementById('topStatusPill'),
+    topStatusText: document.getElementById('topStatusText'),
     installPwaBtn: document.getElementById('installPwaBtn'),
     abToggleBtn: document.getElementById('abToggleBtn'),
+
+    tabButtons: document.querySelectorAll('.tab-btn[data-tab]'),
+    tabPanels: {
+      inicio: document.getElementById('tab-inicio'),
+      ecualizador: document.getElementById('tab-ecualizador'),
+      efectos: document.getElementById('tab-efectos'),
+      ajustes: document.getElementById('tab-ajustes')
+    },
+
     speakerSearchInput: document.getElementById('speakerSearchInput'),
     speakerCount: document.getElementById('speakerCount'),
     speakerSelect: document.getElementById('speakerSelect'),
@@ -47,6 +61,7 @@
     manualSpeakerPanel: document.getElementById('manualSpeakerPanel'),
     manualErrors: document.getElementById('manualErrors'),
     infoModelName: document.getElementById('infoModelName'),
+    infoConfidenceBadge: document.getElementById('infoConfidenceBadge'),
     infoMetaLine: document.getElementById('infoMetaLine'),
     infoDataSource: document.getElementById('infoDataSource'),
     infoPmpo: document.getElementById('infoPmpo'),
@@ -65,10 +80,16 @@
     preGainReadout: document.getElementById('preGainReadout'),
     hpfReadout: document.getElementById('hpfReadout'),
     limiterReadout: document.getElementById('limiterReadout'),
+    vuMeterFill: document.getElementById('vuMeterFill'),
+    vuMeterDb: document.getElementById('vuMeterDb'),
+    limiterActiveBadge: document.getElementById('limiterActiveBadge'),
+    eqCurveCanvas: document.getElementById('eqCurveCanvas'),
+
     hpfToggle: document.getElementById('hpfToggle'),
     limiterToggle: document.getElementById('limiterToggle'),
+    hpfProtectionDesc: document.getElementById('hpfProtectionDesc'),
+    limiterProtectionDesc: document.getElementById('limiterProtectionDesc'),
     exportJsonBtn: document.getElementById('exportJsonBtn'),
-    eqCurveCanvas: document.getElementById('eqCurveCanvas'),
 
     presetButtonsRow: document.getElementById('presetButtonsRow'),
     resetBandsBtn: document.getElementById('resetBandsBtn'),
@@ -82,12 +103,21 @@
     savedProfilesContainer: document.getElementById('savedProfilesContainer'),
 
     eqSlidersGrid: document.getElementById('eqSlidersGrid'),
+    safeBassBoostSlider: document.getElementById('safeBassBoostSlider'),
+    safeBassBoostValue: document.getElementById('safeBassBoostValue'),
+    safeBassMeta: document.getElementById('safeBassMeta'),
+    vocalClaritySlider: document.getElementById('vocalClaritySlider'),
+    vocalClarityValue: document.getElementById('vocalClarityValue'),
+    vocalClarityMeta: document.getElementById('vocalClarityMeta'),
+    safeLoudnessSlider: document.getElementById('safeLoudnessSlider'),
+    safeLoudnessValue: document.getElementById('safeLoudnessValue'),
+    safeLoudnessMeta: document.getElementById('safeLoudnessMeta'),
+    stereoWidthSlider: document.getElementById('stereoWidthSlider'),
+    stereoWidthValue: document.getElementById('stereoWidthValue'),
     bassShelfSlider: document.getElementById('bassShelfSlider'),
     bassShelfValue: document.getElementById('bassShelfValue'),
     trebleShelfSlider: document.getElementById('trebleShelfSlider'),
     trebleShelfValue: document.getElementById('trebleShelfValue'),
-    stereoWidthSlider: document.getElementById('stereoWidthSlider'),
-    stereoWidthValue: document.getElementById('stereoWidthValue'),
 
     startMicCalBtn: document.getElementById('startMicCalBtn'),
     cancelMicCalBtn: document.getElementById('cancelMicCalBtn'),
@@ -111,9 +141,6 @@
   const bandSliderRefs = [];
   const bandValueRefs = [];
 
-  /* ------------------------------------------------------------------------
-     Inicialización
-     ------------------------------------------------------------------------ */
   async function bootstrap() {
     buildEqBandSliders();
     bindEvents();
@@ -123,13 +150,10 @@
     renderSpeakerInfo();
     renderSavedProfiles();
     recalculateAndApplyDsp();
+    startMeterLoop();
     setupCloudBridge();
   }
 
-  /**
-   * Intenta cargar data/speakers.json por fetch(); si falla (ej. doble clic en file://),
-   * usa silenciosamente los 3 perfiles genéricos embebidos en eqCalculator.js.
-   */
   async function loadSpeakersDatabase() {
     const candidatePaths = ['./data/speakers.json', '../data/speakers.json'];
     for (const url of candidatePaths) {
@@ -144,8 +168,32 @@
           return;
         }
       } catch (_) {
-        // Silencioso bajo protocolo file:// o sin conexión inicial
+        // Silencioso bajo protocolo file://
       }
+    }
+  }
+
+  /* ------------------------------------------------------------------------
+     Navegación de 4 pestañas
+     ------------------------------------------------------------------------ */
+  function switchTab(tabName) {
+    if (!dom.tabPanels[tabName]) return;
+    state.activeTab = tabName;
+
+    dom.tabButtons.forEach((btn) => {
+      const isMatch = btn.getAttribute('data-tab') === tabName;
+      btn.classList.toggle('is-active', isMatch);
+      btn.setAttribute('aria-selected', String(isMatch));
+    });
+
+    Object.entries(dom.tabPanels).forEach(([key, panel]) => {
+      const active = key === tabName;
+      panel.hidden = !active;
+      panel.classList.toggle('is-active', active);
+    });
+
+    if (tabName === 'ecualizador' && state.currentDsp) {
+      requestAnimationFrame(() => drawEqCurve(state.currentDsp));
     }
   }
 
@@ -179,7 +227,6 @@
 
       slider.addEventListener('input', () => {
         const desiredFinal = Number(slider.value);
-        // Ajustamos el offset del usuario relativo a la curva base + preset + mic
         const basePlusPreset = EqCalc.calculateDspProfile(state.activeSpeaker, {
           presetId: state.presetId,
           userOffsetsDb: new Array(10).fill(0),
@@ -236,10 +283,10 @@
 
     const specs = spk.specs;
     const confLabels = {
-      estimado: 'estimado (categoría genérica)',
-      medido_comunidad: 'medido por comunidad',
-      medido_verificado: 'medido verificado',
-      oficial: 'ficha oficial'
+      estimado: 'estimado',
+      medido_comunidad: 'medido comunidad',
+      medido_verificado: 'verificado',
+      oficial: 'oficial'
     };
     const driverLabels = {
       full_range: 'Rango completo',
@@ -247,8 +294,8 @@
     };
 
     dom.infoModelName.textContent = spk.model_name;
+    dom.infoConfidenceBadge.textContent = confLabels[spk.confidence_level] || spk.confidence_level;
     dom.infoMetaLine.textContent = [
-      `Confianza: ${confLabels[spk.confidence_level] || spk.confidence_level}`,
       `${specs.power_rms_watts} W RMS`,
       `${specs.freq_min_hz}–${specs.freq_max_hz} Hz`,
       driverLabels[specs.driver_type] || specs.driver_type
@@ -256,7 +303,7 @@
 
     dom.infoDataSource.textContent = `Fuente: ${spk.data_source}`;
     dom.infoPmpo.textContent = spk.claimed_pmpo_label
-      ? `Etiqueta comercial en caja: ${spk.claimed_pmpo_label}`
+      ? `Etiqueta de caja: ${spk.claimed_pmpo_label}`
       : 'Sin cifra PMPO registrada (el DSP solo usa vatios RMS reales/estimados).';
     dom.infoNotes.textContent = spk.notes || '';
   }
@@ -268,11 +315,15 @@
     const dsp = EqCalc.calculateDspProfile(state.activeSpeaker, {
       presetId: state.presetId,
       userOffsetsDb: state.userBandOffsets,
-      micOffsetsDb: state.micBandOffsets
+      micOffsetsDb: state.micBandOffsets,
+      bassBoostPct: state.bassBoostPct,
+      vocalClarityPct: state.vocalClarityPct,
+      safeLoudnessPct: state.safeLoudnessPct,
+      bassDb: state.bassDb,
+      trebleDb: state.trebleDb
     });
     state.currentDsp = dsp;
 
-    // Actualizar lecturas de telemetría
     const signPre = dsp.preGainDb > 0 ? '+' : '';
     dom.preGainReadout.textContent = `${signPre}${dsp.preGainDb.toFixed(1)} dB · ${dsp.preGainLinear.toFixed(3)}x`;
     dom.hpfReadout.textContent = state.hpfEnabled
@@ -282,7 +333,27 @@
       ? `${dsp.limiter.thresholdDb.toFixed(1)} dBFS · ${dsp.limiter.ratio}:1`
       : 'Desactivado';
 
-    // Actualizar los 10 sliders verticales y sus textos dB
+    if (dom.hpfProtectionDesc) {
+      dom.hpfProtectionDesc.textContent = state.hpfEnabled
+        ? `Corte actual: ${dsp.hpfHz} Hz · Protege el cono de subgraves`
+        : 'HPF desactivado · Precaución con subgraves en volumen alto';
+    }
+    if (dom.limiterProtectionDesc) {
+      dom.limiterProtectionDesc.textContent = state.limiterEnabled
+        ? `Umbral: ${dsp.limiter.thresholdDb.toFixed(1)} dBFS · Ratio ${dsp.limiter.ratio}:1`
+        : 'Limitador desactivado · Picos digitales sin recorte';
+    }
+
+    // Textos de efectos seguros
+    const fx = dsp.effects;
+    dom.safeBassBoostValue.textContent = `${state.bassBoostPct}%`;
+    dom.safeBassMeta.textContent = `Centrado en ${fx.safeBassHz} Hz · +${fx.safeBassGainDb.toFixed(1)} dB (protege 20–40 Hz)`;
+    dom.vocalClarityValue.textContent = `${state.vocalClarityPct}%`;
+    dom.vocalClarityMeta.textContent = `Presencia 1–3 kHz: +${fx.vocalClarityBoostDb.toFixed(1)} dB · Limpieza 250 Hz: ${fx.vocalClarityCutDb.toFixed(1)} dB`;
+    dom.safeLoudnessValue.textContent = `${state.safeLoudnessPct}%`;
+    dom.safeLoudnessMeta.textContent = `Compresión suave + ganancia: +${fx.safeLoudnessGainDb.toFixed(1)} dB (máx. +5.0 dB)`;
+
+    // 10 bandas
     dsp.finalGains.forEach((gain, idx) => {
       if (bandSliderRefs[idx]) {
         bandSliderRefs[idx].value = String(gain);
@@ -293,16 +364,24 @@
       }
     });
 
-    // Actualizar botón A/B
+    // Barra superior A/B y píldora de estado
     dom.abToggleBtn.setAttribute('aria-pressed', String(!state.bypassed));
     if (state.bypassed) {
-      dom.abToggleBtn.textContent = 'EQ: APAGADO';
+      dom.abToggleBtn.textContent = 'EQ: BYPASS';
       dom.abToggleBtn.classList.remove('is-active');
       dom.abToggleBtn.classList.add('is-bypassed');
+      dom.topStatusPill.classList.remove('is-active');
+      dom.topStatusPill.classList.add('is-bypassed');
+      dom.topStatusText.textContent = 'Bypass directo';
     } else {
-      dom.abToggleBtn.textContent = 'EQ: ACTIVADO';
+      dom.abToggleBtn.textContent = 'EQ: ON';
       dom.abToggleBtn.classList.remove('is-bypassed');
       dom.abToggleBtn.classList.add('is-active');
+      dom.topStatusPill.classList.remove('is-bypassed');
+      dom.topStatusPill.classList.add('is-active');
+      dom.topStatusText.textContent = state.hpfEnabled
+        ? `Activo · HPF ${dsp.hpfHz} Hz · Pre ${dsp.preGainDb.toFixed(1)} dB`
+        : `Activo · Pre ${dsp.preGainDb.toFixed(1)} dB`;
     }
 
     // Enviar al motor Web Audio
@@ -316,14 +395,50 @@
     drawEqCurve(dsp);
   }
 
+  function startMeterLoop() {
+    if (state.meterRafId) {
+      cancelAnimationFrame(state.meterRafId);
+    }
+    const tick = () => {
+      if (state.activeTab === 'ecualizador') {
+        const stats = audioEngine.getOutputMeterStats();
+        const pct = Math.round(stats.levelNorm * 100);
+        if (dom.vuMeterFill) {
+          dom.vuMeterFill.style.width = `${pct}%`;
+          const track = dom.vuMeterFill.parentElement;
+          if (track) track.setAttribute('aria-valuenow', String(pct));
+        }
+        if (dom.vuMeterDb) {
+          dom.vuMeterDb.textContent = `${stats.rmsDb.toFixed(1)} dBFS`;
+        }
+        if (dom.limiterActiveBadge) {
+          if (state.bypassed || !state.limiterEnabled) {
+            dom.limiterActiveBadge.textContent = state.bypassed ? 'Bypass' : 'Limitador apagado';
+            dom.limiterActiveBadge.classList.remove('is-limiting');
+          } else if (stats.limiterEngaged) {
+            dom.limiterActiveBadge.textContent = `Protegiendo (${stats.limiterReductionDb.toFixed(1)} dB)`;
+            dom.limiterActiveBadge.classList.add('is-limiting');
+          } else {
+            dom.limiterActiveBadge.textContent = 'Limitador listo';
+            dom.limiterActiveBadge.classList.remove('is-limiting');
+          }
+        }
+      }
+      state.meterRafId = requestAnimationFrame(tick);
+    };
+    state.meterRafId = requestAnimationFrame(tick);
+  }
+
   function drawEqCurve(dsp) {
     const canvas = dom.eqCurveCanvas;
     if (!canvas) return;
 
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const rect = canvas.getBoundingClientRect();
-    const width = Math.max(300, Math.round(rect.width || 800));
-    const height = Math.max(200, Math.round(rect.height || 240));
+    if (rect.width <= 0) return;
+
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const width = Math.max(300, Math.round(rect.width));
+    const height = Math.max(200, Math.round(rect.height || 230));
 
     if (canvas.width !== width * dpr || canvas.height !== height * dpr) {
       canvas.width = width * dpr;
@@ -333,15 +448,14 @@
     const ctx = canvas.getContext('2d');
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-    const padLeft = 40;
+    const padLeft = 38;
     const padRight = 16;
     const padTop = 18;
-    const padBottom = 28;
+    const padBottom = 26;
     const plotW = width - padLeft - padRight;
     const plotH = height - padTop - padBottom;
 
-    // Fondo
-    ctx.fillStyle = '#090d12';
+    ctx.fillStyle = '#070C18';
     ctx.fillRect(0, 0, width, height);
 
     const minHz = 20;
@@ -360,7 +474,6 @@
       return padTop + norm * plotH;
     };
 
-    // Grilla horizontal dB
     const dbLines = [-12, -6, 0, 6, 12];
     ctx.font = '11px ui-monospace, monospace';
     ctx.textAlign = 'right';
@@ -368,41 +481,39 @@
 
     dbLines.forEach((db) => {
       const y = dbToY(db);
-      ctx.strokeStyle = db === 0 ? '#324256' : '#18212d';
+      ctx.strokeStyle = db === 0 ? '#334155' : '#162032';
       ctx.lineWidth = db === 0 ? 1.25 : 1;
       ctx.beginPath();
       ctx.moveTo(padLeft, y);
       ctx.lineTo(width - padRight, y);
       ctx.stroke();
 
-      ctx.fillStyle = db === 0 ? '#a2b0c2' : '#64748b';
+      ctx.fillStyle = db === 0 ? '#CBD5E1' : '#64748B';
       ctx.fillText(`${db > 0 ? '+' : ''}${db}`, padLeft - 6, y);
     });
 
-    // Grilla vertical logarítmica Hz
     const freqMarkers = [31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000];
     ctx.textAlign = 'center';
     ctx.textBaseline = 'top';
 
     freqMarkers.forEach((f) => {
       const x = freqToX(f);
-      ctx.strokeStyle = '#18212d';
+      ctx.strokeStyle = '#162032';
       ctx.lineWidth = 1;
       ctx.beginPath();
       ctx.moveTo(x, padTop);
       ctx.lineTo(x, padTop + plotH);
       ctx.stroke();
 
-      ctx.fillStyle = '#7b8a9e';
-      ctx.fillText(formatFreqShort(f), x, padTop + plotH + 8);
+      ctx.fillStyle = '#94A3B8';
+      ctx.fillText(formatFreqShort(f), x, padTop + plotH + 7);
     });
 
-    // Línea de corte HPF
     if (state.hpfEnabled) {
       const xHpf = freqToX(dsp.hpfHz);
       ctx.save();
       ctx.setLineDash([4, 4]);
-      ctx.strokeStyle = 'rgba(244, 63, 94, 0.7)';
+      ctx.strokeStyle = 'rgba(244, 63, 94, 0.78)';
       ctx.lineWidth = 1.5;
       ctx.beginPath();
       ctx.moveTo(xHpf, padTop);
@@ -410,16 +521,15 @@
       ctx.stroke();
       ctx.restore();
 
-      ctx.fillStyle = '#fda4af';
+      ctx.fillStyle = '#FDA4AF';
       ctx.textAlign = 'left';
-      ctx.fillText(`HPF ${dsp.hpfHz}Hz`, Math.min(width - 75, xHpf + 4), padTop + 4);
+      ctx.fillText(`HPF ${dsp.hpfHz}Hz`, Math.min(width - 78, xHpf + 5), padTop + 4);
     }
 
-    // Línea de Pre-Ganancia segura
     const yPre = dbToY(dsp.preGainDb);
     ctx.save();
     ctx.setLineDash([3, 4]);
-    ctx.strokeStyle = 'rgba(16, 185, 129, 0.65)';
+    ctx.strokeStyle = 'rgba(34, 197, 94, 0.65)';
     ctx.lineWidth = 1.25;
     ctx.beginPath();
     ctx.moveTo(padLeft, yPre);
@@ -427,7 +537,6 @@
     ctx.stroke();
     ctx.restore();
 
-    // Cálculo de curva de respuesta en 180 puntos logarítmicos
     const numPoints = 180;
     const freqs = new Float32Array(numPoints);
     for (let i = 0; i < numPoints; i += 1) {
@@ -436,7 +545,6 @@
     }
     const responseDb = audioEngine.computeCombinedResponseDb(freqs, dsp);
 
-    // Relleno sutil bajo la curva respecto a 0 dB
     const zeroY = dbToY(0);
     ctx.beginPath();
     for (let i = 0; i < numPoints; i += 1) {
@@ -448,10 +556,9 @@
     ctx.lineTo(freqToX(freqs[numPoints - 1]), zeroY);
     ctx.lineTo(freqToX(freqs[0]), zeroY);
     ctx.closePath();
-    ctx.fillStyle = state.bypassed ? 'rgba(148, 163, 184, 0.08)' : 'rgba(245, 158, 11, 0.14)';
+    ctx.fillStyle = state.bypassed ? 'rgba(148, 163, 184, 0.08)' : 'rgba(56, 189, 248, 0.16)';
     ctx.fill();
 
-    // Trazo principal de la curva EQ
     ctx.beginPath();
     for (let i = 0; i < numPoints; i += 1) {
       const x = freqToX(freqs[i]);
@@ -459,17 +566,16 @@
       if (i === 0) ctx.moveTo(x, y);
       else ctx.lineTo(x, y);
     }
-    ctx.strokeStyle = state.bypassed ? '#64748b' : '#f59e0b';
-    ctx.lineWidth = 2.4;
+    ctx.strokeStyle = state.bypassed ? '#64748B' : '#38BDF8';
+    ctx.lineWidth = 2.5;
     ctx.stroke();
 
-    // Puntos de las 10 bandas ISO
     dsp.bandsHz.forEach((f, idx) => {
       const x = freqToX(f);
       const y = dbToY(dsp.finalGains[idx]);
       ctx.beginPath();
-      ctx.arc(x, y, 3.5, 0, Math.PI * 2);
-      ctx.fillStyle = state.bypassed ? '#94a3b8' : '#fbbf24';
+      ctx.arc(x, y, 3.6, 0, Math.PI * 2);
+      ctx.fillStyle = state.bypassed ? '#94A3B8' : '#7DD3FC';
       ctx.fill();
     });
   }
@@ -478,14 +584,18 @@
      Eventos de usuario
      ------------------------------------------------------------------------ */
   function bindEvents() {
-    // Botón A/B
+    dom.tabButtons.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        switchTab(btn.getAttribute('data-tab'));
+      });
+    });
+
     dom.abToggleBtn.addEventListener('click', () => {
       audioEngine.init();
       state.bypassed = !state.bypassed;
       recalculateAndApplyDsp();
     });
 
-    // Búsqueda y selector de bocina
     dom.speakerSearchInput.addEventListener('input', () => {
       renderSpeakerOptions();
       if (state.filteredSpeakers.length > 0 && !state.filteredSpeakers.some((s) => s.id === state.activeSpeaker.id)) {
@@ -505,7 +615,6 @@
       }
     });
 
-    // Panel manual desplegable
     dom.toggleManualBtn.addEventListener('click', () => {
       const isOpen = !dom.manualSpeakerPanel.hidden;
       dom.manualSpeakerPanel.hidden = isOpen;
@@ -563,7 +672,6 @@
         notes: 'Perfil ingresado manualmente; los cálculos DSP ignoran cifras PMPO y protegen la excursión del parlante.'
       };
 
-      // Lo añadimos o actualizamos en la lista activa
       const existingIdx = state.speakers.findIndex((s) => s.id === customSpeaker.id);
       if (existingIdx >= 0) {
         state.speakers[existingIdx] = customSpeaker;
@@ -598,7 +706,6 @@
       }
     });
 
-    // Toggles de HPF y Limitador
     dom.hpfToggle.addEventListener('change', () => {
       state.hpfEnabled = dom.hpfToggle.checked;
       recalculateAndApplyDsp();
@@ -609,7 +716,6 @@
       recalculateAndApplyDsp();
     });
 
-    // Presets
     dom.presetButtonsRow.addEventListener('click', (e) => {
       const btn = e.target.closest('button[data-preset]');
       if (!btn) return;
@@ -621,9 +727,16 @@
     dom.resetBandsBtn.addEventListener('click', () => {
       state.userBandOffsets = new Array(10).fill(0);
       state.micBandOffsets = new Array(10).fill(0);
+      state.bassBoostPct = 0;
+      state.vocalClarityPct = 0;
+      state.safeLoudnessPct = 0;
       state.bassDb = 0;
       state.trebleDb = 0;
       state.stereoWidthPct = 100;
+
+      dom.safeBassBoostSlider.value = '0';
+      dom.vocalClaritySlider.value = '0';
+      dom.safeLoudnessSlider.value = '0';
       dom.bassShelfSlider.value = '0';
       dom.trebleShelfSlider.value = '0';
       dom.stereoWidthSlider.value = '100';
@@ -635,7 +748,28 @@
       recalculateAndApplyDsp();
     });
 
-    // Controles Graves / Agudos / Estéreo Mid-Side
+    // Nuevos Efectos DSP Seguros
+    dom.safeBassBoostSlider.addEventListener('input', () => {
+      state.bassBoostPct = Number(dom.safeBassBoostSlider.value);
+      recalculateAndApplyDsp();
+    });
+
+    dom.vocalClaritySlider.addEventListener('input', () => {
+      state.vocalClarityPct = Number(dom.vocalClaritySlider.value);
+      recalculateAndApplyDsp();
+    });
+
+    dom.safeLoudnessSlider.addEventListener('input', () => {
+      state.safeLoudnessPct = Number(dom.safeLoudnessSlider.value);
+      recalculateAndApplyDsp();
+    });
+
+    dom.stereoWidthSlider.addEventListener('input', () => {
+      state.stereoWidthPct = Number(dom.stereoWidthSlider.value);
+      dom.stereoWidthValue.textContent = `${state.stereoWidthPct}%`;
+      recalculateAndApplyDsp();
+    });
+
     dom.bassShelfSlider.addEventListener('input', () => {
       state.bassDb = Number(dom.bassShelfSlider.value);
       const sign = state.bassDb > 0 ? '+' : '';
@@ -650,13 +784,7 @@
       recalculateAndApplyDsp();
     });
 
-    dom.stereoWidthSlider.addEventListener('input', () => {
-      state.stereoWidthPct = Number(dom.stereoWidthSlider.value);
-      dom.stereoWidthValue.textContent = `${state.stereoWidthPct}%`;
-      recalculateAndApplyDsp();
-    });
-
-    // Perfiles personalizados (en cuenta Google si hay sesión, o localStorage)
+    // Perfiles personalizados
     dom.saveProfileBtn.addEventListener('click', async () => {
       const name = dom.customProfileName.value.trim();
       if (!name) {
@@ -672,6 +800,9 @@
         presetId: state.presetId,
         userBandOffsets: state.userBandOffsets.slice(),
         micBandOffsets: state.micBandOffsets.slice(),
+        bassBoostPct: state.bassBoostPct,
+        vocalClarityPct: state.vocalClarityPct,
+        safeLoudnessPct: state.safeLoudnessPct,
         bassDb: state.bassDb,
         trebleDb: state.trebleDb,
         stereoWidthPct: state.stereoWidthPct,
@@ -702,7 +833,7 @@
       renderSavedProfiles();
     });
 
-    // Reproductor de archivos locales (MP3, WAV, FLAC)
+    // Reproductor local
     dom.audioFileInput.addEventListener('change', () => {
       const file = dom.audioFileInput.files && dom.audioFileInput.files[0];
       if (!file) return;
@@ -747,13 +878,11 @@
       }
     });
 
-    // Generador de Ruido Rosa
+    // Generadores
     dom.pinkNoiseBtn.addEventListener('click', () => {
       if (audioEngine.activeGenerator === 'pink') {
         audioEngine.stopPinkNoise();
-        dom.pinkNoiseBtn.classList.remove('is-playing');
-        dom.pinkNoiseBtn.setAttribute('aria-pressed', 'false');
-        dom.pinkNoiseBtn.textContent = 'Ruido Rosa';
+        stopPinkUiOnly();
         return;
       }
 
@@ -766,7 +895,6 @@
       dom.pinkNoiseBtn.textContent = 'Detener Ruido Rosa';
     });
 
-    // Generador de Barrido de Tonos (40 Hz - 16 kHz)
     dom.sineSweepBtn.addEventListener('click', () => {
       if (audioEngine.activeGenerator === 'sweep') {
         audioEngine.stopSineSweep();
@@ -807,7 +935,7 @@
       recalculateAndApplyDsp();
     });
 
-    // Exportar JSON para GitHub
+    // Exportar JSON
     dom.exportJsonBtn.addEventListener('click', () => {
       const payload = EqCalc.buildSpeakerExportJson(state.activeSpeaker, state.currentDsp);
       dom.exportJsonTextarea.value = JSON.stringify(payload, null, 2);
@@ -858,7 +986,7 @@
     });
 
     window.addEventListener('resize', () => {
-      if (state.currentDsp) {
+      if (state.currentDsp && state.activeTab === 'ecualizador') {
         drawEqCurve(state.currentDsp);
       }
     });
@@ -909,7 +1037,7 @@
   }
 
   /* ------------------------------------------------------------------------
-     Perfiles en localStorage y sincronización de cuenta
+     Perfiles locales y sincronización opcional en nube
      ------------------------------------------------------------------------ */
   function saveProfileLocally(payload) {
     const saved = getSavedProfiles();
@@ -921,6 +1049,9 @@
       presetId: payload.presetId,
       userBandOffsets: payload.userBandOffsets.slice(),
       micBandOffsets: payload.micBandOffsets.slice(),
+      bassBoostPct: Number(payload.bassBoostPct) || 0,
+      vocalClarityPct: Number(payload.vocalClarityPct) || 0,
+      safeLoudnessPct: Number(payload.safeLoudnessPct) || 0,
       bassDb: payload.bassDb,
       trebleDb: payload.trebleDb,
       stereoWidthPct: payload.stereoWidthPct,
@@ -961,8 +1092,6 @@
           setAccountStatus('El navegador bloqueó la ventana de Google. Permite ventanas emergentes e intenta de nuevo.');
         } else if (code === 'auth/popup-closed-by-user') {
           setAccountStatus('Cerraste la ventana de inicio de sesión antes de completar.');
-        } else if (code === 'auth/unauthorized-domain') {
-          setAccountStatus('Este dominio no está autorizado para iniciar sesión con Google.');
         } else {
           setAccountStatus('No se pudo completar el inicio de sesión con Google.');
         }
@@ -989,7 +1118,7 @@
         dom.googleSignOutBtn.hidden = false;
         await syncCloudData();
       } else {
-        dom.accountUserLabel.textContent = 'Inicia sesión con Google para guardar tus perfiles y bocinas personalizadas en tu cuenta.';
+        dom.accountUserLabel.textContent = 'Inicia sesión con Google para sincronizar tus perfiles en la nube.';
         dom.googleSignInBtn.hidden = false;
         dom.googleSignOutBtn.hidden = true;
         state.cloudProfiles = [];
@@ -1074,6 +1203,9 @@
           presetId: p.presetId,
           userBandOffsets: p.userBandOffsets,
           micBandOffsets: p.micBandOffsets,
+          bassBoostPct: p.bassBoostPct || 0,
+          vocalClarityPct: p.vocalClarityPct || 0,
+          safeLoudnessPct: p.safeLoudnessPct || 0,
           bassDb: p.bassDb,
           trebleDb: p.trebleDb,
           stereoWidthPct: p.stereoWidthPct,
@@ -1129,12 +1261,18 @@
         state.presetId = prof.presetId || 'flat_target';
         state.userBandOffsets = Array.isArray(prof.userBandOffsets) ? prof.userBandOffsets.slice() : new Array(10).fill(0);
         state.micBandOffsets = Array.isArray(prof.micBandOffsets) ? prof.micBandOffsets.slice() : new Array(10).fill(0);
+        state.bassBoostPct = Number(prof.bassBoostPct) || 0;
+        state.vocalClarityPct = Number(prof.vocalClarityPct) || 0;
+        state.safeLoudnessPct = Number(prof.safeLoudnessPct) || 0;
         state.bassDb = Number(prof.bassDb) || 0;
         state.trebleDb = Number(prof.trebleDb) || 0;
         state.stereoWidthPct = Number(prof.stereoWidthPct) || 100;
         state.hpfEnabled = prof.hpfEnabled !== false;
         state.limiterEnabled = prof.limiterEnabled !== false;
 
+        dom.safeBassBoostSlider.value = String(state.bassBoostPct);
+        dom.vocalClaritySlider.value = String(state.vocalClarityPct);
+        dom.safeLoudnessSlider.value = String(state.safeLoudnessPct);
         dom.bassShelfSlider.value = String(state.bassDb);
         dom.trebleShelfSlider.value = String(state.trebleDb);
         dom.stereoWidthSlider.value = String(state.stereoWidthPct);
@@ -1183,9 +1321,7 @@
      ------------------------------------------------------------------------ */
   function setupPwaInstallAndServiceWorker() {
     if ('serviceWorker' in navigator && (window.location.protocol === 'https:' || window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')) {
-      navigator.serviceWorker.register('./sw.js').catch(() => {
-        // Sin errores visibles si el entorno no soporta SW
-      });
+      navigator.serviceWorker.register('./sw.js').catch(() => {});
     }
 
     const isStandalone = window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
@@ -1193,7 +1329,7 @@
 
     if (!isStandalone && isIos) {
       dom.installPwaBtn.hidden = false;
-      dom.installPwaBtn.textContent = 'Instalar en iOS';
+      dom.installPwaBtn.textContent = 'Instalar';
     }
 
     window.addEventListener('beforeinstallprompt', (e) => {
@@ -1201,7 +1337,7 @@
       state.deferredInstallPrompt = e;
       if (!isStandalone) {
         dom.installPwaBtn.hidden = false;
-        dom.installPwaBtn.textContent = 'Instalar App';
+        dom.installPwaBtn.textContent = 'Instalar';
       }
     });
 
@@ -1226,9 +1362,6 @@
     });
   }
 
-  /* ------------------------------------------------------------------------
-     Utilidades
-     ------------------------------------------------------------------------ */
   function updatePresetButtonSelection() {
     const buttons = dom.presetButtonsRow.querySelectorAll('button[data-preset]');
     buttons.forEach((btn) => {

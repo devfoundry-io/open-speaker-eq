@@ -8,6 +8,8 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.os.Binder
 import android.os.Build
 import android.os.IBinder
@@ -43,6 +45,9 @@ class AudioGlobalService : Service() {
     private var activeSpeakerName: String = "Perfil base"
     private var isBypassed: Boolean = false
     private var isServiceRunning: Boolean = false
+    private val largeLogoBitmap: Bitmap? by lazy {
+        BitmapFactory.decodeResource(resources, R.drawable.app_logo_header)
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -189,7 +194,8 @@ class AudioGlobalService : Service() {
                 NotificationCompat.BigTextStyle()
                     .bigText("Modo: $modeLabel\nPerfil: $activeSpeakerName\n${sessionManager.getDetailedStatus()}")
             )
-            .setSmallIcon(R.drawable.ic_eq_notification)
+            .setSmallIcon(R.drawable.ic_stat_eq)
+            .setLargeIcon(largeLogoBitmap)
             .setContentIntent(contentPending)
             .setOngoing(true)
             .setOnlyAlertOnce(true)

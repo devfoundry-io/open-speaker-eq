@@ -4,7 +4,7 @@
  * tras la primera carga en GitHub Pages o servidor local.
  */
 
-const CACHE_NAME = 'open-speaker-eq-v2';
+const CACHE_NAME = 'openspeaker-eq-v3';
 
 const CORE_ASSETS = [
   './',
@@ -15,8 +15,12 @@ const CORE_ASSETS = [
   './js/audioEngine.js',
   './js/micCalibrator.js',
   './js/app.js',
-  './icons/icon-192.svg',
-  './icons/icon-512.svg',
+  './icons/favicon.ico',
+  './icons/favicon-32.png',
+  './icons/apple-touch-icon.png',
+  './icons/icon-192.png',
+  './icons/icon-512.png',
+  './icons/icon-maskable-512.png',
   './data/speakers.json'
 ];
 

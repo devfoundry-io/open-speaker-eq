@@ -18,6 +18,15 @@
         android:paddingHorizontal="14dp"
         android:paddingVertical="8dp">
 
+        <ImageView
+            android:id="@+id/topLogoImage"
+            android:layout_width="34dp"
+            android:layout_height="34dp"
+            android:layout_marginEnd="10dp"
+            android:contentDescription="Logo de OpenSpeaker EQ"
+            android:scaleType="centerCrop"
+            android:src="@drawable/app_logo_header" />
+
         <LinearLayout
             android:layout_width="0dp"
             android:layout_height="wrap_content"
@@ -27,7 +36,7 @@
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="Open Speaker EQ"
+                android:text="OpenSpeaker EQ"
                 android:textColor="@color/text_primary"
                 android:textSize="17sp"
                 android:textStyle="bold" />

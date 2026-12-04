@@ -25,6 +25,16 @@ jobs:
       - name: Descargar repositorio
         uses: actions/checkout@v4
 
+      - name: Configurar Python para generar íconos
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Generar íconos oficiales desde imagen maestra
+        run: |
+          python -m pip install --no-cache-dir pillow
+          python scripts/generate_icons.py
+
       - name: Preparar carpeta pública (_site) con web-pwa y data/speakers.json
         run: |
           mkdir -p _site/data

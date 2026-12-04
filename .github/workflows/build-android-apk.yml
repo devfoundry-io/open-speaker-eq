@@ -6,6 +6,8 @@ on:
       - main
     paths:
       - "android-app/**"
+      - "assets/**"
+      - "scripts/generate_icons.py"
       - "data/speakers.json"
       - ".github/workflows/build-android-apk.yml"
   workflow_dispatch:
@@ -16,6 +18,16 @@ jobs:
     steps:
       - name: Descargar repositorio
         uses: actions/checkout@v4
+
+      - name: Configurar Python para generar íconos
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Generar íconos Adaptive y mipmap desde imagen maestra
+        run: |
+          python -m pip install --no-cache-dir pillow
+          python scripts/generate_icons.py
 
       - name: Sincronizar speakers.json en assets de Android
         run: |

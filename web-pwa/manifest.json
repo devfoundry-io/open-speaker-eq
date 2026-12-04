@@ -1,6 +1,6 @@
 {
   "id": "./",
-  "name": "Open Speaker EQ",
+  "name": "OpenSpeaker EQ",
   "short_name": "SpeakerEQ",
   "description": "Ecualizador DSP de 10 bandas y protección acústica para bocinas Bluetooth genéricas.",
   "start_url": "./index.html",
@@ -12,21 +12,21 @@
   "lang": "es",
   "icons": [
     {
-      "src": "./icons/icon-192.svg",
+      "src": "./icons/icon-192.png",
       "sizes": "192x192",
-      "type": "image/svg+xml",
+      "type": "image/png",
       "purpose": "any"
     },
     {
-      "src": "./icons/icon-512.svg",
+      "src": "./icons/icon-512.png",
       "sizes": "512x512",
-      "type": "image/svg+xml",
+      "type": "image/png",
       "purpose": "any"
     },
     {
-      "src": "./icons/icon-512.svg",
+      "src": "./icons/icon-maskable-512.png",
       "sizes": "512x512",
-      "type": "image/svg+xml",
+      "type": "image/png",
       "purpose": "maskable"
     }
   ]

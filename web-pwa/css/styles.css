@@ -100,6 +100,16 @@ body {
   min-width: 0;
 }
 
+.brand-logo {
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  object-fit: cover;
+  flex-shrink: 0;
+  display: block;
+  border: 1px solid rgba(56, 189, 248, 0.25);
+}
+
 .brand-wordmark {
   color: var(--text-primary);
   font-weight: 700;

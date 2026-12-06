@@ -1,10 +1,10 @@
 /**
  * Service Worker de Open Speaker EQ.
- * Permite que la PWA funcione 100% sin conexión a internet (offline)
- * tras la primera carga en GitHub Pages o servidor local.
+ * Garantiza funcionamiento 100% offline tras la primera carga y mantiene
+ * actualizados HTML, CSS, JS, íconos y speakers.json en GitHub Pages.
  */
 
-const CACHE_NAME = 'openspeaker-eq-v3';
+const CACHE_NAME = 'openspeaker-eq-v4';
 
 const CORE_ASSETS = [
   './',
@@ -26,26 +26,46 @@ const CORE_ASSETS = [
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => {
-      // Guardamos los archivos principales; si alguno falla (ej. ruta relativa distinta), continuamos sin romper la instalación.
-      return Promise.allSettled(
-        CORE_ASSETS.map((url) => cache.add(url).catch(() => null))
-      );
-    }).then(() => self.skipWaiting())
+    caches
+      .open(CACHE_NAME)
+      .then((cache) =>
+        Promise.allSettled(
+          CORE_ASSETS.map((url) =>
+            fetch(new Request(url, { cache: 'reload' }))
+              .then((res) => (res && res.ok ? cache.put(url, res) : null))
+              .catch(() => cache.add(url).catch(() => null))
+          )
+        )
+      )
+      .then(() => self.skipWaiting())
   );
 });
 
 self.addEventListener('activate', (event) => {
   event.waitUntil(
-    caches.keys().then((keys) =>
-      Promise.all(
-        keys
-          .filter((key) => key !== CACHE_NAME)
-          .map((key) => caches.delete(key))
+    caches
+      .keys()
+      .then((keys) =>
+        Promise.all(keys.filter((key) => key !== CACHE_NAME).map((key) => caches.delete(key)))
       )
-    ).then(() => self.clients.claim())
+      .then(() => self.clients.claim())
   );
 });
+
+self.addEventListener('message', (event) => {
+  if (event.data && event.data.type === 'SKIP_WAITING') {
+    self.skipWaiting();
+  }
+});
+
+function isViteOrApiPath(pathname) {
+  return (
+    pathname.startsWith('/api/') ||
+    pathname.startsWith('/src/') ||
+    pathname.startsWith('/@') ||
+    pathname.startsWith('/node_modules/')
+  );
+}
 
 self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') {
@@ -53,39 +73,59 @@ self.addEventListener('fetch', (event) => {
   }
 
   const requestUrl = new URL(event.request.url);
-  if (requestUrl.origin !== self.location.origin || requestUrl.pathname.startsWith('/api/')) {
+  if (requestUrl.origin !== self.location.origin || isViteOrApiPath(requestUrl.pathname)) {
     return;
   }
 
-  // Para speakers.json intentamos red primero para recibir perfiles nuevos de GitHub, con respaldo offline en caché.
-  if (requestUrl.pathname.endsWith('speakers.json')) {
+  const isHtmlOrManifestOrCatalog =
+    event.request.mode === 'navigate' ||
+    requestUrl.pathname.endsWith('/') ||
+    requestUrl.pathname.endsWith('.html') ||
+    requestUrl.pathname.endsWith('manifest.json') ||
+    requestUrl.pathname.endsWith('speakers.json');
+
+  // Network-First con respaldo offline: asegura que cada nuevo despliegue en GitHub Pages
+  // llegue de inmediato sin quedar atrapado en un HTML o catálogo viejo.
+  if (isHtmlOrManifestOrCatalog) {
     event.respondWith(
       fetch(event.request)
-        .then((response) => {
-          if (response && response.ok) {
-            const copy = response.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy));
+        .then((networkResponse) => {
+          if (networkResponse && networkResponse.ok) {
+            const copy = networkResponse.clone();
+            event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy)));
           }
-          return response;
+          return networkResponse;
         })
-        .catch(() => caches.match(event.request))
+        .catch(async () => {
+          const cached = await caches.match(event.request);
+          if (cached) return cached;
+          if (event.request.mode === 'navigate') {
+            return (await caches.match('./index.html')) || (await caches.match('./'));
+          }
+          return Response.error();
+        })
     );
     return;
   }
 
-  // Estrategia Cache-First con actualización en segundo plano para los archivos estáticos de la PWA.
+  // Stale-While-Revalidate para CSS, JS e íconos: arranque instantáneo + actualización automática.
   event.respondWith(
     caches.match(event.request).then((cachedResponse) => {
+      const networkFetch = fetch(event.request)
+        .then((networkResponse) => {
+          if (networkResponse && networkResponse.ok) {
+            const copy = networkResponse.clone();
+            event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy)));
+          }
+          return networkResponse;
+        })
+        .catch(() => cachedResponse);
+
       if (cachedResponse) {
+        event.waitUntil(networkFetch.catch(() => null));
         return cachedResponse;
       }
-      return fetch(event.request).then((networkResponse) => {
-        if (networkResponse && networkResponse.ok) {
-          const copy = networkResponse.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy));
-        }
-        return networkResponse;
-      });
+      return networkFetch;
     })
   );
 });

@@ -4,8 +4,8 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <title>Open Speaker EQ</title>
-  <meta name="description" content="Ecualizador DSP de 10 bandas, filtro pasa-altos protector, efectos seguros y limitador para bocinas Bluetooth genéricas.">
-  <meta property="og:title" content="OpenSpeaker EQ">
+  <meta name="description" content="Ecualizador DSP de 10 bandas, filtro pasa-altos protector y limitador para bocinas Bluetooth genéricas.">
+  <meta property="og:title" content="Open Speaker EQ">
   <meta property="og:description" content="Ecualizador DSP de 10 bandas, filtro pasa-altos protector y limitador para bocinas Bluetooth genéricas.">
   <meta property="og:type" content="website">
   <meta property="og:image" content="/icons/icon-512.png">
@@ -22,20 +22,19 @@
   <link rel="stylesheet" href="/css/styles.css">
 </head>
 <body>
-  <!-- Barra superior fija (compacta <= 54px, siempre visible en las 4 pestañas) -->
   <header class="topbar">
     <div class="topbar-inner">
       <div class="topbar-brand">
-        <img src="/icons/icon-192.png" alt="Logo de OpenSpeaker EQ" class="brand-logo" width="32" height="32">
+        <div class="brand-logo-frame">
+          <img src="/icons/icon-192.png" alt="Logo de OpenSpeaker EQ" class="brand-logo" width="34" height="34">
+        </div>
         <span class="brand-wordmark">OpenSpeaker EQ</span>
-        <span id="topStatusPill" class="status-pill is-active tabular">
-          <span class="status-dot" aria-hidden="true"></span>
-          <span id="topStatusText">Activo · HPF 100 Hz</span>
-        </span>
       </div>
       <div class="topbar-actions">
+        <span id="topStatusText" class="topbar-status tabular" aria-live="polite">Activo · HPF 100 Hz</span>
         <button id="installPwaBtn" type="button" class="btn-secondary btn-compact" hidden>
-          Instalar
+          <svg class="btn-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 20h14v-2H5v2zm7-16v8.17l3.59-3.58L17 10l-5 5-5-5 1.41-1.41L11 12.17V4h1z"/></svg>
+          <span>Instalar</span>
         </button>
         <button id="abToggleBtn" type="button" class="btn-ab is-active" aria-pressed="true">
           EQ: ON
@@ -44,8 +43,17 @@
     </div>
   </header>
 
-  <!-- Contenedor principal -->
   <main id="top" class="app-shell">
+    <noscript>
+      <div class="noscript-banner">
+        OpenSpeaker EQ requiere JavaScript habilitado para ejecutar el procesador DSP y mostrar los controles.
+      </div>
+    </noscript>
+
+    <div id="offlineBanner" class="offline-banner" role="status" hidden>
+      Sin conexión a internet: funcionando con los archivos guardados en caché local.
+    </div>
+
     <nav class="tab-nav" aria-label="Navegación principal">
       <button type="button" class="tab-btn is-active" data-tab="inicio" aria-selected="true">
         <svg class="tab-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l9 7.5v10.5h-6v-6h-6v6H3V10.5L12 3z"/></svg>
@@ -65,7 +73,6 @@
       </button>
     </nav>
 
-    <!-- PESTAÑA 1: INICIO -->
     <section id="tab-inicio" class="tab-panel is-active" aria-label="Inicio y selección de bocina">
       <div class="tab-grid-2">
         <div class="stack-col">
@@ -75,7 +82,7 @@
                 <span class="eyebrow">Perfil Activo</span>
                 <h1 id="infoModelName" class="section-title">Cargando perfil...</h1>
               </div>
-              <span id="infoConfidenceBadge" class="badge-confidence">estimado</span>
+              <span id="infoConfidenceBadge" class="meta-confidence tabular">estimado</span>
             </div>
             <p id="infoMetaLine" class="meta-line tabular"></p>
             <p id="infoDataSource" class="info-text"></p>
@@ -106,6 +113,8 @@
               <label for="speakerSelect" class="field-label">Perfiles disponibles (<span id="speakerCount" class="tabular">3</span>)</label>
               <select id="speakerSelect" class="select-input"></select>
             </div>
+
+            <div id="manualSuccess" class="success-box" role="status" hidden></div>
 
             <form id="manualSpeakerPanel" class="manual-form" hidden novalidate>
               <h3 class="subsection-title">Ingresar especificaciones físicas</h3>
@@ -198,20 +207,30 @@
             </p>
 
             <div class="field-group">
-              <label for="audioFileInput" class="field-label">Cargar archivo de audio (MP3, WAV, FLAC)</label>
-              <input
-                id="audioFileInput"
-                type="file"
-                class="file-input"
-                accept=".mp3,.wav,.flac,audio/mpeg,audio/wav,audio/flac,audio/*"
-              >
+              <span class="field-label">Cargar archivo de audio (MP3, WAV, FLAC)</span>
+              <div class="file-picker-row">
+                <input
+                  id="audioFileInput"
+                  type="file"
+                  class="sr-only"
+                  accept=".mp3,.wav,.flac,audio/mpeg,audio/wav,audio/flac,audio/*"
+                >
+                <label for="audioFileInput" class="btn-secondary file-picker-btn" tabindex="0">
+                  <svg class="btn-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 16h6v-6h4l-7-7-7 7h4v6zm-4 2h14v2H5v-2z"/></svg>
+                  <span>Seleccionar archivo</span>
+                </label>
+                <span id="audioFileNameLabel" class="file-picker-name">Ningún archivo seleccionado</span>
+              </div>
             </div>
+
+            <div id="playerErrorBox" class="error-box" role="alert" hidden></div>
 
             <audio id="localAudioElement" preload="metadata"></audio>
 
             <div class="player-bar">
               <button id="playPauseBtn" type="button" class="btn-primary" disabled>
-                Reproducir
+                <svg class="btn-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg>
+                <span id="playPauseText">Reproducir</span>
               </button>
               <div class="player-track-meta">
                 <span id="trackTitle" class="track-name">Ningún archivo cargado</span>
@@ -229,10 +248,12 @@
             <p class="field-label">Generadores acústicos de prueba</p>
             <div class="generator-row">
               <button id="pinkNoiseBtn" type="button" class="btn-secondary" aria-pressed="false">
-                Ruido Rosa
+                <svg class="btn-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10v4h2v-4H3zm4-3v10h2V7H7zm4-3v16h2V4h-2zm4 3v10h2V7h-2zm4 3v4h2v-4h-2z"/></svg>
+                <span>Ruido Rosa</span>
               </button>
               <button id="sineSweepBtn" type="button" class="btn-secondary" aria-pressed="false">
-                Barrido (40 Hz–16 kHz)
+                <svg class="btn-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12c2.5-6 5.5-6 8 0s5.5 6 8 0 2-3 4-3v2c-1 0-1.5 1-2.5 3.5-2.5 6-5.5 6-8 0s-5.5-6-8 0L2 12z"/></svg>
+                <span>Barrido (40 Hz–16 kHz)</span>
               </button>
             </div>
             <div id="sweepReadoutRow" class="sweep-readout" aria-live="polite">
@@ -244,7 +265,6 @@
       </div>
     </section>
 
-    <!-- PESTAÑA 2: ECUALIZADOR -->
     <section id="tab-ecualizador" class="tab-panel" hidden aria-label="Ecualizador gráfico de 10 bandas">
       <article class="card">
         <div class="telemetry-grid">
@@ -264,10 +284,11 @@
 
         <div class="vu-meter-box">
           <div class="vu-meter-header">
-            <span class="field-label">Nivel de Salida DSP</span>
+            <span class="field-label vu-meter-title">Nivel de Salida DSP</span>
             <div class="vu-meter-badges">
               <span id="vuMeterDb" class="tabular vu-db-text">-60.0 dBFS</span>
-              <span id="limiterActiveBadge" class="limiter-badge">Limitador listo</span>
+              <span class="vu-sep" aria-hidden="true">·</span>
+              <span id="limiterActiveBadge" class="limiter-status">Limitador listo</span>
             </div>
           </div>
           <div class="vu-track" role="progressbar" aria-label="Medidor de salida en tiempo real" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
@@ -287,14 +308,18 @@
       </article>
 
       <article class="card">
-        <div class="card-header-row">
-          <h2 class="section-title">10 Bandas ISO (31 Hz – 16 kHz)</h2>
+        <div class="card-header-row card-header-wrap">
+          <div>
+            <h2 class="section-title">10 Bandas ISO (31 Hz – 16 kHz)</h2>
+            <p class="help-text eq-hint-text">Toca o arrastra cada banda; doble toque para restablecer la banda.</p>
+          </div>
           <div class="inline-actions">
             <button id="resetBandsBtn" type="button" class="btn-ghost btn-compact">
               Restablecer
             </button>
             <button id="exportJsonBtn" type="button" class="btn-primary btn-compact">
-              Exportar JSON
+              <svg class="btn-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z"/></svg>
+              <span>Exportar JSON</span>
             </button>
           </div>
         </div>
@@ -334,12 +359,12 @@
             Guardar perfil
           </button>
         </div>
+        <div id="saveProfileFeedback" class="error-box" role="alert" hidden></div>
 
         <div id="savedProfilesContainer" class="saved-profiles-list" aria-live="polite"></div>
       </article>
     </section>
 
-    <!-- PESTAÑA 3: EFECTOS Y PROTECCIÓN -->
     <section id="tab-efectos" class="tab-panel" hidden aria-label="Efectos DSP avanzados y protección física">
       <div class="tab-grid-2">
         <article class="card">
@@ -440,7 +465,6 @@
       </div>
     </section>
 
-    <!-- PESTAÑA 4: CALIBRAR Y AJUSTES -->
     <section id="tab-ajustes" class="tab-panel" hidden aria-label="Calibración con micrófono y ajustes">
       <div class="tab-grid-2">
         <article class="card">
@@ -461,7 +485,8 @@
 
           <div class="mic-actions">
             <button id="startMicCalBtn" type="button" class="btn-primary">
-              Iniciar calibración (4 s)
+              <svg class="btn-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 1 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11h-2z"/></svg>
+              <span>Iniciar calibración (4 s)</span>
             </button>
             <button id="cancelMicCalBtn" type="button" class="btn-secondary" hidden>
               Cancelar medición
@@ -522,7 +547,7 @@
         Copia este JSON y pégalo en un nuevo Issue usando la plantilla <code>agregar-bocina.md</code> junto con 2 fotos reales de tu bocina.
       </p>
       <label for="exportJsonTextarea" class="sr-only">Contenido JSON exportado</label>
-      <textarea id="exportJsonTextarea" class="json-textarea tabular" readonly rows="12"></textarea>
+      <textarea id="exportJsonTextarea" class="json-textarea tabular" readonly rows="10"></textarea>
       <div class="modal-actions">
         <button id="copyExportJsonBtn" type="button" class="btn-primary">Copiar JSON</button>
         <button id="downloadExportJsonBtn" type="button" class="btn-secondary">Descargar .json</button>

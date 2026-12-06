@@ -260,6 +260,18 @@
       return this.ctx;
     }
 
+    async ensureRunning() {
+      const ctx = this.init();
+      if (ctx && ctx.state === 'suspended') {
+        try {
+          await ctx.resume();
+        } catch (_) {
+          // Algunos navegadores restringen resume sin gesto previo
+        }
+      }
+      return ctx;
+    }
+
     attachAudioElement(audioEl) {
       this.audioElement = audioEl;
       if (!this.isInitialized) {

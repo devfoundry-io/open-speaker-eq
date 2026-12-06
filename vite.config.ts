@@ -79,11 +79,14 @@ export default defineConfig(() => {
             const srcPath = path.join(webPwaDir, entry);
             const destPath = path.join(distDir, entry);
             if (fs.existsSync(distDir) && fs.existsSync(srcPath)) {
+              fs.rmSync(destPath, { recursive: true, force: true });
               fs.cpSync(srcPath, destPath, { recursive: true, force: true });
             }
           }
           if (fs.existsSync(distDir) && fs.existsSync(dataDir)) {
-            fs.cpSync(dataDir, path.join(distDir, 'data'), { recursive: true, force: true });
+            const destData = path.join(distDir, 'data');
+            fs.rmSync(destData, { recursive: true, force: true });
+            fs.cpSync(dataDir, destData, { recursive: true, force: true });
           }
         },
       },

@@ -41,10 +41,10 @@
   };
 
   const dom = {
-    topStatusPill: document.getElementById('topStatusPill'),
     topStatusText: document.getElementById('topStatusText'),
     installPwaBtn: document.getElementById('installPwaBtn'),
     abToggleBtn: document.getElementById('abToggleBtn'),
+    offlineBanner: document.getElementById('offlineBanner'),
 
     tabButtons: document.querySelectorAll('.tab-btn[data-tab]'),
     tabPanels: {
@@ -60,6 +60,7 @@
     toggleManualBtn: document.getElementById('toggleManualBtn'),
     manualSpeakerPanel: document.getElementById('manualSpeakerPanel'),
     manualErrors: document.getElementById('manualErrors'),
+    manualSuccess: document.getElementById('manualSuccess'),
     infoModelName: document.getElementById('infoModelName'),
     infoConfidenceBadge: document.getElementById('infoConfidenceBadge'),
     infoMetaLine: document.getElementById('infoMetaLine'),
@@ -68,8 +69,11 @@
     infoNotes: document.getElementById('infoNotes'),
 
     audioFileInput: document.getElementById('audioFileInput'),
+    audioFileNameLabel: document.getElementById('audioFileNameLabel'),
+    playerErrorBox: document.getElementById('playerErrorBox'),
     localAudioElement: document.getElementById('localAudioElement'),
     playPauseBtn: document.getElementById('playPauseBtn'),
+    playPauseText: document.getElementById('playPauseText'),
     trackTitle: document.getElementById('trackTitle'),
     trackTime: document.getElementById('trackTime'),
     trackSeekSlider: document.getElementById('trackSeekSlider'),
@@ -100,6 +104,7 @@
     googleSignOutBtn: document.getElementById('googleSignOutBtn'),
     customProfileName: document.getElementById('customProfileName'),
     saveProfileBtn: document.getElementById('saveProfileBtn'),
+    saveProfileFeedback: document.getElementById('saveProfileFeedback'),
     savedProfilesContainer: document.getElementById('savedProfilesContainer'),
 
     eqSlidersGrid: document.getElementById('eqSlidersGrid'),
@@ -142,6 +147,7 @@
   const bandValueRefs = [];
 
   async function bootstrap() {
+    setupConnectivityIndicator();
     buildEqBandSliders();
     bindEvents();
     setupPwaInstallAndServiceWorker();
@@ -235,6 +241,24 @@
 
         state.userBandOffsets[idx] = EqCalc.roundToHalfDb(desiredFinal - basePlusPreset);
         recalculateAndApplyDsp();
+      });
+
+      const resetSingleBand = () => {
+        state.userBandOffsets[idx] = 0;
+        recalculateAndApplyDsp();
+      };
+
+      slider.addEventListener('dblclick', resetSingleBand);
+
+      let lastTapTs = 0;
+      slider.addEventListener('touchend', () => {
+        const nowTs = Date.now();
+        if (nowTs - lastTapTs < 320) {
+          resetSingleBand();
+          lastTapTs = 0;
+        } else {
+          lastTapTs = nowTs;
+        }
       });
 
       const freqLabel = document.createElement('span');
@@ -364,24 +388,28 @@
       }
     });
 
-    // Barra superior A/B y píldora de estado
+    // Barra superior A/B y lectura de estado
     dom.abToggleBtn.setAttribute('aria-pressed', String(!state.bypassed));
     if (state.bypassed) {
       dom.abToggleBtn.textContent = 'EQ: BYPASS';
       dom.abToggleBtn.classList.remove('is-active');
       dom.abToggleBtn.classList.add('is-bypassed');
-      dom.topStatusPill.classList.remove('is-active');
-      dom.topStatusPill.classList.add('is-bypassed');
-      dom.topStatusText.textContent = 'Bypass directo';
+      if (dom.topStatusText) {
+        dom.topStatusText.classList.remove('is-active');
+        dom.topStatusText.classList.add('is-bypassed');
+        dom.topStatusText.textContent = 'Bypass directo';
+      }
     } else {
       dom.abToggleBtn.textContent = 'EQ: ON';
       dom.abToggleBtn.classList.remove('is-bypassed');
       dom.abToggleBtn.classList.add('is-active');
-      dom.topStatusPill.classList.remove('is-bypassed');
-      dom.topStatusPill.classList.add('is-active');
-      dom.topStatusText.textContent = state.hpfEnabled
-        ? `Activo · HPF ${dsp.hpfHz} Hz · Pre ${dsp.preGainDb.toFixed(1)} dB`
-        : `Activo · Pre ${dsp.preGainDb.toFixed(1)} dB`;
+      if (dom.topStatusText) {
+        dom.topStatusText.classList.remove('is-bypassed');
+        dom.topStatusText.classList.add('is-active');
+        dom.topStatusText.textContent = state.hpfEnabled
+          ? `Activo · HPF ${dsp.hpfHz} Hz · Pre ${dsp.preGainDb.toFixed(1)} dB`
+          : `Activo · Pre ${dsp.preGainDb.toFixed(1)} dB`;
+      }
     }
 
     // Enviar al motor Web Audio
@@ -610,6 +638,7 @@
       if (found) {
         state.activeSpeaker = found;
         state.userBandOffsets = new Array(10).fill(0);
+        if (dom.manualSuccess) dom.manualSuccess.hidden = true;
         renderSpeakerInfo();
         recalculateAndApplyDsp();
       }
@@ -619,6 +648,9 @@
       const isOpen = !dom.manualSpeakerPanel.hidden;
       dom.manualSpeakerPanel.hidden = isOpen;
       dom.toggleManualBtn.setAttribute('aria-expanded', String(!isOpen));
+      if (!isOpen && dom.manualSuccess) {
+        dom.manualSuccess.hidden = true;
+      }
     });
 
     dom.manualSpeakerPanel.addEventListener('submit', (e) => {
@@ -636,6 +668,7 @@
       if (!check.valid) {
         dom.manualErrors.hidden = false;
         dom.manualErrors.innerHTML = check.errors.map((err) => `<div>• ${escapeHtml(err)}</div>`).join('');
+        if (dom.manualSuccess) dom.manualSuccess.hidden = true;
         return;
       }
 
@@ -686,6 +719,13 @@
       dom.speakerSelect.value = customSpeaker.id;
       renderSpeakerInfo();
       recalculateAndApplyDsp();
+
+      dom.manualSpeakerPanel.hidden = true;
+      dom.toggleManualBtn.setAttribute('aria-expanded', 'false');
+      if (dom.manualSuccess) {
+        dom.manualSuccess.textContent = `Perfil manual "${customSpeaker.model_name}" aplicado correctamente.`;
+        dom.manualSuccess.hidden = false;
+      }
 
       if (state.cloudUser && window.OpenSpeakerCloudBridge) {
         window.OpenSpeakerCloudBridge.saveCustomSpeaker({
@@ -785,11 +825,24 @@
     });
 
     // Perfiles personalizados
+    dom.customProfileName.addEventListener('input', () => {
+      if (dom.saveProfileFeedback) {
+        dom.saveProfileFeedback.hidden = true;
+      }
+    });
+
     dom.saveProfileBtn.addEventListener('click', async () => {
       const name = dom.customProfileName.value.trim();
       if (!name) {
+        if (dom.saveProfileFeedback) {
+          dom.saveProfileFeedback.textContent = 'Escribe un nombre antes de guardar el perfil.';
+          dom.saveProfileFeedback.hidden = false;
+        }
         dom.customProfileName.focus();
         return;
+      }
+      if (dom.saveProfileFeedback) {
+        dom.saveProfileFeedback.hidden = true;
       }
 
       const payload = {
@@ -834,28 +887,81 @@
     });
 
     // Reproductor local
+    const fileLabelEl = document.querySelector('.file-picker-btn');
+    if (fileLabelEl) {
+      fileLabelEl.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          dom.audioFileInput.click();
+        }
+      });
+    }
+
     dom.audioFileInput.addEventListener('change', () => {
       const file = dom.audioFileInput.files && dom.audioFileInput.files[0];
       if (!file) return;
+
+      if (dom.playerErrorBox) {
+        dom.playerErrorBox.hidden = true;
+        dom.playerErrorBox.textContent = '';
+      }
+
+      const isLikelyAudio =
+        (file.type && file.type.startsWith('audio/')) ||
+        /\.(mp3|wav|flac|ogg|m4a|aac|opus|webm)$/i.test(file.name);
+
+      if (!isLikelyAudio) {
+        if (dom.playerErrorBox) {
+          dom.playerErrorBox.textContent = 'Formato no compatible. Elige un archivo de audio MP3, WAV o FLAC.';
+          dom.playerErrorBox.hidden = false;
+        }
+        dom.audioFileNameLabel.textContent = 'Archivo no compatible';
+        dom.playPauseBtn.disabled = true;
+        dom.trackSeekSlider.disabled = true;
+        return;
+      }
+
       stopAllGeneratorsUi();
       audioEngine.loadLocalFile(file, dom.localAudioElement);
+      dom.audioFileNameLabel.textContent = file.name;
       dom.trackTitle.textContent = file.name;
       dom.playPauseBtn.disabled = false;
       dom.trackSeekSlider.disabled = false;
-      dom.playPauseBtn.textContent = 'Reproducir';
+      setPlayButtonLabel('Reproducir');
     });
 
     dom.playPauseBtn.addEventListener('click', async () => {
-      audioEngine.init();
+      if (dom.playerErrorBox) {
+        dom.playerErrorBox.hidden = true;
+      }
+      await audioEngine.ensureRunning();
       audioEngine.attachAudioElement(dom.localAudioElement);
       stopAllGeneratorsUi();
       if (dom.localAudioElement.paused) {
-        await dom.localAudioElement.play();
-        dom.playPauseBtn.textContent = 'Pausar';
+        try {
+          await dom.localAudioElement.play();
+          setPlayButtonLabel('Pausar');
+        } catch (_) {
+          if (dom.playerErrorBox) {
+            dom.playerErrorBox.textContent = 'No se pudo reproducir este archivo de audio en el navegador.';
+            dom.playerErrorBox.hidden = false;
+          }
+          setPlayButtonLabel('Reproducir');
+        }
       } else {
         dom.localAudioElement.pause();
-        dom.playPauseBtn.textContent = 'Reproducir';
+        setPlayButtonLabel('Reproducir');
       }
+    });
+
+    dom.localAudioElement.addEventListener('error', () => {
+      if (dom.playerErrorBox) {
+        dom.playerErrorBox.textContent = 'El archivo de audio está dañado o su códec no es compatible.';
+        dom.playerErrorBox.hidden = false;
+      }
+      dom.playPauseBtn.disabled = true;
+      dom.trackSeekSlider.disabled = true;
+      setPlayButtonLabel('Reproducir');
     });
 
     dom.localAudioElement.addEventListener('timeupdate', () => {
@@ -868,7 +974,7 @@
     });
 
     dom.localAudioElement.addEventListener('ended', () => {
-      dom.playPauseBtn.textContent = 'Reproducir';
+      setPlayButtonLabel('Reproducir');
     });
 
     dom.trackSeekSlider.addEventListener('input', () => {
@@ -879,7 +985,7 @@
     });
 
     // Generadores
-    dom.pinkNoiseBtn.addEventListener('click', () => {
+    dom.pinkNoiseBtn.addEventListener('click', async () => {
       if (audioEngine.activeGenerator === 'pink') {
         audioEngine.stopPinkNoise();
         stopPinkUiOnly();
@@ -888,14 +994,15 @@
 
       pauseLocalPlayer();
       stopSweepUiOnly();
+      await audioEngine.ensureRunning();
       audioEngine.startPinkNoise(0.45);
       recalculateAndApplyDsp();
       dom.pinkNoiseBtn.classList.add('is-playing');
       dom.pinkNoiseBtn.setAttribute('aria-pressed', 'true');
-      dom.pinkNoiseBtn.textContent = 'Detener Ruido Rosa';
+      setButtonSpanText(dom.pinkNoiseBtn, 'Detener Ruido Rosa');
     });
 
-    dom.sineSweepBtn.addEventListener('click', () => {
+    dom.sineSweepBtn.addEventListener('click', async () => {
       if (audioEngine.activeGenerator === 'sweep') {
         audioEngine.stopSineSweep();
         stopSweepUiOnly();
@@ -904,9 +1011,10 @@
 
       pauseLocalPlayer();
       stopPinkUiOnly();
+      await audioEngine.ensureRunning();
       dom.sineSweepBtn.classList.add('is-playing');
       dom.sineSweepBtn.setAttribute('aria-pressed', 'true');
-      dom.sineSweepBtn.textContent = 'Detener Barrido';
+      setButtonSpanText(dom.sineSweepBtn, 'Detener Barrido');
 
       audioEngine.startSineSweep(
         (hz) => {
@@ -940,18 +1048,16 @@
       const payload = EqCalc.buildSpeakerExportJson(state.activeSpeaker, state.currentDsp);
       dom.exportJsonTextarea.value = JSON.stringify(payload, null, 2);
       dom.exportCopyStatus.textContent = '';
-      if (typeof dom.exportJsonModal.showModal === 'function') {
-        dom.exportJsonModal.showModal();
-      } else {
-        dom.exportJsonModal.setAttribute('open', 'open');
-      }
+      openModalDialog(dom.exportJsonModal);
     });
 
     dom.closeExportModalBtn.addEventListener('click', () => {
-      if (typeof dom.exportJsonModal.close === 'function') {
-        dom.exportJsonModal.close();
-      } else {
-        dom.exportJsonModal.removeAttribute('open');
+      closeModalDialog(dom.exportJsonModal);
+    });
+
+    dom.exportJsonModal.addEventListener('click', (e) => {
+      if (e.target === dom.exportJsonModal) {
+        closeModalDialog(dom.exportJsonModal);
       }
     });
 
@@ -961,7 +1067,12 @@
         dom.exportCopyStatus.textContent = 'JSON copiado al portapapeles.';
       } catch (_) {
         dom.exportJsonTextarea.select();
-        dom.exportCopyStatus.textContent = 'Texto seleccionado: presiona Ctrl+C para copiar.';
+        try {
+          document.execCommand('copy');
+          dom.exportCopyStatus.textContent = 'JSON copiado al portapapeles.';
+        } catch (__) {
+          dom.exportCopyStatus.textContent = 'Texto seleccionado: presiona Ctrl+C para copiar.';
+        }
       }
     });
 
@@ -978,10 +1089,23 @@
     });
 
     dom.closeIosModalBtn.addEventListener('click', () => {
-      if (typeof dom.iosInstallModal.close === 'function') {
-        dom.iosInstallModal.close();
-      } else {
-        dom.iosInstallModal.removeAttribute('open');
+      closeModalDialog(dom.iosInstallModal);
+    });
+
+    dom.iosInstallModal.addEventListener('click', (e) => {
+      if (e.target === dom.iosInstallModal) {
+        closeModalDialog(dom.iosInstallModal);
+      }
+    });
+
+    window.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        if (dom.exportJsonModal && dom.exportJsonModal.hasAttribute('open')) {
+          closeModalDialog(dom.exportJsonModal);
+        }
+        if (dom.iosInstallModal && dom.iosInstallModal.hasAttribute('open')) {
+          closeModalDialog(dom.iosInstallModal);
+        }
       }
     });
 
@@ -1255,6 +1379,8 @@
         const matchedSpeaker = state.speakers.find((s) => s.id === prof.speakerId);
         if (matchedSpeaker) {
           state.activeSpeaker = matchedSpeaker;
+          dom.speakerSearchInput.value = '';
+          renderSpeakerOptions();
           dom.speakerSelect.value = matchedSpeaker.id;
           renderSpeakerInfo();
         }
@@ -1281,6 +1407,8 @@
         dom.stereoWidthValue.textContent = `${state.stereoWidthPct}%`;
         dom.hpfToggle.checked = state.hpfEnabled;
         dom.limiterToggle.checked = state.limiterEnabled;
+        dom.clearMicOffsetsBtn.hidden = !state.micBandOffsets.some((v) => Math.abs(Number(v) || 0) > 0.01);
+        dom.micResultBox.hidden = true;
         updatePresetButtonSelection();
         recalculateAndApplyDsp();
       });
@@ -1317,11 +1445,33 @@
   }
 
   /* ------------------------------------------------------------------------
-     PWA Install & Service Worker
+     PWA Install, Service Worker y Estado de Red
      ------------------------------------------------------------------------ */
+  function setupConnectivityIndicator() {
+    if (!dom.offlineBanner) return;
+    const syncNetworkUi = () => {
+      dom.offlineBanner.hidden = navigator.onLine !== false;
+    };
+    syncNetworkUi();
+    window.addEventListener('online', syncNetworkUi);
+    window.addEventListener('offline', syncNetworkUi);
+  }
+
   function setupPwaInstallAndServiceWorker() {
     if ('serviceWorker' in navigator && (window.location.protocol === 'https:' || window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')) {
-      navigator.serviceWorker.register('./sw.js').catch(() => {});
+      const hadController = Boolean(navigator.serviceWorker.controller);
+      let reloading = false;
+      navigator.serviceWorker.addEventListener('controllerchange', () => {
+        if (hadController && !reloading) {
+          reloading = true;
+          window.location.reload();
+        }
+      });
+      navigator.serviceWorker.register('./sw.js').then((reg) => {
+        if (reg && typeof reg.update === 'function') {
+          reg.update().catch(() => {});
+        }
+      }).catch(() => {});
     }
 
     const isStandalone = window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
@@ -1329,7 +1479,7 @@
 
     if (!isStandalone && isIos) {
       dom.installPwaBtn.hidden = false;
-      dom.installPwaBtn.textContent = 'Instalar';
+      setButtonSpanText(dom.installPwaBtn, 'Instalar');
     }
 
     window.addEventListener('beforeinstallprompt', (e) => {
@@ -1337,7 +1487,7 @@
       state.deferredInstallPrompt = e;
       if (!isStandalone) {
         dom.installPwaBtn.hidden = false;
-        dom.installPwaBtn.textContent = 'Instalar';
+        setButtonSpanText(dom.installPwaBtn, 'Instalar');
       }
     });
 
@@ -1353,13 +1503,45 @@
         state.deferredInstallPrompt = null;
         dom.installPwaBtn.hidden = true;
       } else if (isIos) {
-        if (typeof dom.iosInstallModal.showModal === 'function') {
-          dom.iosInstallModal.showModal();
-        } else {
-          dom.iosInstallModal.setAttribute('open', 'open');
-        }
+        openModalDialog(dom.iosInstallModal);
       }
     });
+  }
+
+  function openModalDialog(dialogEl) {
+    if (!dialogEl) return;
+    if (typeof dialogEl.showModal === 'function') {
+      if (!dialogEl.open) dialogEl.showModal();
+    } else {
+      dialogEl.setAttribute('open', 'open');
+    }
+  }
+
+  function closeModalDialog(dialogEl) {
+    if (!dialogEl) return;
+    if (typeof dialogEl.close === 'function') {
+      if (dialogEl.open) dialogEl.close();
+    } else {
+      dialogEl.removeAttribute('open');
+    }
+  }
+
+  function setButtonSpanText(btn, label) {
+    if (!btn) return;
+    const span = btn.querySelector('span');
+    if (span) {
+      span.textContent = label;
+    } else {
+      btn.textContent = label;
+    }
+  }
+
+  function setPlayButtonLabel(label) {
+    if (dom.playPauseText) {
+      dom.playPauseText.textContent = label;
+    } else if (dom.playPauseBtn) {
+      setButtonSpanText(dom.playPauseBtn, label);
+    }
   }
 
   function updatePresetButtonSelection() {
@@ -1372,20 +1554,20 @@
   function pauseLocalPlayer() {
     if (dom.localAudioElement && !dom.localAudioElement.paused) {
       dom.localAudioElement.pause();
-      dom.playPauseBtn.textContent = 'Reproducir';
+      setPlayButtonLabel('Reproducir');
     }
   }
 
   function stopPinkUiOnly() {
     dom.pinkNoiseBtn.classList.remove('is-playing');
     dom.pinkNoiseBtn.setAttribute('aria-pressed', 'false');
-    dom.pinkNoiseBtn.textContent = 'Ruido Rosa';
+    setButtonSpanText(dom.pinkNoiseBtn, 'Ruido Rosa');
   }
 
   function stopSweepUiOnly() {
     dom.sineSweepBtn.classList.remove('is-playing');
     dom.sineSweepBtn.setAttribute('aria-pressed', 'false');
-    dom.sineSweepBtn.textContent = 'Barrido (40 Hz–16 kHz)';
+    setButtonSpanText(dom.sineSweepBtn, 'Barrido (40 Hz–16 kHz)');
     dom.sweepFreqValue.textContent = 'Detenido';
   }
 

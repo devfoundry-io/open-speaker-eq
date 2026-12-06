@@ -37,9 +37,14 @@ jobs:
 
       - name: Preparar carpeta pública (_site) con web-pwa y data/speakers.json
         run: |
+          rm -rf _site
           mkdir -p _site/data
-          cp -r web-pwa/* _site/
+          cp -r web-pwa/. _site/
           cp data/speakers.json _site/data/speakers.json
+          touch _site/.nojekyll
+          test -f _site/index.html
+          test -f _site/icons/icon-192.png
+          test -f _site/data/speakers.json
 
       - name: Configurar GitHub Pages
         uses: actions/configure-pages@v5

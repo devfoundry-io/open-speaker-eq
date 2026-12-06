@@ -165,3 +165,65 @@ test('Repository contains zero phone-model notices (redmi/xiaomi/hyperos) across
     assert.equal(forbidden.test(content), false, `Forbidden device reference found in ${rel}`);
   }
 });
+
+test('PWA manifest and icons directory have valid PNG/ICO assets and no stale SVG icons', () => {
+  const manifestPath = path.resolve(process.cwd(), 'web-pwa/manifest.json');
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf-8'));
+
+  assert.equal(manifest.start_url, './');
+  assert.equal(manifest.scope, './');
+  assert.equal(manifest.id, './');
+  assert.equal(manifest.orientation, 'any');
+  assert.ok(Array.isArray(manifest.icons) && manifest.icons.length >= 3);
+
+  const any192 = manifest.icons.find((i: { sizes: string; purpose: string }) => i.sizes === '192x192' && i.purpose === 'any');
+  const any512 = manifest.icons.find((i: { sizes: string; purpose: string }) => i.sizes === '512x512' && i.purpose === 'any');
+  const mask512 = manifest.icons.find((i: { sizes: string; purpose: string }) => i.sizes === '512x512' && i.purpose === 'maskable');
+  assert.ok(any192 && any512 && mask512, 'Manifest must define separate any (192/512) and maskable (512) icons');
+
+  for (const icon of manifest.icons) {
+    assert.equal(icon.src.endsWith('.svg'), false, `Unexpected SVG icon in manifest: ${icon.src}`);
+    const resolvedIcon = path.resolve(process.cwd(), 'web-pwa', icon.src.replace(/^\.\//, ''));
+    assert.equal(fs.existsSync(resolvedIcon), true, `Missing manifest icon file: ${resolvedIcon}`);
+  }
+
+  const iconsDirFiles = fs.readdirSync(path.resolve(process.cwd(), 'web-pwa/icons'));
+  assert.equal(iconsDirFiles.some((f) => f.endsWith('.svg')), false, 'Stale SVG icon files must not exist in web-pwa/icons');
+  assert.ok(iconsDirFiles.includes('favicon.ico'));
+  assert.ok(iconsDirFiles.includes('favicon-32.png'));
+  assert.ok(iconsDirFiles.includes('apple-touch-icon.png'));
+});
+
+test('Service Worker v4 precaches manifest and speakers catalog and supports SKIP_WAITING', () => {
+  const swContent = fs.readFileSync(path.resolve(process.cwd(), 'web-pwa/sw.js'), 'utf-8');
+  assert.match(swContent, /openspeaker-eq-v4/);
+  assert.match(swContent, /\.\/manifest\.json/);
+  assert.match(swContent, /\.\/data\/speakers\.json/);
+  assert.match(swContent, /SKIP_WAITING/);
+});
+
+test('web-pwa/index.html and root index.html stay synced with clean header status and custom Spanish file picker', () => {
+  const pwaHtml = fs.readFileSync(path.resolve(process.cwd(), 'web-pwa/index.html'), 'utf-8');
+  const rootHtml = fs.readFileSync(path.resolve(process.cwd(), 'index.html'), 'utf-8');
+
+  const requiredIds = [
+    'topStatusText',
+    'abToggleBtn',
+    'installPwaBtn',
+    'offlineBanner',
+    'audioFileInput',
+    'audioFileNameLabel',
+    'playerErrorBox',
+    'manualSuccess',
+    'saveProfileFeedback'
+  ];
+
+  for (const html of [pwaHtml, rootHtml]) {
+    assert.match(html, /<title>Open Speaker EQ<\/title>/);
+    assert.equal(html.includes('topStatusPill'), false, 'Legacy #topStatusPill must be removed');
+    assert.equal(/icons\/[^"']+\.svg/i.test(html), false, 'Legacy SVG icon links must be removed');
+    for (const id of requiredIds) {
+      assert.equal(html.includes(`id="${id}"`), true, `Missing required element id="${id}"`);
+    }
+  }
+});

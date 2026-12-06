@@ -373,6 +373,16 @@
   }
 
   function bindEvents() {
+    const logoImg = document.getElementById('brandLogoImg');
+    if (logoImg) {
+      logoImg.addEventListener('error', () => {
+        if (!logoImg.dataset.fallbackApplied) {
+          logoImg.dataset.fallbackApplied = '1';
+          logoImg.src = '../../web-pwa/icons/icon-192.png';
+        }
+      });
+    }
+
     dom.tabButtons.forEach((btn) => {
       btn.addEventListener('click', () => switchTab(btn.getAttribute('data-tab')));
     });

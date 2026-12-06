@@ -42,17 +42,18 @@ jobs:
             cp browser-extension/offscreen.js "build-ext/$target/"
             cp data/speakers.json "build-ext/$target/data/speakers.json"
             cp web-pwa/icons/favicon-32.png "build-ext/$target/icons/favicon-32.png"
+            cp web-pwa/icons/icon-48.png "build-ext/$target/icons/icon-48.png"
+            cp web-pwa/icons/icon-128.png "build-ext/$target/icons/icon-128.png"
             cp web-pwa/icons/icon-192.png "build-ext/$target/icons/icon-192.png"
-            cp web-pwa/icons/icon-512.png "build-ext/$target/icons/icon-512.png"
           done
 
           cp browser-extension/manifests/manifest.chromium.json build-ext/chromium/manifest.json
           cp browser-extension/manifests/manifest.firefox.json build-ext/firefox/manifest.json
 
-          # Empaquetar ZIPs limpios
+          # Empaquetar ZIPs limpios con manifest.json en la raíz y sin archivos basura
           mkdir -p dist-extensions
-          (cd build-ext/chromium && zip -r ../../dist-extensions/OpenSpeaker-EQ-Chromium.zip .)
-          (cd build-ext/firefox && zip -r ../../dist-extensions/OpenSpeaker-EQ-Firefox.zip .)
+          (cd build-ext/chromium && zip -r ../../dist-extensions/OpenSpeaker-EQ-Chromium.zip . -x "*.DS_Store" "__MACOSX/*" "*.bak" "*.git*")
+          (cd build-ext/firefox && zip -r ../../dist-extensions/OpenSpeaker-EQ-Firefox.zip . -x "*.DS_Store" "__MACOSX/*" "*.bak" "*.git*")
 
           test -f dist-extensions/OpenSpeaker-EQ-Chromium.zip
           test -f dist-extensions/OpenSpeaker-EQ-Firefox.zip

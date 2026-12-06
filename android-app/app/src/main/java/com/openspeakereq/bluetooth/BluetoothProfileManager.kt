@@ -158,6 +158,27 @@ class BluetoothProfileManager(
         return prefs.getString("$KEY_MAP_PREFIX${deviceName.trim()}", null)
     }
 
+    /**
+     * Coincidencia opcional por palabras clave sugeridas (ej. "Echo Show", "HM-805", "HM805")
+     * usada solo cuando el usuario activó Auto-perfil y no tiene una asociación manual guardada.
+     */
+    fun matchSuggestedSpeakerId(
+        deviceName: String?,
+        speakers: List<com.openspeakereq.dsp.EqCalculator.SpeakerProfile>
+    ): String? {
+        if (deviceName.isNullOrBlank()) return null
+        val normalized = deviceName.trim().lowercase()
+        for (spk in speakers) {
+            for (kw in spk.bluetoothKeywords) {
+                val cleanKw = kw.trim().lowercase()
+                if (cleanKw.isNotEmpty() && normalized.contains(cleanKw)) {
+                    return spk.id
+                }
+            }
+        }
+        return null
+    }
+
     fun notifyCurrentConnectedSpeaker() {
         val name = getConnectedBluetoothSpeakerName()
         val mapped = if (isAutoProfileEnabled()) getAssociatedSpeakerId(name) else null

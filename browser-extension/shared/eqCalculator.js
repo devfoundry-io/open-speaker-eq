@@ -129,6 +129,70 @@
       },
       connections: ['bluetooth', 'aux', 'usb', 'mic_in'],
       notes: 'Controla pico medio-grave en 250 Hz y tweeter agresivo en 4 kHz.'
+    },
+    {
+      id: 'amazon-echo-show-5-2021',
+      model_name: 'Amazon Echo Show 5 (2.ª gen, 2021)',
+      brand: 'Amazon',
+      category: 'compact_portable',
+      is_generic_category_profile: false,
+      confidence_level: 'estimado',
+      data_source: 'Estimación física acústica para transductor único de 1.65 pulgadas (42 mm) orientado hacia atrás/abajo en gabinete compacto de escritorio (sin cámara anecoica).',
+      claimed_pmpo_label: null,
+      model_aliases: [
+        'Alexa',
+        'Echo Show 5',
+        'Echo Show 5 2021',
+        'Echo Show 2da gen',
+        'Amazon Alexa 5'
+      ],
+      specs: {
+        freq_min_hz: 100,
+        freq_max_hz: 15000,
+        impedance_ohms: 4,
+        power_rms_watts: 4,
+        power_peak_watts: 8,
+        sensitivity_db: null,
+        driver_type: 'full_range',
+        enclosure_type: 'passive_radiator_compact'
+      },
+      connections: ['bluetooth'],
+      channel_mode: 'mono',
+      bluetooth_keywords: ['Echo Show', 'Echo Show 5'],
+      base_eq_gains: [-5.0, -3.5, 1.5, -2.5, -1.0, -0.5, 0.0, 1.0, 2.0, 2.5],
+      notes: 'Curva base calculada por física acústica del driver de 42 mm y orientación trasera/inferior (sin cámara anecoica), lista para ajuste fino. Dispositivo MONO: mantén el Expansor Estéreo en neutro (100%) para evitar cancelación de fase. El HPF estricto en 100 Hz protege el cono y evita vibración del chasis.'
+    },
+    {
+      id: 'generic-hm-805',
+      model_name: 'Bocina portátil HM 805 (genérica)',
+      brand: 'Genérica / OEM',
+      category: 'compact_portable',
+      is_generic_category_profile: true,
+      confidence_level: 'estimado',
+      data_source: 'Estimación física acústica para bocina compacta OEM sin curva anecoica publicada y con posibles variaciones de driver entre lotes.',
+      claimed_pmpo_label: 'Cifras PMPO de caja ignoradas en DSP (solo estimación física conservadora)',
+      model_aliases: [
+        'HM 805',
+        'HM-805',
+        'HM805',
+        'Bocina HM 805',
+        'Parlante HM805'
+      ],
+      specs: {
+        freq_min_hz: 90,
+        freq_max_hz: 15000,
+        impedance_ohms: 4,
+        power_rms_watts: 5,
+        power_peak_watts: 8,
+        sensitivity_db: null,
+        driver_type: 'full_range',
+        enclosure_type: 'passive_radiator_compact'
+      },
+      connections: ['bluetooth', 'aux', 'usb', 'microsd'],
+      channel_mode: 'stereo',
+      bluetooth_keywords: ['HM 805', 'HM-805', 'HM805'],
+      base_eq_gains: [-3.0, -1.5, 1.5, -2.0, 0.0, 0.0, -1.5, -1.0, 1.5, 2.0],
+      notes: 'Curva base estimada por tamaño de gabinete plástico portátil (sin potencia RMS certificada ni medición anecoica). Al existir variaciones de fabricación en el modelo HM 805, se recomienda afinar las bandas de 125 Hz y 2 kHz usando el botón A/B o el calibrador de micrófono.'
     }
   ]);
 
@@ -217,7 +281,10 @@
     rawBase[idx8k] += (fMax <= 15000) ? 2.0 : 1.0;
     rawBase[idx16k] += (fMax >= 16000) ? 1.0 : 0.0;
 
-    const baseGains = rawBase.map((g) => clamp(roundToHalfDb(g), -12, 12));
+    const hasCustomBaseEq = speaker && Array.isArray(speaker.base_eq_gains) && speaker.base_eq_gains.length === ISO_BANDS_HZ.length;
+    const baseGains = hasCustomBaseEq
+      ? speaker.base_eq_gains.map((g) => clamp(roundToHalfDb(Number(g) || 0), -5.0, 4.5))
+      : rawBase.map((g) => clamp(roundToHalfDb(g), -12, 12));
 
     const preset = USE_PRESETS[opts.presetId] || USE_PRESETS.flat_target;
     const userOffsets = Array.isArray(opts.userOffsetsDb) && opts.userOffsetsDb.length === 10
@@ -344,7 +411,8 @@
         spk.brand || '',
         spk.category || '',
         spk.claimed_pmpo_label || '',
-        ...(Array.isArray(spk.model_aliases) ? spk.model_aliases : [])
+        ...(Array.isArray(spk.model_aliases) ? spk.model_aliases : []),
+        ...(Array.isArray(spk.bluetooth_keywords) ? spk.bluetooth_keywords : [])
       ].join(' ').toLowerCase();
       return haystack.includes(cleanQuery);
     });

@@ -137,7 +137,9 @@ def generate_web_icons(master_rgba: Image.Image) -> None:
     apple_bg.paste(apple_icon, (0, 0), apple_icon)
     apple_bg.convert("RGB").save(WEB_ICONS_DIR / "apple-touch-icon.png", format="PNG")
 
-    # Íconos PWA estándar
+    # Íconos PWA y extensión de navegador estándar
+    resize_lanczos(master_rgba, 48).save(WEB_ICONS_DIR / "icon-48.png", format="PNG")
+    resize_lanczos(master_rgba, 128).save(WEB_ICONS_DIR / "icon-128.png", format="PNG")
     resize_lanczos(master_rgba, 192).save(WEB_ICONS_DIR / "icon-192.png", format="PNG")
     resize_lanczos(master_rgba, 512).save(WEB_ICONS_DIR / "icon-512.png", format="PNG")
 

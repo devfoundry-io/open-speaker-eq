@@ -11,21 +11,48 @@ const speakersDb = JSON.parse(
   fs.readFileSync(path.resolve(process.cwd(), 'data/speakers.json'), 'utf-8')
 );
 
-test('data/speakers.json contains exact 3 generic profiles without forbidden clone brand names', () => {
-  assert.equal(speakersDb.speakers.length, 3);
+test('data/speakers.json contains the 3 base generic profiles plus Echo Show 5 (2021) and HM 805 with valid metadata', () => {
+  assert.equal(speakersDb.speakers.length, 5);
   const ids = speakersDb.speakers.map((s: { id: string }) => s.id);
   assert.deepEqual(ids, [
     'cat-compact-passive-radiator',
     'cat-tower-subwoofer',
-    'cat-party-trolley'
+    'cat-party-trolley',
+    'amazon-echo-show-5-2021',
+    'generic-hm-805'
   ]);
 
   for (const spk of speakersDb.speakers) {
-    assert.equal(spk.is_generic_category_profile, true);
     assert.equal(spk.confidence_level, 'estimado');
     const allLabels = [spk.model_name, spk.brand, ...(spk.model_aliases || [])].join(' ');
     assert.equal(/\bjbl\b/i.test(allLabels), false, `Forbidden brand detected in ${spk.id}`);
   }
+});
+
+test('Echo Show 5 (2021) and HM 805 profiles compute exact HPF, safe pre-gain, safeBassHz, and clamped base curves', () => {
+  const echoShow = speakersDb.speakers.find((s: { id: string }) => s.id === 'amazon-echo-show-5-2021');
+  const hm805 = speakersDb.speakers.find((s: { id: string }) => s.id === 'generic-hm-805');
+  assert.ok(echoShow && hm805);
+
+  const echoDsp = EqCalc.calculateDspProfile(echoShow, { presetId: 'flat_target', bassBoostPct: 100 });
+  assert.equal(echoDsp.hpfHz, 100);
+  assert.equal(echoDsp.effects.safeBassHz, 135);
+  assert.deepEqual(echoDsp.finalGains, [-5, -3.5, 1.5, -2.5, -1, -0.5, 0, 1, 2, 2.5]);
+  for (const g of echoDsp.baseGains) {
+    assert.ok(g >= -5.0 && g <= 4.5, `Echo Show base gain out of bounds: ${g}`);
+  }
+  assert.equal(EqCalc.calculateDspProfile(echoShow, { presetId: 'flat_target' }).preGainDb, -3.5);
+  assert.ok(echoDsp.preGainDb <= -7.0);
+
+  const hmDsp = EqCalc.calculateDspProfile(hm805, { presetId: 'flat_target', bassBoostPct: 100 });
+  assert.equal(hmDsp.hpfHz, 90);
+  assert.equal(hmDsp.effects.safeBassHz, 122);
+  assert.deepEqual(hmDsp.finalGains, [-3, -1.5, 1.5, -2, 0, 0, -1.5, -1, 1.5, 2]);
+  for (const g of hmDsp.baseGains) {
+    assert.ok(g >= -5.0 && g <= 4.5, `HM 805 base gain out of bounds: ${g}`);
+  }
+  assert.equal(EqCalc.calculateDspProfile(hm805, { presetId: 'flat_target' }).preGainDb, -3.0);
+  assert.ok(hmDsp.preGainDb <= -7.0);
 });
 
 test('DSP formula computes exact HPF, bands, pre-gain, and limiter for compact passive radiator', () => {
@@ -81,11 +108,13 @@ test('Use presets add offsets and recalculate safe pre-gain', () => {
   assert.equal(dspBassSafe.preGainDb, -6.0);
 });
 
-test('searchSpeakers matches model aliases like Kimiso, GTS, Charge 3, and trolley', () => {
+test('searchSpeakers matches model aliases like Kimiso, GTS, Charge 3, trolley, Alexa, and 805', () => {
   assert.equal(EqCalc.searchSpeakers(speakersDb.speakers, 'Kimiso').length, 1);
   assert.equal(EqCalc.searchSpeakers(speakersDb.speakers, 'Kimiso')[0].id, 'cat-tower-subwoofer');
   assert.equal(EqCalc.searchSpeakers(speakersDb.speakers, 'Charge 3').length, 1);
   assert.equal(EqCalc.searchSpeakers(speakersDb.speakers, 'Hopestar').length, 1);
+  assert.equal(EqCalc.searchSpeakers(speakersDb.speakers, 'Alexa').some((s: { id: string }) => s.id === 'amazon-echo-show-5-2021'), true);
+  assert.equal(EqCalc.searchSpeakers(speakersDb.speakers, '805').some((s: { id: string }) => s.id === 'generic-hm-805'), true);
 });
 
 test('validateManualSpeakerInput rejects invalid physical ranges', () => {
@@ -194,9 +223,9 @@ test('PWA manifest and icons directory have valid PNG/ICO assets and no stale SV
   assert.ok(iconsDirFiles.includes('apple-touch-icon.png'));
 });
 
-test('Service Worker v6 precaches manifest, desktopBridge, and speakers catalog and supports SKIP_WAITING', () => {
+test('Service Worker v7 precaches manifest, desktopBridge, and speakers catalog and supports SKIP_WAITING', () => {
   const swContent = fs.readFileSync(path.resolve(process.cwd(), 'web-pwa/sw.js'), 'utf-8');
-  assert.match(swContent, /openspeaker-eq-v6/);
+  assert.match(swContent, /openspeaker-eq-v7/);
   assert.match(swContent, /\.\/js\/desktopBridge\.js/);
   assert.match(swContent, /\.\/manifest\.json/);
   assert.match(swContent, /\.\/data\/speakers\.json/);

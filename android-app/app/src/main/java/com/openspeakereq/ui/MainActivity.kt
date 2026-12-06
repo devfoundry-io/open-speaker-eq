@@ -252,8 +252,10 @@ class MainActivity : AppCompatActivity(), AudioGlobalService.ServiceListener {
                 } else {
                     "Bluetooth: sin bocina conectada"
                 }
-                if (mappedSpeakerId != null) {
-                    val matched = allSpeakers.firstOrNull { it.id == mappedSpeakerId }
+                val resolvedSpeakerId = mappedSpeakerId
+                    ?: if (btManager.isAutoProfileEnabled()) btManager.matchSuggestedSpeakerId(deviceName, allSpeakers) else null
+                if (resolvedSpeakerId != null) {
+                    val matched = allSpeakers.firstOrNull { it.id == resolvedSpeakerId }
                     if (matched != null && matched.id != activeSpeaker.id) {
                         activeSpeaker = matched
                         populateSpeakerSpinner()
@@ -597,10 +599,10 @@ class MainActivity : AppCompatActivity(), AudioGlobalService.ServiceListener {
         val virtSupported = audioService?.isVirtualizerSupported() ?: (testEngine?.isVirtualizerSupported() ?: true)
         stereoWidthSlider.isEnabled = virtSupported
         stereoWidthValueText.text = if (virtSupported) "$stereoWidthPct%" else "N/D"
-        stereoWidthMetaText.text = if (virtSupported) {
-            "Ajuste espacial seguro dentro de la sesión activa"
-        } else {
-            "Este dispositivo no soporta Virtualizer; control deshabilitado"
+        stereoWidthMetaText.text = when {
+            !virtSupported -> "Este dispositivo no soporta Virtualizer; control deshabilitado"
+            activeSpeaker.channelMode == "mono" -> "Dispositivo MONO: mantén en 100% (neutro) para evitar cancelación de fase"
+            else -> "Ajuste espacial seguro dentro de la sesión activa"
         }
 
         isProgrammaticBandUpdate = true

@@ -121,6 +121,7 @@
     safeLoudnessMeta: document.getElementById('safeLoudnessMeta'),
     stereoWidthSlider: document.getElementById('stereoWidthSlider'),
     stereoWidthValue: document.getElementById('stereoWidthValue'),
+    stereoWidthMeta: document.getElementById('stereoWidthMeta'),
     bassShelfSlider: document.getElementById('bassShelfSlider'),
     bassShelfValue: document.getElementById('bassShelfValue'),
     trebleShelfSlider: document.getElementById('trebleShelfSlider'),
@@ -386,6 +387,11 @@
     dom.vocalClarityMeta.textContent = `Presencia 1–3 kHz: +${fx.vocalClarityBoostDb.toFixed(1)} dB · Limpieza 250 Hz: ${fx.vocalClarityCutDb.toFixed(1)} dB`;
     dom.safeLoudnessValue.textContent = `${state.safeLoudnessPct}%`;
     dom.safeLoudnessMeta.textContent = `Compresión suave + ganancia: +${fx.safeLoudnessGainDb.toFixed(1)} dB (máx. +5.0 dB)`;
+    if (dom.stereoWidthMeta) {
+      dom.stereoWidthMeta.textContent = state.activeSpeaker && state.activeSpeaker.channel_mode === 'mono'
+        ? 'Dispositivo MONO: mantén en 100% (neutro) para evitar cancelación de fase'
+        : 'Con compensación automática de volumen RMS';
+    }
 
     // 10 bandas
     dsp.finalGains.forEach((gain, idx) => {

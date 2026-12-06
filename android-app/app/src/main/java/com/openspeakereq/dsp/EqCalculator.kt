@@ -51,7 +51,10 @@ object EqCalculator {
         val claimedPmpoLabel: String?,
         val aliases: List<String>,
         val notes: String,
-        val specs: SpeakerSpecs
+        val specs: SpeakerSpecs,
+        val channelMode: String? = null,
+        val bluetoothKeywords: List<String> = emptyList(),
+        val baseEqGains: DoubleArray? = null
     )
 
     data class LimiterConfig(
@@ -187,8 +190,11 @@ object EqCalculator {
         rawBase[idx16k] += if (fMax >= 16000.0) 1.0 else 0.0
 
         // 7. Curva base y final (10 bandas ISO)
-        val baseGains = DoubleArray(10) { i ->
-            clamp(roundToHalfDb(rawBase[i]), -12.0, 12.0)
+        val customBase = speaker.baseEqGains
+        val baseGains = if (customBase != null && customBase.size == ISO_BANDS_HZ.size) {
+            DoubleArray(10) { i -> clamp(roundToHalfDb(customBase[i]), -5.0, 4.5) }
+        } else {
+            DoubleArray(10) { i -> clamp(roundToHalfDb(rawBase[i]), -12.0, 12.0) }
         }
 
         val finalGains = DoubleArray(10) { i ->
@@ -274,7 +280,8 @@ object EqCalculator {
                 append(spk.brand).append(' ')
                 append(spk.category).append(' ')
                 append(spk.claimedPmpoLabel ?: "").append(' ')
-                append(spk.aliases.joinToString(" "))
+                append(spk.aliases.joinToString(" ")).append(' ')
+                append(spk.bluetoothKeywords.joinToString(" "))
             }.lowercase()
             haystack.contains(clean)
         }
@@ -296,6 +303,21 @@ object EqCalculator {
                     aliasList.add(aliasesJson.optString(j))
                 }
             }
+            val btKeywords = mutableListOf<String>()
+            val btJson = obj.optJSONArray("bluetooth_keywords")
+            if (btJson != null) {
+                for (j in 0 until btJson.length()) {
+                    val kw = btJson.optString(j).trim()
+                    if (kw.isNotEmpty()) btKeywords.add(kw)
+                }
+            }
+            val baseEqJson = obj.optJSONArray("base_eq_gains")
+            val baseEqArray = if (baseEqJson != null && baseEqJson.length() == ISO_BANDS_HZ.size) {
+                DoubleArray(ISO_BANDS_HZ.size) { j -> baseEqJson.optDouble(j, 0.0) }
+            } else {
+                null
+            }
+            val channelMode = if (obj.isNull("channel_mode")) null else obj.optString("channel_mode", "").ifBlank { null }
             val specs = SpeakerSpecs(
                 freqMinHz = specsObj.getDouble("freq_min_hz"),
                 freqMaxHz = specsObj.getDouble("freq_max_hz"),
@@ -315,7 +337,10 @@ object EqCalculator {
                     claimedPmpoLabel = if (obj.isNull("claimed_pmpo_label")) null else obj.optString("claimed_pmpo_label"),
                     aliases = aliasList,
                     notes = obj.optString("notes", ""),
-                    specs = specs
+                    specs = specs,
+                    channelMode = channelMode,
+                    bluetoothKeywords = btKeywords,
+                    baseEqGains = baseEqArray
                 )
             )
         }

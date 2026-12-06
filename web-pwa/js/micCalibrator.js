@@ -7,7 +7,7 @@
  *  - Emite Ruido Rosa durante exactamente 4 segundos.
  *  - Usa la zona media (500 Hz - 2 kHz) como referencia 0 dB.
  *  - IGNORA bandas por debajo de 125 Hz (31 Hz y 62 Hz siempre quedan en 0.0 dB),
- *    porque los micrófonos de celular atenúan artificialmente los graves profundos.
+ *    porque los micrófonos integrados de laptop o cámara atenúan artificialmente los graves profundos.
  *  - Aplica corrección inversa suavizada al 50% con tope estricto de +-4.5 dB.
  *  - Detiene el micrófono y el ruido rosa inmediatamente al terminar o cancelar.
  */

@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>OpenSpeaker EQ</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <div class="popup-shell">
+    <header class="popup-header">
+      <div class="brand-lockup">
+        <div class="brand-logo-frame">
+          <img
+            src="../icons/icon-192.png"
+            onerror="this.onerror=null;this.src='../../web-pwa/icons/icon-192.png';"
+            alt="Logo OpenSpeaker EQ"
+            class="brand-logo"
+            width="28"
+            height="28"
+          >
+        </div>
+        <span class="brand-title">OpenSpeaker EQ</span>
+      </div>
+      <span id="engineBadge" class="engine-readout tabular">Motor Universal</span>
+    </header>
+
+    <nav class="popup-tabs" role="tablist" aria-label="Secciones de la extensión">
+      <button type="button" class="tab-btn is-active" data-tab="inicio" role="tab" aria-selected="true">Inicio</button>
+      <button type="button" class="tab-btn" data-tab="eq" role="tab" aria-selected="false">EQ (10 Bandas)</button>
+      <button type="button" class="tab-btn" data-tab="efectos" role="tab" aria-selected="false">Efectos</button>
+    </nav>
+
+    <main class="popup-body">
+      <!-- PESTAÑA 1: INICIO -->
+      <section id="tab-inicio" class="tab-panel is-active" role="tabpanel">
+        <div class="power-controls">
+          <button id="tabToggleBtn" type="button" class="btn-power is-off" aria-pressed="false">
+            ACTIVAR EN ESTA PESTAÑA
+          </button>
+          <button id="bypassBtn" type="button" class="btn-bypass" aria-pressed="false">
+            Bypass A/B: OFF
+          </button>
+        </div>
+
+        <div id="tabStatusLine" class="status-meta tabular">
+          Estado: Desactivado en esta pestaña
+        </div>
+
+        <div id="corsNotice" class="cors-notice" role="status" hidden>
+          Esta web restringe acceso CORS en un elemento multimedia. El audio sigue sonando sin cortes ni silencios.
+        </div>
+
+        <div id="popupError" class="error-notice" role="alert" hidden></div>
+
+        <div class="panel-card">
+          <div class="card-head">
+            <label for="speakerSearch" class="field-label">Bocina activa</label>
+            <span id="speakerConfidence" class="confidence-text tabular">estimado</span>
+          </div>
+          <input
+            id="speakerSearch"
+            type="search"
+            class="text-input"
+            placeholder="Buscar modelo o alias (Charge 3, Kimiso...)"
+            autocomplete="off"
+          >
+          <select id="speakerSelect" class="select-input" aria-label="Seleccionar perfil de bocina"></select>
+          <div id="speakerSpecsLine" class="specs-line tabular">6 W RMS · 100–14000 Hz · HPF 100 Hz</div>
+        </div>
+
+        <div class="panel-card">
+          <span class="field-label">Presets rápidos</span>
+          <div id="presetRow" class="preset-grid" role="group" aria-label="Presets de ecualización">
+            <button type="button" class="preset-chip is-selected" data-preset="flat_target">Base</button>
+            <button type="button" class="preset-chip" data-preset="music">Música</button>
+            <button type="button" class="preset-chip" data-preset="voice">Voz</button>
+            <button type="button" class="preset-chip" data-preset="cinema">Cine</button>
+            <button type="button" class="preset-chip" data-preset="bass_safe">Graves Seguros</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- PESTAÑA 2: EQ 10 BANDAS -->
+      <section id="tab-eq" class="tab-panel" role="tabpanel" hidden>
+        <div class="eq-topbar">
+          <div class="eq-telemetry tabular">
+            <span>Pre-Ganancia: <strong id="eqPreGainReadout">-3.0 dB</strong></span>
+            <span>·</span>
+            <span>HPF: <strong id="eqHpfReadout">100 Hz</strong></span>
+          </div>
+          <button id="resetEqBtn" type="button" class="btn-reset">Restablecer</button>
+        </div>
+
+        <div class="canvas-box">
+          <canvas id="popupEqCanvas" width="348" height="118" aria-label="Curva de respuesta DSP"></canvas>
+        </div>
+
+        <div id="popupEqGrid" class="eq-sliders-grid" role="group" aria-label="Bandas del ecualizador"></div>
+      </section>
+
+      <!-- PESTAÑA 3: EFECTOS -->
+      <section id="tab-efectos" class="tab-panel" role="tabpanel" hidden>
+        <div class="fx-list">
+          <div class="fx-card">
+            <div class="fx-head">
+              <div>
+                <label for="fxBassBoost" class="fx-label">Refuerzo de Bajos Seguro</label>
+                <span id="fxBassSub" class="fx-sub tabular">Centrado en 135 Hz · +0.0 dB</span>
+              </div>
+              <span id="fxBassVal" class="fx-val tabular">0%</span>
+            </div>
+            <input id="fxBassBoost" type="range" class="h-slider" min="0" max="100" step="5" value="0">
+          </div>
+
+          <div class="fx-card">
+            <div class="fx-head">
+              <div>
+                <label for="fxVocalClarity" class="fx-label">Claridad Vocal</label>
+                <span id="fxVocalSub" class="fx-sub tabular">1–3 kHz: +0.0 dB · 250 Hz: 0.0 dB</span>
+              </div>
+              <span id="fxVocalVal" class="fx-val tabular">0%</span>
+            </div>
+            <input id="fxVocalClarity" type="range" class="h-slider" min="0" max="100" step="5" value="0">
+          </div>
+
+          <div class="fx-card">
+            <div class="fx-head">
+              <div>
+                <label for="fxSafeLoudness" class="fx-label">Volumen Inteligente</label>
+                <span id="fxLoudSub" class="fx-sub tabular">Nivelador suave: +0.0 dB</span>
+              </div>
+              <span id="fxLoudVal" class="fx-val tabular">0%</span>
+            </div>
+            <input id="fxSafeLoudness" type="range" class="h-slider" min="0" max="100" step="5" value="0">
+          </div>
+
+          <div class="fx-card">
+            <div class="fx-head">
+              <div>
+                <label for="fxStereoWidth" class="fx-label">Ancho Estéreo (Mid-Side)</label>
+                <span class="fx-sub">Con compensación RMS</span>
+              </div>
+              <span id="fxStereoVal" class="fx-val tabular">100%</span>
+            </div>
+            <input id="fxStereoWidth" type="range" class="h-slider" min="50" max="150" step="5" value="100">
+          </div>
+
+          <div class="switch-row">
+            <label for="fxHpfToggle" class="fx-label">Filtro Paso Alto (HPF 24 dB/oct)</label>
+            <input id="fxHpfToggle" type="checkbox" class="toggle-switch" checked>
+          </div>
+
+          <div class="switch-row">
+            <label for="fxLimiterToggle" class="fx-label">Limitador Anti-Distorsión</label>
+            <input id="fxLimiterToggle" type="checkbox" class="toggle-switch" checked>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script src="../shared/browserApi.js"></script>
+  <script src="../shared/eqCalculator.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>

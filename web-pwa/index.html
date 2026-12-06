@@ -212,7 +212,7 @@
           <article class="card">
             <h2 class="section-title">Reproductor Local y Señales de Prueba</h2>
             <p class="help-text web-scope-note">
-              El navegador procesa únicamente audio reproducido aquí (archivos <strong>MP3, WAV, FLAC</strong> y generadores internos). Para ecualizar Spotify, YouTube u otras apps del teléfono está disponible la versión <strong>APK de Android</strong>.
+              El navegador procesa aquí archivos <strong>MP3, WAV, FLAC</strong> y señales de prueba. Para ecualizar cualquier pestaña (YouTube, Spotify Web, Twitch) usa la <strong>Extensión Multi-Navegador</strong>, o vincula el sonido global en la tarjeta <strong>Ecualizar toda tu PC</strong>.
             </p>
 
             <div class="field-group">
@@ -272,6 +272,67 @@
           </article>
         </div>
       </div>
+
+      <!-- Tarjeta ancho completo: Ecualizar toda tu PC y Extensión Multi-Navegador -->
+      <article class="card pc-bridge-card" aria-label="Ecualizar toda tu PC">
+        <div class="card-header-row card-header-wrap">
+          <div>
+            <span class="eyebrow">Audio Global del Sistema y Navegador</span>
+            <h2 class="section-title">Ecualizar toda tu PC</h2>
+            <p class="help-text">
+              Aplica tu perfil DSP a juegos, Spotify de escritorio, Discord, VLC y cualquier programa del sistema, o ecualiza cualquier pestaña web con la extensión multi-navegador.
+            </p>
+          </div>
+          <div class="pc-ext-links">
+            <a
+              class="link-btn"
+              href="https://github.com/devfoundry-io/open-speaker-eq/actions/workflows/build-browser-extensions.yml"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              Extensión Chrome / Edge / Brave / Firefox
+            </a>
+            <a
+              class="link-btn"
+              href="https://github.com/devfoundry-io/open-speaker-eq/blob/main/desktop/windows/vincular-openspeaker-apo.bat"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              Vinculador Windows (.bat)
+            </a>
+          </div>
+        </div>
+
+        <div class="pc-live-bar">
+          <div class="pc-live-actions">
+            <button id="connectLiveApoBtn" type="button" class="btn-primary">
+              <svg class="btn-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M17 7h-4v1.9h4c1.71 0 3.1 1.39 3.1 3.1 0 1.43-.98 2.63-2.31 2.98l1.46 1.46C20.88 15.61 22 13.95 22 12c0-2.76-2.24-5-5-5zm-1 4h-2.19l2 2H16v-2zM2 4.27l3.11 3.11C3.29 8.12 2 9.91 2 12c0 2.76 2.24 5 5 5h4v-1.9H7c-1.71 0-3.1-1.39-3.1-3.1 0-1.59 1.21-2.9 2.76-3.07L8.73 11H8v2h2.73L13 15.27V17h1.73l4.01 4.01 1.41-1.41L3.41 2.86 2 4.27z"/></svg>
+              <span>Vincular openspeaker_eq.txt en vivo (Windows)</span>
+            </button>
+            <button id="disconnectLiveApoBtn" type="button" class="btn-ghost" hidden>
+              Desvincular
+            </button>
+          </div>
+          <span id="liveApoStatus" class="pc-live-status tabular" aria-live="polite">
+            Equalizer APO: sin archivo vinculado
+          </span>
+        </div>
+
+        <div class="pc-export-grid">
+          <button id="exportApoBtn" type="button" class="btn-secondary">
+            <svg class="btn-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z"/></svg>
+            <span>Windows: Equalizer APO (.txt)</span>
+          </button>
+          <button id="exportEasyEffectsBtn" type="button" class="btn-secondary">
+            <svg class="btn-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z"/></svg>
+            <span>Linux (PipeWire): EasyEffects (.json)</span>
+          </button>
+          <button id="exportCamillaBtn" type="button" class="btn-secondary">
+            <svg class="btn-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z"/></svg>
+            <span>macOS / Linux: CamillaDSP (.yml)</span>
+          </button>
+        </div>
+      </article>
     </section>
 
     <!-- =====================================================================
@@ -525,10 +586,10 @@
 
         <div class="stack-col">
           <article class="card">
-            <h2 class="section-title">Transparencia y Versión Android</h2>
+            <h2 class="section-title">Transparencia y Alcance en PC</h2>
             <ul class="transparency-list">
-              <li><strong>Procesamiento previo al envío:</strong> Las bocinas Bluetooth económicas no permiten reprogramar su chip interno; la app optimiza la señal antes de transmitirla por Bluetooth o cable AUX.</li>
-              <li><strong>Audio en otras apps:</strong> En navegadores web solo puede ecualizarse el audio local cargado en la página. Para aplicar ecualización en reproductores del teléfono (Spotify, YouTube, música local), usa el <strong>APK nativo de Android (Android 9–16)</strong>.</li>
+              <li><strong>Procesamiento previo al envío:</strong> Las bocinas Bluetooth genéricas no permiten reprogramar su chip interno; la app optimiza la señal antes de enviarla por Bluetooth, USB o cable AUX.</li>
+              <li><strong>Pestañas vs. sistema completo:</strong> En la página web se procesa audio local; para ecualizar pestañas como YouTube o Spotify Web instala la <strong>Extensión Multi-Navegador</strong> (Chromium y Firefox/Safari), y para juegos o apps de escritorio usa el puente <strong>Equalizer APO / EasyEffects / CamillaDSP</strong>.</li>
               <li><strong>Potencia PMPO ignorada:</strong> Todas las fórmulas de protección y ganancia trabajan únicamente sobre vatios RMS reales o estimados.</li>
             </ul>
           </article>
@@ -597,6 +658,7 @@
   <script src="./js/eqCalculator.js"></script>
   <script src="./js/audioEngine.js"></script>
   <script src="./js/micCalibrator.js"></script>
+  <script src="./js/desktopBridge.js"></script>
   <script src="./js/app.js"></script>
 </body>
 </html>

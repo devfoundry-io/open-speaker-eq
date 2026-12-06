@@ -12,8 +12,10 @@
   const STORAGE_KEY_PROFILES = 'open_speaker_eq_custom_profiles_v1';
 
   const EqCalc = window.OpenSpeakerEqCalculator;
+  const DesktopBridge = window.OpenSpeakerDesktopBridge;
   const audioEngine = new window.SpeakerAudioEngine();
   const micCalibrator = new window.MicCalibrator(audioEngine);
+  const liveDesktopBridge = DesktopBridge ? new DesktopBridge.DesktopLiveBridge() : null;
 
   const state = {
     activeTab: 'inicio',
@@ -139,6 +141,13 @@
     downloadExportJsonBtn: document.getElementById('downloadExportJsonBtn'),
     exportCopyStatus: document.getElementById('exportCopyStatus'),
 
+    connectLiveApoBtn: document.getElementById('connectLiveApoBtn'),
+    disconnectLiveApoBtn: document.getElementById('disconnectLiveApoBtn'),
+    liveApoStatus: document.getElementById('liveApoStatus'),
+    exportApoBtn: document.getElementById('exportApoBtn'),
+    exportEasyEffectsBtn: document.getElementById('exportEasyEffectsBtn'),
+    exportCamillaBtn: document.getElementById('exportCamillaBtn'),
+
     iosInstallModal: document.getElementById('iosInstallModal'),
     closeIosModalBtn: document.getElementById('closeIosModalBtn')
   };
@@ -149,6 +158,7 @@
   async function bootstrap() {
     setupConnectivityIndicator();
     buildEqBandSliders();
+    initDesktopBridgeUi();
     bindEvents();
     setupPwaInstallAndServiceWorker();
     await loadSpeakersDatabase();
@@ -419,6 +429,21 @@
     audioEngine.setStereoWidth(state.stereoWidthPct);
     audioEngine.setBypass(state.bypassed);
     audioEngine.applyDspProfile(dsp);
+
+    // Sincronizar en vivo con Equalizer APO (Windows) si hay archivo vinculado (debounce 80 ms)
+    if (liveDesktopBridge && liveDesktopBridge.isConnected()) {
+      liveDesktopBridge.scheduleSync(
+        state.activeSpeaker,
+        dsp,
+        state,
+        (fileName) => {
+          setLiveApoStatus(`Sincronizando en vivo: ${fileName}`, 'connected');
+        },
+        () => {
+          setLiveApoStatus('Error al escribir en disco. Vuelve a vincular el archivo.', 'error');
+        }
+      );
+    }
 
     drawEqCurve(dsp);
   }
@@ -1114,6 +1139,78 @@
         drawEqCurve(state.currentDsp);
       }
     });
+
+    // Puente global de PC (Equalizer APO en vivo + exportadores Windows/Linux/macOS)
+    if (dom.connectLiveApoBtn && liveDesktopBridge) {
+      dom.connectLiveApoBtn.addEventListener('click', async () => {
+        if (!state.currentDsp) return;
+        try {
+          const initialTxt = DesktopBridge.generateEqualizerApoConfig(state.activeSpeaker, state.currentDsp, state);
+          const { fileName } = await liveDesktopBridge.connectAndWriteInitial(initialTxt);
+          if (dom.disconnectLiveApoBtn) dom.disconnectLiveApoBtn.hidden = false;
+          setLiveApoStatus(`Sincronizando en vivo: ${fileName}`, 'connected');
+        } catch (err) {
+          if (err && err.name === 'AbortError') return;
+          setLiveApoStatus('No se pudo vincular el archivo. Usa Chrome, Edge, Brave u Opera.', 'error');
+        }
+      });
+    }
+
+    if (dom.disconnectLiveApoBtn && liveDesktopBridge) {
+      dom.disconnectLiveApoBtn.addEventListener('click', () => {
+        liveDesktopBridge.disconnect();
+        dom.disconnectLiveApoBtn.hidden = true;
+        setLiveApoStatus('Equalizer APO: sin archivo vinculado', 'idle');
+      });
+    }
+
+    if (dom.exportApoBtn && DesktopBridge) {
+      dom.exportApoBtn.addEventListener('click', () => {
+        if (!state.currentDsp) return;
+        const txt = DesktopBridge.generateEqualizerApoConfig(state.activeSpeaker, state.currentDsp, state);
+        DesktopBridge.downloadConfigFile('openspeaker_eq.txt', txt, 'text/plain;charset=utf-8');
+        if (!liveDesktopBridge || !liveDesktopBridge.isConnected()) {
+          setLiveApoStatus('Descargado openspeaker_eq.txt para Equalizer APO', 'connected');
+        }
+      });
+    }
+
+    if (dom.exportEasyEffectsBtn && DesktopBridge) {
+      dom.exportEasyEffectsBtn.addEventListener('click', () => {
+        if (!state.currentDsp) return;
+        const jsonObj = DesktopBridge.generateEasyEffectsConfig(state.activeSpeaker, state.currentDsp, state);
+        const slug = EqCalc.toSlug(state.activeSpeaker.id || state.activeSpeaker.model_name);
+        DesktopBridge.downloadConfigFile(`openspeaker-${slug}-easyeffects.json`, JSON.stringify(jsonObj, null, 2), 'application/json');
+      });
+    }
+
+    if (dom.exportCamillaBtn && DesktopBridge) {
+      dom.exportCamillaBtn.addEventListener('click', () => {
+        if (!state.currentDsp) return;
+        const yml = DesktopBridge.generateCamillaDspConfig(state.activeSpeaker, state.currentDsp, state);
+        const slug = EqCalc.toSlug(state.activeSpeaker.id || state.activeSpeaker.model_name);
+        DesktopBridge.downloadConfigFile(`openspeaker-${slug}-camilladsp.yml`, yml, 'text/yaml;charset=utf-8');
+      });
+    }
+  }
+
+  function initDesktopBridgeUi() {
+    if (!dom.connectLiveApoBtn || !liveDesktopBridge) return;
+    if (!liveDesktopBridge.supportsFileSystemAccess()) {
+      dom.connectLiveApoBtn.hidden = true;
+      if (dom.disconnectLiveApoBtn) dom.disconnectLiveApoBtn.hidden = true;
+      setLiveApoStatus('En este navegador usa la descarga directa de openspeaker_eq.txt (sincronización directa disponible en Chrome, Edge, Brave u Opera).', 'idle');
+    } else {
+      setLiveApoStatus('Equalizer APO: sin archivo vinculado', 'idle');
+    }
+  }
+
+  function setLiveApoStatus(msg, mode) {
+    if (!dom.liveApoStatus) return;
+    dom.liveApoStatus.textContent = msg;
+    dom.liveApoStatus.classList.remove('is-connected', 'is-error');
+    if (mode === 'connected') dom.liveApoStatus.classList.add('is-connected');
+    if (mode === 'error') dom.liveApoStatus.classList.add('is-error');
   }
 
   /* ------------------------------------------------------------------------

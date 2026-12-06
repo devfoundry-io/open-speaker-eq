@@ -1,0 +1,45 @@
+{
+  "manifest_version": 3,
+  "name": "OpenSpeaker EQ",
+  "version": "1.0.0",
+  "description": "Ecualizador DSP de 10 bandas, filtro paso alto protector y limitador anti-distorsión para cualquier pestaña del navegador.",
+  "icons": {
+    "32": "icons/favicon-32.png",
+    "192": "icons/icon-192.png",
+    "512": "icons/icon-512.png"
+  },
+  "action": {
+    "default_popup": "popup/popup.html",
+    "default_title": "OpenSpeaker EQ",
+    "default_icon": {
+      "32": "icons/favicon-32.png",
+      "192": "icons/icon-192.png"
+    }
+  },
+  "permissions": [
+    "storage",
+    "activeTab",
+    "scripting"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "background": {
+    "scripts": [
+      "shared/browserApi.js",
+      "background.js"
+    ]
+  },
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "openspeaker-eq@devfoundry.io",
+      "strict_min_version": "109.0"
+    }
+  },
+  "web_accessible_resources": [
+    {
+      "resources": ["data/speakers.json"],
+      "matches": ["<all_urls>"]
+    }
+  ]
+}

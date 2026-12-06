@@ -1,0 +1,72 @@
+name: Empaquetar Extensión Multi-Navegador
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+jobs:
+  build-extensions:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Descargar repositorio
+        uses: actions/checkout@v4
+
+      - name: Configurar Python para generar íconos
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Generar íconos desde imagen maestra
+        run: |
+          python -m pip install --no-cache-dir pillow
+          python scripts/generate_icons.py
+
+      - name: Construir paquetes Chromium y Firefox
+        run: |
+          rm -rf build-ext
+          mkdir -p build-ext/chromium/icons build-ext/chromium/data
+          mkdir -p build-ext/firefox/icons build-ext/firefox/data
+
+          # Copiar código fuente común de la extensión
+          for target in chromium firefox; do
+            cp -r browser-extension/shared "build-ext/$target/"
+            cp -r browser-extension/content "build-ext/$target/"
+            cp -r browser-extension/popup "build-ext/$target/"
+            cp browser-extension/background.js "build-ext/$target/"
+            cp browser-extension/offscreen.html "build-ext/$target/"
+            cp browser-extension/offscreen.js "build-ext/$target/"
+            cp data/speakers.json "build-ext/$target/data/speakers.json"
+            cp web-pwa/icons/favicon-32.png "build-ext/$target/icons/favicon-32.png"
+            cp web-pwa/icons/icon-192.png "build-ext/$target/icons/icon-192.png"
+            cp web-pwa/icons/icon-512.png "build-ext/$target/icons/icon-512.png"
+          done
+
+          cp browser-extension/manifests/manifest.chromium.json build-ext/chromium/manifest.json
+          cp browser-extension/manifests/manifest.firefox.json build-ext/firefox/manifest.json
+
+          # Empaquetar ZIPs limpios
+          mkdir -p dist-extensions
+          (cd build-ext/chromium && zip -r ../../dist-extensions/OpenSpeaker-EQ-Chromium.zip .)
+          (cd build-ext/firefox && zip -r ../../dist-extensions/OpenSpeaker-EQ-Firefox.zip .)
+
+          test -f dist-extensions/OpenSpeaker-EQ-Chromium.zip
+          test -f dist-extensions/OpenSpeaker-EQ-Firefox.zip
+
+      - name: Subir OpenSpeaker-EQ-Chromium.zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: OpenSpeaker-EQ-Chromium
+          path: dist-extensions/OpenSpeaker-EQ-Chromium.zip
+          retention-days: 90
+
+      - name: Subir OpenSpeaker-EQ-Firefox.zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: OpenSpeaker-EQ-Firefox
+          path: dist-extensions/OpenSpeaker-EQ-Firefox.zip
+          retention-days: 90

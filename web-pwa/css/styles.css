@@ -1219,3 +1219,62 @@ button:disabled {
     transition-duration: 0.01ms !important;
   }
 }
+
+/* Tarjeta: Ecualizar toda tu PC y Extensiones Multi-Navegador */
+.pc-bridge-card {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.pc-ext-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.pc-live-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  padding: 12px 14px;
+  background-color: var(--bg-control);
+  border: 1px solid var(--border-card);
+  border-radius: var(--radius-control);
+}
+
+.pc-live-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.pc-live-status {
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+}
+
+.pc-live-status.is-connected {
+  color: #4ADE80;
+  font-weight: 600;
+}
+
+.pc-live-status.is-error {
+  color: #FDA4AF;
+}
+
+.pc-export-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 10px;
+}
+
+@media (min-width: 720px) {
+  .pc-export-grid {
+    grid-template-columns: repeat(3, 1fr);
+  }
+}
+

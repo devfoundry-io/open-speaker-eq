@@ -194,9 +194,10 @@ test('PWA manifest and icons directory have valid PNG/ICO assets and no stale SV
   assert.ok(iconsDirFiles.includes('apple-touch-icon.png'));
 });
 
-test('Service Worker v4 precaches manifest and speakers catalog and supports SKIP_WAITING', () => {
+test('Service Worker v5 precaches manifest, desktopBridge, and speakers catalog and supports SKIP_WAITING', () => {
   const swContent = fs.readFileSync(path.resolve(process.cwd(), 'web-pwa/sw.js'), 'utf-8');
-  assert.match(swContent, /openspeaker-eq-v4/);
+  assert.match(swContent, /openspeaker-eq-v5/);
+  assert.match(swContent, /\.\/js\/desktopBridge\.js/);
   assert.match(swContent, /\.\/manifest\.json/);
   assert.match(swContent, /\.\/data\/speakers\.json/);
   assert.match(swContent, /SKIP_WAITING/);

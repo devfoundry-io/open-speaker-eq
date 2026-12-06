@@ -4,7 +4,7 @@
  * actualizados HTML, CSS, JS, íconos y speakers.json en GitHub Pages.
  */
 
-const CACHE_NAME = 'openspeaker-eq-v4';
+const CACHE_NAME = 'openspeaker-eq-v5';
 
 const CORE_ASSETS = [
   './',
@@ -14,6 +14,7 @@ const CORE_ASSETS = [
   './js/eqCalculator.js',
   './js/audioEngine.js',
   './js/micCalibrator.js',
+  './js/desktopBridge.js',
   './js/app.js',
   './icons/favicon.ico',
   './icons/favicon-32.png',

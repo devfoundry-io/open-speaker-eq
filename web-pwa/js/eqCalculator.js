@@ -270,7 +270,7 @@
     const bassShelfDb = clamp(Number(opts.bassDb) || 0, -6, 6);
     const trebleShelfDb = clamp(Number(opts.trebleDb) || 0, -6, 6);
 
-    // Contribución combinada por banda (usada para cálculo preciso de headroom y PostEq en Android)
+    // Contribución combinada por banda (usada para cálculo preciso de headroom y exportadores de PC)
     const effectBandOffsets = ISO_BANDS_HZ.map((freq) => {
       let delta = 0;
       if (safeBassGainDb > 0 && freq >= Math.max(60, hpfHz * 0.8)) {

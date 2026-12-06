@@ -1555,7 +1555,10 @@
   }
 
   function setupPwaInstallAndServiceWorker() {
-    if ('serviceWorker' in navigator && (window.location.protocol === 'https:' || window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')) {
+    const isRootRepoCheckout = Boolean(
+      document.querySelector('link[rel="stylesheet"][href*="web-pwa/"]')
+    );
+    if (!isRootRepoCheckout && 'serviceWorker' in navigator && (window.location.protocol === 'https:' || window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')) {
       const hadController = Boolean(navigator.serviceWorker.controller);
       let reloading = false;
       navigator.serviceWorker.addEventListener('controllerchange', () => {

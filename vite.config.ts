@@ -47,7 +47,7 @@ export default defineConfig(() => {
                 filePath = candidate;
               }
             } else {
-              const rel = rawUrl.replace(/^\/+/, '');
+              const rel = rawUrl.replace(/^\/+/, '').replace(/^web-pwa\//, '');
               const candidate = path.resolve(webPwaDir, rel);
               if (candidate.startsWith(webPwaDir) && fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
                 filePath = candidate;
@@ -73,14 +73,19 @@ export default defineConfig(() => {
           }
           const distDir = path.resolve(__dirname, 'dist');
           const webPwaDir = path.resolve(__dirname, 'web-pwa');
+          const distWebPwaDir = path.join(distDir, 'web-pwa');
           const dataDir = path.resolve(__dirname, 'data');
           const staticEntries = ['css', 'js', 'icons', 'manifest.json', 'sw.js'];
           for (const entry of staticEntries) {
             const srcPath = path.join(webPwaDir, entry);
             const destPath = path.join(distDir, entry);
+            const destPrefixedPath = path.join(distWebPwaDir, entry);
             if (fs.existsSync(distDir) && fs.existsSync(srcPath)) {
               fs.rmSync(destPath, { recursive: true, force: true });
               fs.cpSync(srcPath, destPath, { recursive: true, force: true });
+              fs.mkdirSync(distWebPwaDir, { recursive: true });
+              fs.rmSync(destPrefixedPath, { recursive: true, force: true });
+              fs.cpSync(srcPath, destPrefixedPath, { recursive: true, force: true });
             }
           }
           if (fs.existsSync(distDir) && fs.existsSync(dataDir)) {

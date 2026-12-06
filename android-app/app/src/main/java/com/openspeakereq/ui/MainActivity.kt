@@ -25,6 +25,7 @@ import android.view.View
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.EditText
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.Spinner
 import android.widget.TextView
@@ -37,7 +38,9 @@ import com.google.android.material.bottomnavigation.BottomNavigationView
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.chip.ChipGroup
 import com.google.android.material.materialswitch.MaterialSwitch
+import com.google.android.material.slider.LabelFormatter
 import com.google.android.material.slider.Slider
+import java.util.Locale
 import com.openspeakereq.R
 import com.openspeakereq.bluetooth.BluetoothProfileManager
 import com.openspeakereq.dsp.EqCalculator
@@ -193,6 +196,7 @@ class MainActivity : AppCompatActivity(), AudioGlobalService.ServiceListener {
     }
 
     private fun bindViews() {
+        findViewById<ImageView>(R.id.topLogoImage)?.clipToOutline = true
         tabFlipper = findViewById(R.id.tabFlipper)
         bottomNav = findViewById(R.id.bottomNav)
         topStatusText = findViewById(R.id.topStatusText)
@@ -203,6 +207,7 @@ class MainActivity : AppCompatActivity(), AudioGlobalService.ServiceListener {
         testNoiseButton = findViewById(R.id.testNoiseButton)
         speakerSearchInput = findViewById(R.id.speakerSearchInput)
         speakerSpinner = findViewById(R.id.speakerSpinner)
+        speakerSpinner.setPopupBackgroundResource(R.drawable.bg_card_oled)
         speakerDetailsText = findViewById(R.id.speakerDetailsText)
         presetChipGroup = findViewById(R.id.presetChipGroup)
 
@@ -290,11 +295,17 @@ class MainActivity : AppCompatActivity(), AudioGlobalService.ServiceListener {
                 typeface = android.graphics.Typeface.MONOSPACE
             }
 
+            val cyanColor = ContextCompat.getColor(this, R.color.accent_cyan)
+            val borderColor = ContextCompat.getColor(this, R.color.oled_border)
             val slider = Slider(this).apply {
                 valueFrom = -12.0f
                 valueTo = 12.0f
                 stepSize = 0.5f
                 value = 0.0f
+                labelBehavior = LabelFormatter.LABEL_GONE
+                thumbTintList = ColorStateList.valueOf(cyanColor)
+                trackActiveTintList = ColorStateList.valueOf(cyanColor)
+                trackInactiveTintList = ColorStateList.valueOf(borderColor)
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
                 addOnChangeListener { _, value, fromUser ->
                     if (!fromUser || isProgrammaticBandUpdate) return@addOnChangeListener
@@ -513,11 +524,13 @@ class MainActivity : AppCompatActivity(), AudioGlobalService.ServiceListener {
         } else {
             filteredSpeakers.map { it.modelName }
         }
-        speakerSpinner.adapter = ArrayAdapter(
+        val adapter = ArrayAdapter(
             this,
-            android.R.layout.simple_spinner_dropdown_item,
+            R.layout.spinner_item_oled,
             names
         )
+        adapter.setDropDownViewResource(R.layout.spinner_dropdown_item_oled)
+        speakerSpinner.adapter = adapter
         val idx = filteredSpeakers.indexOfFirst { it.id == activeSpeaker.id }
         if (idx >= 0) {
             speakerSpinner.setSelection(idx)
@@ -597,8 +610,11 @@ class MainActivity : AppCompatActivity(), AudioGlobalService.ServiceListener {
             }
             if (i < bandDbTexts.size) {
                 val g = dsp.finalGains[i]
-                val sign = if (g > 0) "+" else ""
-                bandDbTexts[i].text = "$sign$g"
+                bandDbTexts[i].text = if (abs(g) < 0.05) {
+                    "0.0"
+                } else {
+                    String.format(Locale.US, "%+.1f", g)
+                }
             }
         }
         isProgrammaticBandUpdate = false

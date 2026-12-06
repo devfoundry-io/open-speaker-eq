@@ -30,6 +30,9 @@ class EqCurveView @JvmOverloads constructor(
     private var hpfEnabled: Boolean = true
     private var bypassed: Boolean = false
 
+    private fun dp(value: Float): Float = value * resources.displayMetrics.density
+    private fun sp(value: Float): Float = value * resources.displayMetrics.scaledDensity
+
     private val bgPaint = Paint().apply {
         color = Color.parseColor("#070C18")
         style = Paint.Style.FILL
@@ -37,38 +40,38 @@ class EqCurveView @JvmOverloads constructor(
 
     private val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#162032")
-        strokeWidth = 2f
+        strokeWidth = dp(1f)
         style = Paint.Style.STROKE
     }
 
     private val zeroPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#334155")
-        strokeWidth = 2.5f
+        strokeWidth = dp(1.25f)
         style = Paint.Style.STROKE
     }
 
     private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#94A3B8")
-        textSize = 24f
+        textSize = sp(10.5f)
     }
 
     private val hpfPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#F43F5E")
-        strokeWidth = 3f
+        strokeWidth = dp(1.5f)
         style = Paint.Style.STROKE
-        pathEffect = DashPathEffect(floatArrayOf(10f, 8f), 0f)
+        pathEffect = DashPathEffect(floatArrayOf(dp(5f), dp(4f)), 0f)
     }
 
     private val preGainPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#22C55E")
-        strokeWidth = 2.5f
+        strokeWidth = dp(1.25f)
         style = Paint.Style.STROKE
-        pathEffect = DashPathEffect(floatArrayOf(8f, 8f), 0f)
+        pathEffect = DashPathEffect(floatArrayOf(dp(4f), dp(4f)), 0f)
     }
 
     private val curvePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#38BDF8")
-        strokeWidth = 5f
+        strokeWidth = dp(2.4f)
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
@@ -105,10 +108,10 @@ class EqCurveView @JvmOverloads constructor(
 
         canvas.drawRect(0f, 0f, w, h, bgPaint)
 
-        val padLeft = 64f
-        val padRight = 24f
-        val padTop = 24f
-        val padBottom = 42f
+        val padLeft = dp(34f)
+        val padRight = dp(12f)
+        val padTop = dp(12f)
+        val padBottom = dp(22f)
         val plotW = max(10f, w - padLeft - padRight)
         val plotH = max(10f, h - padTop - padBottom)
 
@@ -134,7 +137,7 @@ class EqCurveView @JvmOverloads constructor(
             val y = dbToY(db.toDouble())
             canvas.drawLine(padLeft, y, w - padRight, y, if (db == 0) zeroPaint else gridPaint)
             val txt = if (db > 0) "+$db" else "$db"
-            canvas.drawText(txt, padLeft - 10f, y + 8f, labelPaint)
+            canvas.drawText(txt, padLeft - dp(5f), y + dp(3.5f), labelPaint)
         }
 
         labelPaint.textAlign = Paint.Align.CENTER
@@ -143,7 +146,7 @@ class EqCurveView @JvmOverloads constructor(
             val x = freqToX(f.toDouble())
             canvas.drawLine(x, padTop, x, padTop + plotH, gridPaint)
             val lbl = if (f >= 1000) "${f / 1000}k" else "$f"
-            canvas.drawText(lbl, x, h - 10f, labelPaint)
+            canvas.drawText(lbl, x, h - dp(5f), labelPaint)
         }
 
         val active = profile ?: return
@@ -199,7 +202,7 @@ class EqCurveView @JvmOverloads constructor(
         for (b in active.bandsHz.indices) {
             val x = freqToX(active.bandsHz[b].toDouble())
             val y = dbToY(active.combinedGains[b])
-            canvas.drawCircle(x, y, 6.5f, dotPaint)
+            canvas.drawCircle(x, y, dp(3.2f), dotPaint)
         }
     }
 

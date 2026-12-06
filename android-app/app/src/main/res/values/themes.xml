@@ -11,5 +11,10 @@
         <item name="android:windowBackground">@color/oled_bg</item>
         <item name="android:statusBarColor">@color/oled_bg</item>
         <item name="android:navigationBarColor">@color/oled_control</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+
+    <style name="Widget.OpenSpeaker.BottomNavIndicator" parent="Widget.Material3.BottomNavigationView.ActiveIndicator">
+        <item name="android:color">#172E4A</item>
     </style>
 </resources>

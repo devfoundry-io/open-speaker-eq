@@ -23,19 +23,24 @@
             android:layout_width="34dp"
             android:layout_height="34dp"
             android:layout_marginEnd="10dp"
+            android:background="@drawable/bg_logo_rounded"
             android:contentDescription="Logo de OpenSpeaker EQ"
+            android:padding="1dp"
             android:scaleType="centerCrop"
             android:src="@drawable/app_logo_header" />
 
         <LinearLayout
             android:layout_width="0dp"
             android:layout_height="wrap_content"
+            android:layout_marginEnd="8dp"
             android:layout_weight="1"
             android:orientation="vertical">
 
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
+                android:ellipsize="end"
+                android:maxLines="1"
                 android:text="OpenSpeaker EQ"
                 android:textColor="@color/text_primary"
                 android:textSize="17sp"
@@ -45,7 +50,9 @@
                 android:id="@+id/topStatusText"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
+                android:ellipsize="end"
                 android:fontFamily="monospace"
+                android:maxLines="1"
                 android:text="Activo · Sesión detectada"
                 android:textColor="@color/state_active"
                 android:textSize="12sp" />
@@ -54,7 +61,13 @@
         <com.google.android.material.button.MaterialButton
             android:id="@+id/abToggleButton"
             android:layout_width="wrap_content"
-            android:layout_height="44dp"
+            android:layout_height="wrap_content"
+            android:insetTop="0dp"
+            android:insetBottom="0dp"
+            android:maxLines="1"
+            android:minWidth="0dp"
+            android:minHeight="44dp"
+            android:paddingHorizontal="14dp"
             android:text="EQ: ON"
             android:textAllCaps="false"
             android:textColor="@color/state_active_ink"
@@ -130,10 +143,17 @@
                         <com.google.android.material.button.MaterialButton
                             android:id="@+id/serviceToggleButton"
                             android:layout_width="0dp"
-                            android:layout_height="46dp"
+                            android:layout_height="wrap_content"
                             android:layout_weight="1"
+                            android:insetTop="0dp"
+                            android:insetBottom="0dp"
+                            android:minHeight="48dp"
+                            android:paddingHorizontal="10dp"
+                            android:paddingVertical="10dp"
                             android:text="Reiniciar Servicio"
                             android:textAllCaps="false"
+                            android:textColor="@color/text_primary"
+                            android:textSize="13sp"
                             app:backgroundTint="@color/oled_control"
                             app:cornerRadius="10dp"
                             app:strokeColor="@color/oled_border"
@@ -146,11 +166,18 @@
                         <com.google.android.material.button.MaterialButton
                             android:id="@+id/testNoiseButton"
                             android:layout_width="0dp"
-                            android:layout_height="46dp"
+                            android:layout_height="wrap_content"
                             android:layout_weight="1"
+                            android:insetTop="0dp"
+                            android:insetBottom="0dp"
+                            android:minHeight="48dp"
+                            android:paddingHorizontal="10dp"
+                            android:paddingVertical="10dp"
                             android:text="Probar Ruido Rosa"
                             android:textAllCaps="false"
                             android:textColor="@color/accent_cyan_ink"
+                            android:textSize="13sp"
+                            android:textStyle="bold"
                             app:backgroundTint="@color/accent_cyan"
                             app:cornerRadius="10dp" />
                     </LinearLayout>
@@ -176,13 +203,15 @@
                     <EditText
                         android:id="@+id/speakerSearchInput"
                         android:layout_width="match_parent"
-                        android:layout_height="46dp"
+                        android:layout_height="wrap_content"
                         android:layout_marginTop="10dp"
-                        android:background="@color/oled_control"
+                        android:background="@drawable/bg_input_oled"
                         android:hint="Buscar (Charge 3, Kimiso, GTS, trolley...)"
                         android:imeOptions="actionSearch"
                         android:inputType="text"
+                        android:minHeight="48dp"
                         android:paddingHorizontal="12dp"
+                        android:paddingVertical="10dp"
                         android:textColor="@color/text_primary"
                         android:textColorHint="@color/text_secondary"
                         android:textSize="14sp" />
@@ -190,9 +219,11 @@
                     <Spinner
                         android:id="@+id/speakerSpinner"
                         android:layout_width="match_parent"
-                        android:layout_height="48dp"
+                        android:layout_height="wrap_content"
                         android:layout_marginTop="10dp"
-                        android:background="@color/oled_control" />
+                        android:background="@drawable/bg_spinner_oled"
+                        android:minHeight="48dp"
+                        android:spinnerMode="dropdown" />
 
                     <TextView
                         android:id="@+id/speakerDetailsText"
@@ -234,35 +265,65 @@
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:checked="true"
-                            android:text="Corrección Base" />
+                            android:text="Corrección Base"
+                            android:textColor="@color/chip_text_selector"
+                            app:checkedIconVisible="false"
+                            app:chipBackgroundColor="@color/chip_bg_selector"
+                            app:chipCornerRadius="10dp"
+                            app:chipStrokeColor="@color/chip_stroke_selector"
+                            app:chipStrokeWidth="1dp" />
 
                         <com.google.android.material.chip.Chip
                             android:id="@+id/chipMusic"
                             style="@style/Widget.Material3.Chip.Filter"
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
-                            android:text="Música Balanceada" />
+                            android:text="Música Balanceada"
+                            android:textColor="@color/chip_text_selector"
+                            app:checkedIconVisible="false"
+                            app:chipBackgroundColor="@color/chip_bg_selector"
+                            app:chipCornerRadius="10dp"
+                            app:chipStrokeColor="@color/chip_stroke_selector"
+                            app:chipStrokeWidth="1dp" />
 
                         <com.google.android.material.chip.Chip
                             android:id="@+id/chipVoice"
                             style="@style/Widget.Material3.Chip.Filter"
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
-                            android:text="Voz / Podcast" />
+                            android:text="Voz / Podcast"
+                            android:textColor="@color/chip_text_selector"
+                            app:checkedIconVisible="false"
+                            app:chipBackgroundColor="@color/chip_bg_selector"
+                            app:chipCornerRadius="10dp"
+                            app:chipStrokeColor="@color/chip_stroke_selector"
+                            app:chipStrokeWidth="1dp" />
 
                         <com.google.android.material.chip.Chip
                             android:id="@+id/chipCinema"
                             style="@style/Widget.Material3.Chip.Filter"
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
-                            android:text="Cine / Diálogos" />
+                            android:text="Cine / Diálogos"
+                            android:textColor="@color/chip_text_selector"
+                            app:checkedIconVisible="false"
+                            app:chipBackgroundColor="@color/chip_bg_selector"
+                            app:chipCornerRadius="10dp"
+                            app:chipStrokeColor="@color/chip_stroke_selector"
+                            app:chipStrokeWidth="1dp" />
 
                         <com.google.android.material.chip.Chip
                             android:id="@+id/chipBassSafe"
                             style="@style/Widget.Material3.Chip.Filter"
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
-                            android:text="Graves Seguros" />
+                            android:text="Graves Seguros"
+                            android:textColor="@color/chip_text_selector"
+                            app:checkedIconVisible="false"
+                            app:chipBackgroundColor="@color/chip_bg_selector"
+                            app:chipCornerRadius="10dp"
+                            app:chipStrokeColor="@color/chip_stroke_selector"
+                            app:chipStrokeWidth="1dp" />
                     </com.google.android.material.chip.ChipGroup>
                 </LinearLayout>
             </LinearLayout>
@@ -330,10 +391,16 @@
                             android:id="@+id/resetBandsButton"
                             style="@style/Widget.Material3.Button.OutlinedButton"
                             android:layout_width="wrap_content"
-                            android:layout_height="40dp"
+                            android:layout_height="wrap_content"
+                            android:insetTop="0dp"
+                            android:insetBottom="0dp"
+                            android:minHeight="44dp"
+                            android:paddingHorizontal="14dp"
                             android:text="Restablecer"
                             android:textAllCaps="false"
-                            android:textColor="@color/text_secondary" />
+                            android:textColor="@color/text_secondary"
+                            app:cornerRadius="10dp"
+                            app:strokeColor="@color/oled_border" />
                     </LinearLayout>
 
                     <LinearLayout
@@ -409,7 +476,12 @@
                         android:stepSize="5.0"
                         android:value="0.0"
                         android:valueFrom="0.0"
-                        android:valueTo="100.0" />
+                        android:valueTo="100.0"
+                        app:haloColor="#3338BDF8"
+                        app:labelBehavior="gone"
+                        app:thumbColor="@color/accent_cyan"
+                        app:trackColorActive="@color/accent_cyan"
+                        app:trackColorInactive="@color/oled_border" />
 
                     <!-- Claridad Vocal -->
                     <LinearLayout
@@ -447,7 +519,12 @@
                         android:stepSize="5.0"
                         android:value="0.0"
                         android:valueFrom="0.0"
-                        android:valueTo="100.0" />
+                        android:valueTo="100.0"
+                        app:haloColor="#3338BDF8"
+                        app:labelBehavior="gone"
+                        app:thumbColor="@color/accent_cyan"
+                        app:trackColorActive="@color/accent_cyan"
+                        app:trackColorInactive="@color/oled_border" />
 
                     <!-- Volumen Inteligente -->
                     <LinearLayout
@@ -485,7 +562,12 @@
                         android:stepSize="5.0"
                         android:value="0.0"
                         android:valueFrom="0.0"
-                        android:valueTo="100.0" />
+                        android:valueTo="100.0"
+                        app:haloColor="#3338BDF8"
+                        app:labelBehavior="gone"
+                        app:thumbColor="@color/accent_cyan"
+                        app:trackColorActive="@color/accent_cyan"
+                        app:trackColorInactive="@color/oled_border" />
 
                     <!-- Expansor Estéreo -->
                     <LinearLayout
@@ -523,7 +605,12 @@
                         android:stepSize="5.0"
                         android:value="100.0"
                         android:valueFrom="50.0"
-                        android:valueTo="150.0" />
+                        android:valueTo="150.0"
+                        app:haloColor="#3338BDF8"
+                        app:labelBehavior="gone"
+                        app:thumbColor="@color/accent_cyan"
+                        app:trackColorActive="@color/accent_cyan"
+                        app:trackColorInactive="@color/oled_border" />
                 </LinearLayout>
 
                 <!-- Protección Física -->
@@ -549,8 +636,11 @@
                         android:layout_height="wrap_content"
                         android:layout_marginTop="10dp"
                         android:checked="true"
+                        android:minHeight="48dp"
                         android:text="Filtro Pasa-Altos (HPF protector)"
-                        android:textColor="@color/text_primary" />
+                        android:textColor="@color/text_primary"
+                        app:thumbTint="@color/switch_thumb_selector"
+                        app:trackTint="@color/switch_track_selector" />
 
                     <com.google.android.material.materialswitch.MaterialSwitch
                         android:id="@+id/limiterSwitch"
@@ -558,8 +648,11 @@
                         android:layout_height="wrap_content"
                         android:layout_marginTop="8dp"
                         android:checked="true"
+                        android:minHeight="48dp"
                         android:text="Limitador Anti-Distorsión (20:1)"
-                        android:textColor="@color/text_primary" />
+                        android:textColor="@color/text_primary"
+                        app:thumbTint="@color/switch_thumb_selector"
+                        app:trackTint="@color/switch_track_selector" />
                 </LinearLayout>
             </LinearLayout>
         </ScrollView>
@@ -609,11 +702,16 @@
                         <com.google.android.material.button.MaterialButton
                             android:id="@+id/micCalibrateButton"
                             android:layout_width="0dp"
-                            android:layout_height="46dp"
+                            android:layout_height="wrap_content"
                             android:layout_weight="1"
+                            android:insetTop="0dp"
+                            android:insetBottom="0dp"
+                            android:minHeight="48dp"
+                            android:paddingVertical="10dp"
                             android:text="Medir (4 s)"
                             android:textAllCaps="false"
                             android:textColor="@color/accent_cyan_ink"
+                            android:textStyle="bold"
                             app:backgroundTint="@color/accent_cyan"
                             app:cornerRadius="10dp" />
 
@@ -625,10 +723,16 @@
                             android:id="@+id/clearMicButton"
                             style="@style/Widget.Material3.Button.OutlinedButton"
                             android:layout_width="wrap_content"
-                            android:layout_height="46dp"
+                            android:layout_height="wrap_content"
+                            android:insetTop="0dp"
+                            android:insetBottom="0dp"
+                            android:minHeight="48dp"
+                            android:paddingHorizontal="16dp"
                             android:text="Limpiar"
                             android:textAllCaps="false"
-                            android:textColor="@color/text_secondary" />
+                            android:textColor="@color/text_secondary"
+                            app:cornerRadius="10dp"
+                            app:strokeColor="@color/oled_border" />
                     </LinearLayout>
 
                     <TextView
@@ -665,8 +769,11 @@
                         android:layout_height="wrap_content"
                         android:layout_marginTop="10dp"
                         android:checked="false"
+                        android:minHeight="48dp"
                         android:text="Modo Global Experimental (audioSessionId = 0)"
-                        android:textColor="@color/text_primary" />
+                        android:textColor="@color/text_primary"
+                        app:thumbTint="@color/switch_thumb_selector"
+                        app:trackTint="@color/switch_track_selector" />
 
                     <TextView
                         android:id="@+id/globalModeStatusText"
@@ -682,18 +789,28 @@
                         android:layout_height="wrap_content"
                         android:layout_marginTop="12dp"
                         android:checked="false"
+                        android:minHeight="48dp"
                         android:text="Auto-perfil por bocina Bluetooth"
-                        android:textColor="@color/text_primary" />
+                        android:textColor="@color/text_primary"
+                        app:thumbTint="@color/switch_thumb_selector"
+                        app:trackTint="@color/switch_track_selector" />
 
                     <com.google.android.material.button.MaterialButton
                         android:id="@+id/bindBtSpeakerButton"
                         style="@style/Widget.Material3.Button.OutlinedButton"
                         android:layout_width="match_parent"
-                        android:layout_height="46dp"
+                        android:layout_height="wrap_content"
                         android:layout_marginTop="8dp"
+                        android:insetTop="0dp"
+                        android:insetBottom="0dp"
+                        android:minHeight="48dp"
+                        android:paddingHorizontal="14dp"
+                        android:paddingVertical="10dp"
                         android:text="Asociar perfil actual a bocina Bluetooth conectada"
                         android:textAllCaps="false"
-                        android:textColor="@color/text_primary" />
+                        android:textColor="@color/text_primary"
+                        app:cornerRadius="10dp"
+                        app:strokeColor="@color/oled_border" />
 
                     <View
                         android:layout_width="match_parent"
@@ -705,10 +822,17 @@
                         android:id="@+id/systemSoundSettingsButton"
                         style="@style/Widget.Material3.Button.OutlinedButton"
                         android:layout_width="match_parent"
-                        android:layout_height="46dp"
+                        android:layout_height="wrap_content"
+                        android:insetTop="0dp"
+                        android:insetBottom="0dp"
+                        android:minHeight="48dp"
+                        android:paddingHorizontal="14dp"
+                        android:paddingVertical="10dp"
                         android:text="Ajustes de sonido del sistema"
                         android:textAllCaps="false"
-                        android:textColor="@color/text_primary" />
+                        android:textColor="@color/text_primary"
+                        app:cornerRadius="10dp"
+                        app:strokeColor="@color/oled_border" />
 
                     <TextView
                         android:layout_width="match_parent"
@@ -754,11 +878,16 @@
                             android:id="@+id/openGithubButton"
                             style="@style/Widget.Material3.Button.OutlinedButton"
                             android:layout_width="0dp"
-                            android:layout_height="44dp"
+                            android:layout_height="wrap_content"
                             android:layout_weight="1"
+                            android:insetTop="0dp"
+                            android:insetBottom="0dp"
+                            android:minHeight="46dp"
                             android:text="GitHub"
                             android:textAllCaps="false"
-                            android:textColor="@color/text_primary" />
+                            android:textColor="@color/text_primary"
+                            app:cornerRadius="10dp"
+                            app:strokeColor="@color/oled_border" />
 
                         <View
                             android:layout_width="8dp"
@@ -768,11 +897,16 @@
                             android:id="@+id/openPatreonButton"
                             style="@style/Widget.Material3.Button.OutlinedButton"
                             android:layout_width="0dp"
-                            android:layout_height="44dp"
+                            android:layout_height="wrap_content"
                             android:layout_weight="1"
+                            android:insetTop="0dp"
+                            android:insetBottom="0dp"
+                            android:minHeight="46dp"
                             android:text="Patreon"
                             android:textAllCaps="false"
-                            android:textColor="@color/state_amber" />
+                            android:textColor="@color/state_amber"
+                            app:cornerRadius="10dp"
+                            app:strokeColor="@color/state_amber" />
                     </LinearLayout>
                 </LinearLayout>
             </LinearLayout>
@@ -785,8 +919,9 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:background="@color/oled_control"
-        app:itemIconTint="@color/accent_cyan"
-        app:itemTextColor="@color/text_primary"
+        app:itemActiveIndicatorStyle="@style/Widget.OpenSpeaker.BottomNavIndicator"
+        app:itemIconTint="@color/nav_item_color"
+        app:itemTextColor="@color/nav_item_color"
         app:labelVisibilityMode="labeled"
         app:menu="@menu/bottom_nav_menu" />
 

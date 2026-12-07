@@ -800,3 +800,98 @@ class RoundedToggle(tk.Canvas):
 
         draw_rounded_rect(self, 1, 1, w - 2, h - 2, radius=11, fill=fill, outline=border, width=1.0)
         self.create_oval(cx - 7, 5, cx + 7, h - 5, fill=knob, outline="")
+
+
+class RoundedLevelMeter(tk.Canvas):
+    """Medidor ligero de nivel y actividad DSP en tiempo real con bordes redondeados."""
+
+    def __init__(
+        self,
+        master: tk.Misc,
+        height: int = 22,
+        parent_bg: str | None = None,
+    ) -> None:
+        outer_bg = parent_bg or str(master.cget("bg"))
+        super().__init__(
+            master,
+            bg=outer_bg,
+            height=height,
+            highlightthickness=0,
+            bd=0,
+        )
+        self._level = 0.0
+        self._rms_db = -60.0
+        self._limiter_hit = False
+        self._bypassed = False
+        self.bind("<Configure>", lambda _e: self._draw())
+        self._draw()
+
+    def set_level(
+        self,
+        peak_linear: float,
+        rms_db: float,
+        limiter_hit: bool = False,
+        bypassed: bool = False,
+    ) -> None:
+        self._level = max(0.0, min(1.0, float(peak_linear)))
+        self._rms_db = max(-60.0, min(0.0, float(rms_db)))
+        self._limiter_hit = bool(limiter_hit)
+        self._bypassed = bool(bypassed)
+        self._draw()
+
+    def _draw(self) -> None:
+        self.delete("all")
+        w = max(80, self.winfo_width() if self.winfo_width() > 1 else 260)
+        h = max(18, self.winfo_height() if self.winfo_height() > 1 else 22)
+
+        draw_rounded_rect(
+            self,
+            0.5,
+            0.5,
+            w - 1.5,
+            h - 1.5,
+            radius=8,
+            fill=COLORS["bg_input"],
+            outline=COLORS["border_subtle"],
+            width=1.0,
+        )
+
+        bar_pad = 4.0
+        bar_w = max(20.0, w - 86.0)
+        norm = max(0.0, min(1.0, (self._rms_db + 54.0) / 54.0))
+        norm = max(norm, self._level * 0.92)
+        fill_w = norm * bar_w
+
+        if fill_w >= 4.0:
+            if self._bypassed:
+                bar_color = COLORS["accent_amber"]
+            elif self._limiter_hit or norm > 0.88:
+                bar_color = COLORS["accent_amber"]
+            elif norm > 0.62:
+                bar_color = COLORS["accent_cyan"]
+            else:
+                bar_color = COLORS["accent_green"]
+            draw_rounded_rect(
+                self,
+                bar_pad,
+                bar_pad,
+                bar_pad + fill_w,
+                h - bar_pad,
+                radius=5,
+                fill=bar_color,
+                outline="",
+            )
+
+        readout = "LIMIT" if self._limiter_hit else (
+            f"{self._rms_db:.0f} dBFS" if self._rms_db > -59.0 else "SILENCIO"
+        )
+        fg = COLORS["accent_amber_text"] if self._limiter_hit else COLORS["text_secondary"]
+        self.create_text(
+            w - 8,
+            h / 2.0,
+            text=readout,
+            fill=fg,
+            font=FONTS["mono_small"],
+            anchor="e",
+        )
+

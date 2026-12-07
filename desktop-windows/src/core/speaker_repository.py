@@ -305,6 +305,9 @@ def default_settings() -> dict[str, Any]:
         "limiter_enabled": True,
         "bypassed": False,
         "minimize_to_tray": True,
+        "audio_mode": "smart_global",
+        "output_device_name": "",
+        "input_device_name": "",
         "saved_profiles": [],
         "custom_speakers": [],
     }
@@ -381,19 +384,11 @@ class SpeakerRepository:
                 matched.append(spk)
         return matched
 
-    def load_settings(self) -> dict[str, Any]:
+    @staticmethod
+    def _sanitize_settings(raw: dict[str, Any]) -> dict[str, Any]:
         base = default_settings()
-        if not self.settings_path.is_file():
-            return base
-        try:
-            raw = json.loads(self.settings_path.read_text(encoding="utf-8-sig"))
-        except Exception:
-            return base
-
-        if not isinstance(raw, dict):
-            return base
-
         merged = {**base, **raw}
+
         raw_offsets = merged.get("user_offsets_db")
         if isinstance(raw_offsets, list) and len(raw_offsets) == 10:
             merged["user_offsets_db"] = [
@@ -412,11 +407,27 @@ class SpeakerRepository:
         merged["bypassed"] = bool(merged.get("bypassed", False))
         merged["minimize_to_tray"] = bool(merged.get("minimize_to_tray", True))
 
+        raw_mode = str(merged.get("audio_mode") or "smart_global").strip()
+        merged["audio_mode"] = "device_bridge" if raw_mode == "device_bridge" else "smart_global"
+        merged["output_device_name"] = str(merged.get("output_device_name") or "").strip()
+        merged["input_device_name"] = str(merged.get("input_device_name") or "").strip()
+
         if not isinstance(merged.get("saved_profiles"), list):
             merged["saved_profiles"] = []
         if not isinstance(merged.get("custom_speakers"), list):
             merged["custom_speakers"] = []
         return merged
+
+    def load_settings(self) -> dict[str, Any]:
+        if not self.settings_path.is_file():
+            return default_settings()
+        try:
+            raw = json.loads(self.settings_path.read_text(encoding="utf-8-sig"))
+        except Exception:
+            return default_settings()
+        if not isinstance(raw, dict):
+            return default_settings()
+        return self._sanitize_settings(raw)
 
     def save_settings(self, settings: dict[str, Any]) -> None:
         payload = json.dumps(settings, ensure_ascii=False, indent=2)
@@ -440,17 +451,8 @@ class SpeakerRepository:
         if not isinstance(raw, dict):
             raise ValueError("El archivo de respaldo no contiene un objeto JSON válido.")
         candidate = raw.get("settings") if isinstance(raw.get("settings"), dict) else raw
-        base = default_settings()
-        merged = {**base, **candidate}
-        if not isinstance(merged.get("user_offsets_db"), list) or len(merged["user_offsets_db"]) != 10:
-            merged["user_offsets_db"] = [0.0] * 10
-        else:
-            merged["user_offsets_db"] = [
-                clamp(safe_float(v, 0.0), -12.0, 12.0) for v in merged["user_offsets_db"]
-            ]
-        if not isinstance(merged.get("saved_profiles"), list):
-            merged["saved_profiles"] = []
-        if not isinstance(merged.get("custom_speakers"), list):
-            merged["custom_speakers"] = []
+        if not isinstance(candidate, dict):
+            raise ValueError("El archivo de respaldo no contiene configuraciones válidas.")
+        merged = self._sanitize_settings(candidate)
         self.save_settings(merged)
         return merged

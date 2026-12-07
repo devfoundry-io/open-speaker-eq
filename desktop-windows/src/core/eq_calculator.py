@@ -1,11 +1,15 @@
 """
 Motor matemático DSP puro (sin dependencias externas) para OpenSpeaker EQ Desktop.
-Mantiene paridad exacta con web-pwa/js/eqCalculator.js y web-pwa/js/autoEqParser.js.
+Incluye:
+  - Paridad acústica exacta con web-pwa/js/eqCalculator.js y AutoEQ/REW (.txt).
+  - Cálculo de coeficientes Biquad IIR (Robert Bristow-Johnson Audio EQ Cookbook)
+    normalizados a la frecuencia de muestreo real (44100 / 48000 Hz) para el motor
+    WASAPI de streaming en tiempo real.
 
 Reglas estrictas:
   - Nunca usar cifras comerciales PMPO en ningún cálculo DSP.
   - Pre-ganancia negativa recalculada automáticamente para evitar clipping digital.
-  - Respaldo físico en las 10 bandas ISO (31 Hz - 16 kHz, Q=1.414).
+  - Cadena de seguridad: Pre-Gain -> HPF 24 dB/oct -> EQ 10 bandas -> Efectos -> Limitador.
 """
 
 from __future__ import annotations
@@ -18,6 +22,7 @@ from typing import Any, Iterable, Sequence
 ISO_BANDS_HZ: tuple[int, ...] = (31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000)
 EQ_FILTER_Q: float = 1.414
 DEFAULT_SAMPLE_RATE_HZ: float = 48000.0
+IDENTITY_BIQUAD: tuple[float, float, float, float, float] = (1.0, 0.0, 0.0, 0.0, 0.0)
 
 ENCLOSURE_HPF_FACTOR: dict[str, float] = {
     "passive_radiator_compact": 1.00,
@@ -180,7 +185,7 @@ def calculate_dsp_profile(
     preset = USE_PRESETS.get(preset_id, USE_PRESETS["flat_target"])
     is_night_dialogue = preset["id"] == "night-dialogue"
 
-    # 1. Filtro Paso Alto protector (24 dB/oct = 2x Butterworth Q=0.707)
+    # 1. Filtro Paso Alto protector (24 dB/oct = 2x Butterworth Q=0.7071)
     k_enclosure = ENCLOSURE_HPF_FACTOR.get(enclosure_type, 1.00)
     base_hpf_hz = round_js(f_min * k_enclosure)
     hpf_hz = max(110, round_js(f_min * 1.25)) if is_night_dialogue else base_hpf_hz
@@ -362,7 +367,7 @@ def calculate_dsp_profile(
         "bands_hz": list(ISO_BANDS_HZ),
         "q_factor": EQ_FILTER_Q,
         "hpf_hz": hpf_hz,
-        "hpf_q": 0.707,
+        "hpf_q": 0.7071,
         "base_gains": base_gains,
         "preset_id": preset["id"],
         "preset_label": preset["label"],
@@ -385,6 +390,204 @@ def calculate_dsp_profile(
         "pre_gain_db": pre_gain_db,
         "pre_gain_linear": pre_gain_linear,
         "limiter": limiter,
+    }
+
+
+# ----------------------------------------------------------------------
+# Diseño de Coeficientes Biquad IIR (RBJ Audio EQ Cookbook)
+# Devuelve tupla normalizada (b0, b1, b2, a1, a2) con a0 = 1.0
+# ----------------------------------------------------------------------
+
+def design_biquad_highpass(
+    fc: float,
+    q: float = 0.7071,
+    fs: float = DEFAULT_SAMPLE_RATE_HZ,
+) -> tuple[float, float, float, float, float]:
+    """Coeficientes RBJ High-Pass Filter normalizados a la frecuencia de muestreo fs."""
+    safe_fs = max(8000.0, safe_float(fs, DEFAULT_SAMPLE_RATE_HZ))
+    safe_fc = clamp(safe_float(fc, 100.0), 15.0, safe_fs * 0.45)
+    safe_q = clamp(safe_float(q, 0.7071), 0.2, 10.0)
+
+    w0 = (2.0 * math.pi * safe_fc) / safe_fs
+    cos_w0 = math.cos(w0)
+    alpha = math.sin(w0) / (2.0 * safe_q)
+
+    b0 = (1.0 + cos_w0) * 0.5
+    b1 = -(1.0 + cos_w0)
+    b2 = (1.0 + cos_w0) * 0.5
+    a0 = max(1e-9, 1.0 + alpha)
+    a1 = -2.0 * cos_w0
+    a2 = 1.0 - alpha
+    return (b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0)
+
+
+def design_biquad_peaking(
+    fc: float,
+    q: float,
+    gain_db: float,
+    fs: float = DEFAULT_SAMPLE_RATE_HZ,
+) -> tuple[float, float, float, float, float]:
+    """Coeficientes RBJ Peaking EQ normalizados a fs."""
+    if abs(gain_db) < 0.005:
+        return IDENTITY_BIQUAD
+    safe_fs = max(8000.0, safe_float(fs, DEFAULT_SAMPLE_RATE_HZ))
+    safe_fc = clamp(safe_float(fc, 1000.0), 10.0, safe_fs * 0.48)
+    safe_q = clamp(safe_float(q, EQ_FILTER_Q), 0.1, 25.0)
+    amp = 10.0 ** (clamp(gain_db, -30.0, 30.0) / 40.0)
+
+    w0 = (2.0 * math.pi * safe_fc) / safe_fs
+    cos_w0 = math.cos(w0)
+    alpha = math.sin(w0) / (2.0 * safe_q)
+
+    b0 = 1.0 + alpha * amp
+    b1 = -2.0 * cos_w0
+    b2 = 1.0 - alpha * amp
+    a0 = max(1e-9, 1.0 + alpha / amp)
+    a1 = -2.0 * cos_w0
+    a2 = 1.0 - alpha / amp
+    return (b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0)
+
+
+def design_biquad_low_shelf(
+    fc: float,
+    slope_q: float,
+    gain_db: float,
+    fs: float = DEFAULT_SAMPLE_RATE_HZ,
+) -> tuple[float, float, float, float, float]:
+    """Coeficientes RBJ Low-Shelf normalizados a fs."""
+    if abs(gain_db) < 0.005:
+        return IDENTITY_BIQUAD
+    safe_fs = max(8000.0, safe_float(fs, DEFAULT_SAMPLE_RATE_HZ))
+    safe_fc = clamp(safe_float(fc, 140.0), 15.0, safe_fs * 0.45)
+    s = clamp(safe_float(slope_q, 0.7071), 0.2, 2.0)
+    amp = 10.0 ** (clamp(gain_db, -30.0, 30.0) / 40.0)
+
+    w0 = (2.0 * math.pi * safe_fc) / safe_fs
+    cos_w0 = math.cos(w0)
+    sin_w0 = math.sin(w0)
+    sqrt_term = max(0.01, (amp + 1.0 / amp) * (1.0 / s - 1.0) + 2.0)
+    alpha = (sin_w0 / 2.0) * math.sqrt(sqrt_term)
+    two_sqrt_a_alpha = 2.0 * math.sqrt(amp) * alpha
+
+    b0 = amp * ((amp + 1.0) - (amp - 1.0) * cos_w0 + two_sqrt_a_alpha)
+    b1 = 2.0 * amp * ((amp - 1.0) - (amp + 1.0) * cos_w0)
+    b2 = amp * ((amp + 1.0) - (amp - 1.0) * cos_w0 - two_sqrt_a_alpha)
+    a0 = max(1e-9, (amp + 1.0) + (amp - 1.0) * cos_w0 + two_sqrt_a_alpha)
+    a1 = -2.0 * ((amp - 1.0) + (amp + 1.0) * cos_w0)
+    a2 = (amp + 1.0) + (amp - 1.0) * cos_w0 - two_sqrt_a_alpha
+    return (b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0)
+
+
+def design_biquad_high_shelf(
+    fc: float,
+    slope_q: float,
+    gain_db: float,
+    fs: float = DEFAULT_SAMPLE_RATE_HZ,
+) -> tuple[float, float, float, float, float]:
+    """Coeficientes RBJ High-Shelf normalizados a fs."""
+    if abs(gain_db) < 0.005:
+        return IDENTITY_BIQUAD
+    safe_fs = max(8000.0, safe_float(fs, DEFAULT_SAMPLE_RATE_HZ))
+    safe_fc = clamp(safe_float(fc, 6000.0), 100.0, safe_fs * 0.48)
+    s = clamp(safe_float(slope_q, 0.7071), 0.2, 2.0)
+    amp = 10.0 ** (clamp(gain_db, -30.0, 30.0) / 40.0)
+
+    w0 = (2.0 * math.pi * safe_fc) / safe_fs
+    cos_w0 = math.cos(w0)
+    sin_w0 = math.sin(w0)
+    sqrt_term = max(0.01, (amp + 1.0 / amp) * (1.0 / s - 1.0) + 2.0)
+    alpha = (sin_w0 / 2.0) * math.sqrt(sqrt_term)
+    two_sqrt_a_alpha = 2.0 * math.sqrt(amp) * alpha
+
+    b0 = amp * ((amp + 1.0) + (amp - 1.0) * cos_w0 + two_sqrt_a_alpha)
+    b1 = -2.0 * amp * ((amp - 1.0) + (amp + 1.0) * cos_w0)
+    b2 = amp * ((amp + 1.0) + (amp - 1.0) * cos_w0 - two_sqrt_a_alpha)
+    a0 = max(1e-9, (amp + 1.0) - (amp - 1.0) * cos_w0 + two_sqrt_a_alpha)
+    a1 = 2.0 * ((amp - 1.0) - (amp + 1.0) * cos_w0)
+    a2 = (amp + 1.0) - (amp - 1.0) * cos_w0 - two_sqrt_a_alpha
+    return (b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0)
+
+
+def build_biquad_chain(
+    dsp: dict[str, Any],
+    fs: float = DEFAULT_SAMPLE_RATE_HZ,
+    hpf_enabled: bool = True,
+    limiter_enabled: bool = True,
+    bass_db: float = 0.0,
+    treble_db: float = 0.0,
+) -> dict[str, Any]:
+    """
+    Construye la cadena fija de etapas Biquad en tiempo real para el motor WASAPI:
+      - 2 etapas HPF 12 dB/oct en cascada (= 24 dB/oct Linkwitz/Butterworth)
+      - 10 etapas Peaking EQ ISO (31 Hz - 16 kHz, Q=1.414)
+      - 1 etapa Refuerzo de Bajos Seguro (max(1.35 * fMin, HPF, 85 Hz))
+      - 3 etapas Claridad Vocal (limpieza 250 Hz + presencia 2500 Hz + brillo 4500 Hz)
+      - 2 etapas Shelf opcionales (graves 140 Hz / agudos 6000 Hz)
+
+    Mantener un número fijo de 18 slots (con IDENTITY_BIQUAD cuando están en 0 dB)
+    preserva exactamente los registros de estado z1/z2 entre cambios de slider.
+    """
+    safe_fs = max(8000.0, safe_float(fs, DEFAULT_SAMPLE_RATE_HZ))
+    hpf_hz = safe_float(dsp.get("hpf_hz"), 100.0)
+    q_factor = safe_float(dsp.get("q_factor"), EQ_FILTER_Q)
+    bands = dsp.get("bands_hz") or list(ISO_BANDS_HZ)
+    gains = dsp.get("final_gains") or [0.0] * 10
+    fx = dsp.get("effects") or {}
+
+    biquads: list[tuple[float, float, float, float, float]] = []
+
+    # 1. HPF 24 dB/oct (2 filtros highpass Q=0.7071 en cascada)
+    if hpf_enabled and hpf_hz > 10.0:
+        hpf_coeffs = design_biquad_highpass(hpf_hz, q=0.7071, fs=safe_fs)
+        biquads.append(hpf_coeffs)
+        biquads.append(hpf_coeffs)
+    else:
+        biquads.append(IDENTITY_BIQUAD)
+        biquads.append(IDENTITY_BIQUAD)
+
+    # 2. 10 bandas ISO paramétricas
+    for band_f, gain_db in zip(bands, gains):
+        biquads.append(design_biquad_peaking(float(band_f), q_factor, safe_float(gain_db, 0.0), safe_fs))
+
+    # 3. Refuerzo de Bajos Seguro (nunca por debajo del corte HPF ni de 85 Hz)
+    safe_bass_gain = safe_float(fx.get("safe_bass_gain_db"), 0.0)
+    raw_safe_bass_hz = safe_float(fx.get("safe_bass_hz"), 135.0)
+    effective_bass_hz = max(raw_safe_bass_hz, 85.0, hpf_hz if hpf_enabled else 0.0)
+    biquads.append(design_biquad_peaking(effective_bass_hz, 1.05, safe_bass_gain, safe_fs))
+
+    # 4. Claridad Vocal suave (250 Hz limpieza + 2500 Hz presencia + 4500 Hz aire)
+    vocal_cut = safe_float(fx.get("vocal_clarity_cut_db"), 0.0)
+    vocal_boost = safe_float(fx.get("vocal_clarity_boost_db"), 0.0)
+    biquads.append(design_biquad_peaking(250.0, 1.40, vocal_cut, safe_fs))
+    biquads.append(design_biquad_peaking(2500.0, 1.00, vocal_boost * 0.78, safe_fs))
+    biquads.append(design_biquad_peaking(4500.0, 1.10, vocal_boost * 0.35, safe_fs))
+
+    # 5. Shelves de tono
+    bass_shelf = clamp(bass_db, -6.0, 6.0)
+    treble_shelf = clamp(treble_db, -6.0, 6.0)
+    biquads.append(design_biquad_low_shelf(140.0, 0.7071, bass_shelf, safe_fs))
+    biquads.append(design_biquad_high_shelf(6000.0, 0.7071, treble_shelf, safe_fs))
+
+    limiter_info = dsp.get("limiter") or {}
+    comp_info = dsp.get("compressor") or {}
+    ceiling_db = -0.5
+    if limiter_enabled:
+        ceiling_db = min(ceiling_db, safe_float(limiter_info.get("threshold_db"), -1.0))
+
+    return {
+        "sample_rate_hz": safe_fs,
+        "pre_gain_db": safe_float(dsp.get("pre_gain_db"), 0.0),
+        "pre_gain_linear": safe_float(dsp.get("pre_gain_linear"), 1.0),
+        "biquads": biquads,
+        "compressor": {
+            "enabled": bool(comp_info.get("enabled", False)),
+            "threshold_db": safe_float(comp_info.get("threshold_db"), -22.0),
+            "ratio": safe_float(comp_info.get("ratio"), 1.0),
+            "makeup_db": safe_float(comp_info.get("makeup_db"), 0.0),
+        },
+        "limiter_enabled": bool(limiter_enabled),
+        "limiter_ceiling_db": ceiling_db,
+        "limiter_ceiling_linear": 10.0 ** (ceiling_db / 20.0),
     }
 
 
@@ -423,25 +626,10 @@ def eval_peaking_db(
     gain_db: float,
     fs: float = DEFAULT_SAMPLE_RATE_HZ,
 ) -> float:
-    if abs(gain_db) < 0.005:
+    b0, b1, b2, a1, a2 = design_biquad_peaking(fc, q, gain_db, fs)
+    if (b0, b1, b2, a1, a2) == IDENTITY_BIQUAD:
         return 0.0
-    safe_fs = max(8000.0, safe_float(fs, DEFAULT_SAMPLE_RATE_HZ))
-    safe_fc = clamp(safe_float(fc, 1000.0), 10.0, safe_fs * 0.48)
-    safe_q = clamp(safe_float(q, EQ_FILTER_Q), 0.1, 25.0)
-    amp = 10.0 ** (clamp(gain_db, -30.0, 30.0) / 40.0)
-    w0 = (2.0 * math.pi * safe_fc) / safe_fs
-    alpha = math.sin(w0) / (2.0 * safe_q)
-
-    b0 = 1.0 + alpha * amp
-    b1 = -2.0 * math.cos(w0)
-    b2 = 1.0 - alpha * amp
-    a0 = max(1e-9, 1.0 + alpha / amp)
-    a1 = -2.0 * math.cos(w0)
-    a2 = 1.0 - alpha / amp
-
-    return _eval_biquad_magnitude_db(
-        freq_hz, safe_fs, b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0
-    )
+    return _eval_biquad_magnitude_db(freq_hz, fs, b0, b1, b2, a1, a2)
 
 
 def eval_shelf_db(
@@ -452,44 +640,13 @@ def eval_shelf_db(
     shelf_type: str,
     fs: float = DEFAULT_SAMPLE_RATE_HZ,
 ) -> float:
-    if abs(gain_db) < 0.005:
-        return 0.0
-    safe_fs = max(8000.0, safe_float(fs, DEFAULT_SAMPLE_RATE_HZ))
-    safe_fc = clamp(safe_float(fc, 1000.0), 10.0, safe_fs * 0.48)
-    s = clamp(safe_float(slope_q, 0.707), 0.2, 2.0)
-    amp = 10.0 ** (clamp(gain_db, -30.0, 30.0) / 40.0)
-    w0 = (2.0 * math.pi * safe_fc) / safe_fs
-    cos_w0 = math.cos(w0)
-    sin_w0 = math.sin(w0)
-    sqrt_term = max(0.01, (amp + 1.0 / amp) * (1.0 / s - 1.0) + 2.0)
-    alpha = (sin_w0 / 2.0) * math.sqrt(sqrt_term)
-    two_sqrt_a_alpha = 2.0 * math.sqrt(amp) * alpha
-
     if shelf_type == "low":
-        b0 = amp * ((amp + 1.0) - (amp - 1.0) * cos_w0 + two_sqrt_a_alpha)
-        b1 = 2.0 * amp * ((amp - 1.0) - (amp + 1.0) * cos_w0)
-        b2 = amp * ((amp + 1.0) - (amp - 1.0) * cos_w0 - two_sqrt_a_alpha)
-        a0 = (amp + 1.0) + (amp - 1.0) * cos_w0 + two_sqrt_a_alpha
-        a1 = -2.0 * ((amp - 1.0) + (amp + 1.0) * cos_w0)
-        a2 = (amp + 1.0) + (amp - 1.0) * cos_w0 - two_sqrt_a_alpha
+        coeffs = design_biquad_low_shelf(fc, slope_q, gain_db, fs)
     else:
-        b0 = amp * ((amp + 1.0) + (amp - 1.0) * cos_w0 + two_sqrt_a_alpha)
-        b1 = -2.0 * amp * ((amp - 1.0) + (amp + 1.0) * cos_w0)
-        b2 = amp * ((amp + 1.0) + (amp - 1.0) * cos_w0 - two_sqrt_a_alpha)
-        a0 = (amp + 1.0) - (amp - 1.0) * cos_w0 + two_sqrt_a_alpha
-        a1 = 2.0 * ((amp - 1.0) - (amp + 1.0) * cos_w0)
-        a2 = (amp + 1.0) - (amp - 1.0) * cos_w0 - two_sqrt_a_alpha
-
-    safe_a0 = max(1e-9, a0)
-    return _eval_biquad_magnitude_db(
-        freq_hz,
-        safe_fs,
-        b0 / safe_a0,
-        b1 / safe_a0,
-        b2 / safe_a0,
-        a1 / safe_a0,
-        a2 / safe_a0,
-    )
+        coeffs = design_biquad_high_shelf(fc, slope_q, gain_db, fs)
+    if coeffs == IDENTITY_BIQUAD:
+        return 0.0
+    return _eval_biquad_magnitude_db(freq_hz, fs, *coeffs)
 
 
 def evaluate_combined_response_db(
@@ -500,52 +657,23 @@ def evaluate_combined_response_db(
     treble_db: float = 0.0,
     fs: float = DEFAULT_SAMPLE_RATE_HZ,
 ) -> list[float]:
-    """Evalúa la respuesta de frecuencia combinada (HPF 24dB/oct + 10 bandas + efectos)."""
-    bands = dsp.get("bands_hz") or list(ISO_BANDS_HZ)
-    gains = dsp.get("final_gains") or [0.0] * 10
-    q_factor = safe_float(dsp.get("q_factor"), EQ_FILTER_Q)
-    hpf_hz = safe_float(dsp.get("hpf_hz"), 100.0)
-    fx = dsp.get("effects") or {}
-
-    safe_bass_gain = safe_float(fx.get("safe_bass_gain_db"), 0.0)
-    safe_bass_hz = safe_float(fx.get("safe_bass_hz"), 135.0)
-    vocal_cut = safe_float(fx.get("vocal_clarity_cut_db"), 0.0)
-    vocal_boost = safe_float(fx.get("vocal_clarity_boost_db"), 0.0)
-    bass_shelf = clamp(bass_db, -6.0, 6.0)
-    treble_shelf = clamp(treble_db, -6.0, 6.0)
-
+    """Evalúa la respuesta de frecuencia exacta de la cadena Biquad en tiempo real."""
+    chain = build_biquad_chain(
+        dsp=dsp,
+        fs=fs,
+        hpf_enabled=hpf_enabled,
+        limiter_enabled=True,
+        bass_db=bass_db,
+        treble_db=treble_db,
+    )
+    active_biquads = [b for b in chain["biquads"] if b != IDENTITY_BIQUAD]
     out: list[float] = []
     for raw_f in freqs_hz:
         f = max(1.0, safe_float(raw_f, 20.0))
         db = 0.0
-
-        if hpf_enabled and hpf_hz > 10.0:
-            ratio = hpf_hz / f
-            # 4º orden Linkwitz/Butterworth en cascada (24 dB/oct): 1 / (1 + (fc/f)^8)
-            if ratio > 20.0:
-                db -= 80.0
-            else:
-                mag_sq = 1.0 / (1.0 + (ratio ** 8))
-                db += 10.0 * math.log10(max(1e-8, mag_sq))
-
-        for band_f, gain_db in zip(bands, gains):
-            g = safe_float(gain_db, 0.0)
-            if abs(g) > 0.01:
-                db += eval_peaking_db(f, float(band_f), q_factor, g, fs)
-
-        if abs(safe_bass_gain) > 0.01:
-            db += eval_peaking_db(f, safe_bass_hz, 1.05, safe_bass_gain, fs)
-        if abs(vocal_cut) > 0.01:
-            db += eval_peaking_db(f, 250.0, 1.40, vocal_cut, fs)
-        if abs(vocal_boost) > 0.01:
-            db += eval_peaking_db(f, 1750.0, 0.85, vocal_boost, fs)
-
-        if abs(bass_shelf) > 0.01:
-            db += eval_shelf_db(f, 140.0, 0.707, bass_shelf, "low", fs)
-        if abs(treble_shelf) > 0.01:
-            db += eval_shelf_db(f, 6000.0, 0.707, treble_shelf, "high", fs)
-
-        out.append(db)
+        for coeffs in active_biquads:
+            db += _eval_biquad_magnitude_db(f, chain["sample_rate_hz"], *coeffs)
+        out.append(max(-80.0, db))
     return out
 
 
@@ -635,7 +763,7 @@ def compare_dsp_profiles(
 
 
 def parse_autoeq_text(raw_text: str) -> dict[str, Any]:
-    """Parsea archivos AutoEQ / Equalizer APO / REW (.txt) con soporte decimal '.' o ','."""
+    """Parsea archivos AutoEQ / REW (.txt) con soporte de separador decimal '.' o ','."""
     text = str(raw_text or "")
     preamp_db: float | None = None
     active_filters: list[dict[str, Any]] = []

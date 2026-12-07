@@ -1,6 +1,5 @@
-; Script de Inno Setup 6 para OpenSpeaker EQ (Escritorio Windows)
-; Genera un instalador profesional con soporte HiDPI, accesos directos y
-; limpieza automática de configuración al desinstalar.
+; Script de Inno Setup 6 para OpenSpeaker EQ (Aplicación Autónoma para Windows 10/11)
+; Genera OpenSpeaker-EQ-Setup.exe completamente independiente sin drivers externos.
 
 #ifndef DistDir
   #define DistDir "..\..\dist\OpenSpeakerEQ"
@@ -11,7 +10,7 @@
 #endif
 
 #ifndef AppVersion
-  #define AppVersion "1.0.0"
+  #define AppVersion "2.0.0"
 #endif
 
 [Setup]
@@ -23,7 +22,7 @@ AppPublisher=OpenSpeaker EQ Contributors
 AppPublisherURL=https://github.com/devfoundry-io/open-speaker-eq
 AppSupportURL=https://github.com/devfoundry-io/open-speaker-eq/issues
 AppUpdatesURL=https://github.com/devfoundry-io/open-speaker-eq/releases
-DefaultDirName={autopf}\OpenSpeaker EQ
+DefaultDirName={localappdata}\Programs\OpenSpeaker EQ
 DefaultGroupName=OpenSpeaker EQ
 AllowNoIcons=yes
 LicenseFile=..\..\LICENSE
@@ -37,7 +36,8 @@ WizardStyle=modern
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0.17763
-PrivilegesRequired=admin
+PrivilegesRequired=lowest
+PrivilegesRequiredOverridesAllowed=dialog
 DisableProgramGroupPage=yes
 CloseApplications=force
 RestartApplications=no
@@ -48,7 +48,6 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "Crear un acceso directo en el Escritorio"; GroupDescription: "Accesos directos adicionales:"
-Name: "linkapo"; Description: "Vincular automáticamente con Equalizer APO al finalizar"; GroupDescription: "Integración de audio del sistema:"
 
 [Files]
 Source: "{#DistDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -58,11 +57,8 @@ Name: "{autoprograms}\OpenSpeaker EQ"; Filename: "{app}\OpenSpeakerEQ.exe"; Icon
 Name: "{autodesktop}\OpenSpeaker EQ"; Filename: "{app}\OpenSpeakerEQ.exe"; IconFilename: "{app}\OpenSpeakerEQ.exe"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\OpenSpeakerEQ.exe"; Parameters: "--link-apo"; StatusMsg: "Vinculando OpenSpeaker EQ con Equalizer APO..."; Flags: runhidden waituntilterminated; Tasks: linkapo
 Filename: "{app}\OpenSpeakerEQ.exe"; Description: "Ejecutar OpenSpeaker EQ ahora"; Flags: nowait postinstall skipifsilent
 
-[UninstallRun]
-Filename: "{app}\OpenSpeakerEQ.exe"; Parameters: "--uninstall-cleanup"; Flags: runhidden waituntilterminated; RunOnceId: "OpenSpeakerEQCleanup"
-
 [UninstallDelete]
-Type: files; Name: "{userappdata}\OpenSpeakerEQ\openspeaker_eq.txt.tmp"
+Type: files; Name: "{userappdata}\OpenSpeakerEQ\settings.json.tmp"
+Type: files; Name: "{userappdata}\OpenSpeakerEQ\openspeaker_eq.log"

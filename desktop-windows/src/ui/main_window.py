@@ -1,37 +1,34 @@
 """
 Ventana principal de OpenSpeaker EQ Desktop (Windows 11 Fluent Dark, Bento Grid 1920x1080).
 
-Diseño panorámico responsivo:
-  - Barra superior redondeada fija con estado live de Equalizer APO, comparador rápido,
+Motor DSP autónomo en tiempo real (WASAPI Loopback + pycaw + Biquad IIR nativo):
+  - Barra superior redondeada fija con insignia de estado DSP en vivo, comparador rápido,
     botón Pantalla Completa (F11) y Bypass A/B.
   - Columna izquierda (33 %): Selección de bocina + ficha técnica, Presets rápidos 3x2
-    y Sistema/Diagnóstico APO.
+    y Salida WASAPI / Modo de Captura / Medidor de Actividad en Vivo.
   - Columna derecha (67 %): Monitor acústico vectorial, Ecualizador de 10 bandas ISO
     con faders ModernSlider y bloques de Protección y Efectos Acústicos.
 """
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
-import subprocess
 import sys
+import threading
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 from typing import Any
-import webbrowser
 
-from bridge.apo_manager import (
-    detect_equalizer_apo,
-    generate_equalizer_apo_config,
-    get_live_config_path,
+from audio.device_manager import (
+    AudioDeviceInfo,
+    compute_device_signature,
     is_autostart_enabled,
-    launch_apo_configurator,
-    link_equalizer_apo,
-    request_elevated_link,
+    list_input_devices,
+    list_output_devices,
     set_autostart_with_windows,
-    write_live_config_atomic,
 )
+from audio.dsp_engine import NativeDspEngine
+from audio.session_isolator import emergency_unmute_all
 from core.eq_calculator import (
     ISO_BANDS_HZ,
     PRESET_ORDER,
@@ -42,7 +39,7 @@ from core.eq_calculator import (
     parse_autoeq_and_project,
     round_to_half_db,
 )
-from core.speaker_repository import SpeakerRepository, get_app_data_dir, resolve_resource_path
+from core.speaker_repository import SpeakerRepository, resolve_resource_path
 from ui.curve_canvas import FrequencyCurveCanvas
 from ui.theme import COLORS, FONTS, apply_dark_theme, apply_windows11_dwm_attributes
 from ui.tray_icon import TrayController
@@ -51,11 +48,10 @@ from ui.widgets import (
     RoundedButton,
     RoundedCard,
     RoundedEntryBox,
+    RoundedLevelMeter,
     RoundedPillBadge,
     RoundedToggle,
 )
-
-APO_DOWNLOAD_URL = "https://sourceforge.net/projects/equalizerapo/"
 
 CATEGORY_LABELS = {
     "compact_portable": "Compacta / Escritorio",
@@ -71,16 +67,12 @@ DRIVER_LABELS = {
 }
 
 
-def _format_freq_short(hz: int) -> str:
-    return f"{hz // 1000} kHz" if hz >= 1000 else f"{hz} Hz"
-
-
 def _format_freq_compact(hz: int) -> str:
     return f"{hz // 1000}k" if hz >= 1000 else str(hz)
 
 
 class OpenSpeakerDesktopApp:
-    """Consola Fluent Dark para OpenSpeaker EQ en Windows 10/11."""
+    """Consola Fluent Dark autónoma para OpenSpeaker EQ en Windows 10/11."""
 
     def __init__(self, root: tk.Tk, start_minimized: bool = False) -> None:
         self.root = root
@@ -100,17 +92,27 @@ class OpenSpeakerDesktopApp:
             self.settings.get("custom_speakers"),
         )
         self.current_dsp: dict[str, Any] | None = None
-        self.apo_status: dict[str, Any] = detect_equalizer_apo()
 
-        self._sync_after_id: str | None = None
+        self._output_devices: list[AudioDeviceInfo] = []
+        self._input_devices: list[AudioDeviceInfo] = []
+        self._last_device_sig: tuple[tuple[str, bool], ...] = ()
+        self._device_scan_inflight = False
+
+        self.audio_engine = NativeDspEngine(block_frames=1024)
+
         self._save_after_id: str | None = None
+        self._telemetry_after_id: str | None = None
+        self._hotplug_after_id: str | None = None
         self._updating_ui = False
         self._is_fullscreen = False
+        self._closing = False
 
         # Variables Tkinter
         self.search_var = tk.StringVar()
         self.compare_var = tk.StringVar(value="Sin comparación")
         self.profile_name_var = tk.StringVar()
+        self.output_device_var = tk.StringVar(value="Predeterminado de Windows")
+        self.input_device_var = tk.StringVar(value="Automático")
 
         self.band_sliders: list[ModernSlider] = []
         self.band_db_labels: list[tk.Label] = []
@@ -122,8 +124,17 @@ class OpenSpeakerDesktopApp:
         self._populate_speaker_list()
         self._populate_compare_combo()
         self._populate_saved_profiles()
-        self._update_apo_status_ui()
-        self._recalculate_dsp(write_immediately=True)
+        self._refresh_audio_devices(restart_engine=False)
+        self._sync_mode_buttons_ui()
+        self._recalculate_dsp(sync_immediately=True)
+
+        self.audio_engine.configure_routing(
+            audio_mode=str(self.settings.get("audio_mode", "smart_global")),
+            output_device_name=str(self.settings.get("output_device_name", "")),
+            input_device_name=str(self.settings.get("input_device_name", "")),
+            restart_if_running=False,
+        )
+        self.audio_engine.start()
 
         self.tray = TrayController(
             on_open_window=lambda: self.root.after(0, self.show_window),
@@ -141,6 +152,9 @@ class OpenSpeakerDesktopApp:
         self.root.protocol("WM_DELETE_WINDOW", self._on_close_requested)
         if start_minimized and self.tray.is_supported:
             self.root.withdraw()
+
+        self._telemetry_after_id = self.root.after(80, self._poll_audio_telemetry)
+        self._hotplug_after_id = self.root.after(2500, self._poll_device_hotplug)
 
     def _configure_initial_window_geometry(self, start_minimized: bool = False) -> None:
         screen_w = self.root.winfo_screenwidth()
@@ -262,14 +276,14 @@ class OpenSpeakerDesktopApp:
         ).pack(anchor="w")
         tk.Label(
             title_stack,
-            text="Consola DSP para Windows 11",
+            text="Motor DSP Autónomo WASAPI · Windows 10/11",
             bg=COLORS["bg_surface"],
             fg=COLORS["text_muted"],
             font=FONTS["small"],
             anchor="w",
         ).pack(anchor="w")
 
-        # Derecha: Bypass, Pantalla Completa, Comparador y Estado APO
+        # Derecha: Bypass, Pantalla Completa, Comparador y Estado DSP en vivo
         right = tk.Frame(bar, bg=COLORS["bg_surface"])
         right.pack(side=tk.RIGHT, fill=tk.Y)
 
@@ -326,31 +340,31 @@ class OpenSpeakerDesktopApp:
             auto_height=False,
             height=34,
         )
-        cmp_shell.configure(width=230)
+        cmp_shell.configure(width=220)
         cmp_shell.pack(side=tk.LEFT)
         self.compare_combo = ttk.Combobox(
             cmp_shell.body,
             textvariable=self.compare_var,
             state="readonly",
             style="Dark.TCombobox",
-            width=26,
+            width=25,
         )
         self.compare_combo.pack(fill=tk.BOTH, expand=True)
         self.compare_combo.bind("<<ComboboxSelected>>", self._on_compare_changed)
 
-        self.apo_pill = RoundedPillBadge(
+        self.dsp_status_pill = RoundedPillBadge(
             right,
-            text="VERIFICANDO APO...",
+            text="EN ESPERA DE AUDIO",
             bg_pill=COLORS["bg_control"],
             fg_pill=COLORS["text_secondary"],
             border_color=COLORS["border_subtle"],
             dot_color=COLORS["accent_amber"],
             radius=12,
             height=30,
-            min_width=210,
+            min_width=235,
             parent_bg=COLORS["bg_surface"],
         )
-        self.apo_pill.pack(side=tk.RIGHT, padx=(0, 4), pady=8)
+        self.dsp_status_pill.pack(side=tk.RIGHT, padx=(0, 4), pady=8)
 
     # ------------------------------------------------------------------
     # Columna Izquierda (33 %)
@@ -364,7 +378,7 @@ class OpenSpeakerDesktopApp:
             parent_bg=COLORS["bg_app"],
             padding=(14, 12),
             auto_height=False,
-            height=320,
+            height=290,
         )
         card.grid(row=0, column=0, sticky="nsew", pady=(0, 10))
         body = card.body
@@ -399,7 +413,7 @@ class OpenSpeakerDesktopApp:
             search_row,
             textvariable=self.search_var,
             radius=10,
-            height=34,
+            height=32,
             bg_input=COLORS["bg_input"],
             border_color=COLORS["border_subtle"],
             parent_bg=COLORS["bg_card"],
@@ -413,9 +427,9 @@ class OpenSpeakerDesktopApp:
             fill=COLORS["bg_input"],
             border_color=COLORS["border_subtle"],
             parent_bg=COLORS["bg_card"],
-            padding=(6, 6),
+            padding=(6, 5),
             auto_height=False,
-            height=135,
+            height=112,
         )
         list_card.pack(fill=tk.BOTH, expand=True, pady=(0, 8))
 
@@ -443,14 +457,13 @@ class OpenSpeakerDesktopApp:
         sb.pack(side=tk.RIGHT, fill=tk.Y)
         self.speaker_listbox.bind("<<ListboxSelect>>", self._on_speaker_selected)
 
-        # Ficha técnica acústica dentro de bloque secundario redondeado
         info_box = RoundedCard(
             body,
             radius=12,
             fill=COLORS["bg_control"],
             border_color=COLORS["border_subtle"],
             parent_bg=COLORS["bg_card"],
-            padding=(12, 9),
+            padding=(12, 8),
             auto_height=True,
         )
         info_box.pack(fill=tk.X)
@@ -463,7 +476,7 @@ class OpenSpeakerDesktopApp:
             font=FONTS["body_bold"],
             anchor="w",
             justify="left",
-            wraplength=480,
+            wraplength=320,
         )
         self.info_name_lbl.pack(fill=tk.X)
 
@@ -475,9 +488,9 @@ class OpenSpeakerDesktopApp:
             font=FONTS["mono_small"],
             anchor="w",
             justify="left",
-            wraplength=480,
+            wraplength=320,
         )
-        self.info_specs_lbl.pack(fill=tk.X, pady=(3, 2))
+        self.info_specs_lbl.pack(fill=tk.X, pady=(2, 1))
 
         self.info_pmpo_lbl = tk.Label(
             info_box.body,
@@ -487,7 +500,7 @@ class OpenSpeakerDesktopApp:
             font=FONTS["small"],
             anchor="w",
             justify="left",
-            wraplength=480,
+            wraplength=320,
         )
         self.info_pmpo_lbl.pack(fill=tk.X)
 
@@ -522,14 +535,14 @@ class OpenSpeakerDesktopApp:
             fill=COLORS["bg_card"],
             border_color=COLORS["border_subtle"],
             parent_bg=COLORS["bg_app"],
-            padding=(14, 12),
+            padding=(14, 10),
             auto_height=True,
         )
         card.grid(row=1, column=0, sticky="ew", pady=(0, 10))
         body = card.body
 
         hdr = tk.Frame(body, bg=COLORS["bg_card"])
-        hdr.pack(fill=tk.X, pady=(0, 8))
+        hdr.pack(fill=tk.X, pady=(0, 6))
         tk.Label(
             hdr,
             text="Presets Rápidos",
@@ -557,7 +570,7 @@ class OpenSpeakerDesktopApp:
                 text=info["label"],
                 command=lambda p=pid: self.select_preset(p),
                 radius=10,
-                height=34,
+                height=32,
                 width=110,
                 font=FONTS["body_bold"],
                 bg_normal=COLORS["bg_control"],
@@ -578,7 +591,7 @@ class OpenSpeakerDesktopApp:
             fill=COLORS["bg_card"],
             border_color=COLORS["border_subtle"],
             parent_bg=COLORS["bg_app"],
-            padding=(14, 12),
+            padding=(14, 11),
             auto_height=True,
         )
         card.grid(row=2, column=0, sticky="ew")
@@ -588,79 +601,183 @@ class OpenSpeakerDesktopApp:
         hdr.pack(fill=tk.X, pady=(0, 6))
         tk.Label(
             hdr,
-            text="Sistema y Diagnóstico APO",
+            text="Salida WASAPI y Motor Autónomo",
             bg=COLORS["bg_card"],
             fg=COLORS["text_primary"],
             font=FONTS["h2"],
         ).pack(side=tk.LEFT)
 
-        self.diag_status_lbl = tk.Label(
-            body,
-            text="",
-            bg=COLORS["bg_card"],
-            fg=COLORS["text_secondary"],
-            font=FONTS["mono_small"],
-            anchor="w",
-            justify="left",
-            wraplength=490,
-        )
-        self.diag_status_lbl.pack(fill=tk.X, pady=(0, 8))
+        RoundedButton(
+            hdr,
+            text="Refrescar",
+            command=lambda: self._refresh_audio_devices(restart_engine=True),
+            radius=8,
+            height=24,
+            width=82,
+            font=FONTS["small"],
+            parent_bg=COLORS["bg_card"],
+        ).pack(side=tk.RIGHT)
 
+        # Selector de Modo de Captura (Global Inteligente vs Puente Entrada -> Salida)
+        mode_row = tk.Frame(body, bg=COLORS["bg_card"])
+        mode_row.pack(fill=tk.X, pady=(0, 6))
+        mode_row.columnconfigure(0, weight=1, uniform="mode_cols")
+        mode_row.columnconfigure(1, weight=1, uniform="mode_cols")
+
+        self.mode_smart_btn = RoundedButton(
+            mode_row,
+            text="Global Inteligente (Sin drivers)",
+            command=lambda: self._set_audio_mode("smart_global"),
+            radius=9,
+            height=30,
+            font=FONTS["small"],
+            parent_bg=COLORS["bg_card"],
+        )
+        self.mode_smart_btn.grid(row=0, column=0, sticky="ew", padx=(0, 3))
+
+        self.mode_bridge_btn = RoundedButton(
+            mode_row,
+            text="Puente Entrada → Salida",
+            command=lambda: self._set_audio_mode("device_bridge"),
+            radius=9,
+            height=30,
+            font=FONTS["small"],
+            parent_bg=COLORS["bg_card"],
+        )
+        self.mode_bridge_btn.grid(row=0, column=1, sticky="ew", padx=(3, 0))
+
+        # Selector de Bocina Física de Salida
+        tk.Label(
+            body,
+            text="Bocina física de salida (Bluetooth / USB / Altavoces):",
+            bg=COLORS["bg_card"],
+            fg=COLORS["text_muted"],
+            font=FONTS["small"],
+            anchor="w",
+        ).pack(fill=tk.X)
+
+        out_shell = RoundedCard(
+            body,
+            radius=9,
+            fill=COLORS["bg_input"],
+            border_color=COLORS["border_subtle"],
+            parent_bg=COLORS["bg_card"],
+            padding=(4, 2),
+            auto_height=False,
+            height=31,
+        )
+        out_shell.pack(fill=tk.X, pady=(2, 6))
+        self.output_combo = ttk.Combobox(
+            out_shell.body,
+            textvariable=self.output_device_var,
+            state="readonly",
+            style="Dark.TCombobox",
+        )
+        self.output_combo.pack(fill=tk.BOTH, expand=True)
+        self.output_combo.bind("<<ComboboxSelected>>", self._on_output_device_selected)
+
+        # Selector de Entrada / Cable Virtual (visible en Modo B)
+        self.input_container = tk.Frame(body, bg=COLORS["bg_card"])
+        tk.Label(
+            self.input_container,
+            text="Dispositivo de entrada / Cable Virtual (Modo Puente):",
+            bg=COLORS["bg_card"],
+            fg=COLORS["text_muted"],
+            font=FONTS["small"],
+            anchor="w",
+        ).pack(fill=tk.X)
+        in_shell = RoundedCard(
+            self.input_container,
+            radius=9,
+            fill=COLORS["bg_input"],
+            border_color=COLORS["border_subtle"],
+            parent_bg=COLORS["bg_card"],
+            padding=(4, 2),
+            auto_height=False,
+            height=31,
+        )
+        in_shell.pack(fill=tk.X, pady=(2, 6))
+        self.input_combo = ttk.Combobox(
+            in_shell.body,
+            textvariable=self.input_device_var,
+            state="readonly",
+            style="Dark.TCombobox",
+        )
+        self.input_combo.pack(fill=tk.BOTH, expand=True)
+        self.input_combo.bind("<<ComboboxSelected>>", self._on_input_device_selected)
+
+        # Medidor de nivel / actividad DSP en vivo
+        self.meter_hdr = tk.Frame(body, bg=COLORS["bg_card"])
+        self.meter_hdr.pack(fill=tk.X)
+        tk.Label(
+            self.meter_hdr,
+            text="Actividad DSP en vivo:",
+            bg=COLORS["bg_card"],
+            fg=COLORS["text_muted"],
+            font=FONTS["small"],
+        ).pack(side=tk.LEFT)
+        self.audio_detail_lbl = tk.Label(
+            self.meter_hdr,
+            text="48 kHz · Biquad IIR",
+            bg=COLORS["bg_card"],
+            fg=COLORS["accent_cyan"],
+            font=FONTS["mono_small"],
+        )
+        self.audio_detail_lbl.pack(side=tk.RIGHT)
+
+        self.level_meter = RoundedLevelMeter(body, height=22, parent_bg=COLORS["bg_card"])
+        self.level_meter.pack(fill=tk.X, pady=(3, 7))
+
+        # Botones de respaldo y AutoEQ
         btn_grid = tk.Frame(body, bg=COLORS["bg_card"])
         btn_grid.pack(fill=tk.X)
         btn_grid.columnconfigure(0, weight=1, uniform="sys_btns")
         btn_grid.columnconfigure(1, weight=1, uniform="sys_btns")
 
-        self.link_apo_btn = RoundedButton(
+        RoundedButton(
             btn_grid,
-            text="Vincular / Reparar APO",
-            command=self._handle_apo_primary_action,
-            radius=10,
-            height=33,
-            font=FONTS["body_bold"],
-            bg_normal=COLORS["accent_cyan"],
-            bg_hover=COLORS["accent_cyan_hover"],
-            bg_active=COLORS["accent_cyan_active"],
-            fg_normal=COLORS["bg_app"],
-            fg_active=COLORS["bg_app"],
-            border_color=COLORS["accent_cyan"],
+            text="Reiniciar Motor DSP",
+            command=self._restart_audio_engine,
+            radius=9,
+            height=30,
+            font=FONTS["small"],
+            bg_normal=COLORS["bg_control"],
+            bg_hover=COLORS["bg_control_hover"],
             parent_bg=COLORS["bg_card"],
-        )
-        self.link_apo_btn.grid(row=0, column=0, sticky="ew", padx=(0, 4), pady=(0, 6))
+        ).grid(row=0, column=0, sticky="ew", padx=(0, 3), pady=(0, 5))
 
         RoundedButton(
             btn_grid,
             text="Importar AutoEQ/REW (.txt)",
             command=self._import_autoeq_file,
-            radius=10,
-            height=33,
-            font=FONTS["body_bold"],
+            radius=9,
+            height=30,
+            font=FONTS["small"],
             parent_bg=COLORS["bg_card"],
-        ).grid(row=0, column=1, sticky="ew", padx=(4, 0), pady=(0, 6))
+        ).grid(row=0, column=1, sticky="ew", padx=(3, 0), pady=(0, 5))
 
         RoundedButton(
             btn_grid,
             text="Exportar Respaldo JSON",
             command=self._export_backup_json,
-            radius=10,
-            height=32,
+            radius=9,
+            height=29,
             font=FONTS["small"],
             parent_bg=COLORS["bg_card"],
-        ).grid(row=1, column=0, sticky="ew", padx=(0, 4))
+        ).grid(row=1, column=0, sticky="ew", padx=(0, 3))
 
         RoundedButton(
             btn_grid,
             text="Restaurar Respaldo JSON",
             command=self._import_backup_json,
-            radius=10,
-            height=32,
+            radius=9,
+            height=29,
             font=FONTS["small"],
             parent_bg=COLORS["bg_card"],
-        ).grid(row=1, column=1, sticky="ew", padx=(4, 0))
+        ).grid(row=1, column=1, sticky="ew", padx=(3, 0))
 
-        # Fila compacta de preferencias + Configurator.exe
         prefs = tk.Frame(body, bg=COLORS["bg_card"])
-        prefs.pack(fill=tk.X, pady=(8, 0))
+        prefs.pack(fill=tk.X, pady=(7, 0))
 
         self.autostart_toggle = RoundedToggle(
             prefs,
@@ -694,28 +811,22 @@ class OpenSpeakerDesktopApp:
             font=FONTS["small"],
         ).pack(side=tk.LEFT, padx=(6, 0))
 
-        RoundedButton(
-            prefs,
-            text="Configurator",
-            command=self._open_configurator,
-            radius=8,
-            height=26,
-            width=92,
-            font=FONTS["small"],
-            parent_bg=COLORS["bg_card"],
-        ).pack(side=tk.RIGHT)
-
         self.diag_feedback_lbl = tk.Label(
             body,
             text="",
             bg=COLORS["bg_card"],
-            fg=COLORS["accent_cyan"],
+            fg=COLORS["text_secondary"],
             font=FONTS["small"],
             anchor="w",
             justify="left",
-            wraplength=490,
+            wraplength=320,
         )
         self.diag_feedback_lbl.pack(fill=tk.X, pady=(4, 0))
+
+        def _sync_sys_wrap(event: tk.Event) -> None:
+            self.diag_feedback_lbl.configure(wraplength=max(240, int(event.width) - 8))
+
+        body.bind("<Configure>", _sync_sys_wrap)
 
     # ------------------------------------------------------------------
     # Columna Derecha (67 %)
@@ -795,7 +906,6 @@ class OpenSpeakerDesktopApp:
             font=FONTS["small"],
             anchor="w",
         )
-        # Se muestra dinámicamente solo cuando hay comparación activa
 
         self.curve_canvas = FrequencyCurveCanvas(body, height=210, parent_bg=COLORS["bg_card"])
         self.curve_canvas.pack(fill=tk.BOTH, expand=True)
@@ -849,7 +959,6 @@ class OpenSpeakerDesktopApp:
             parent_bg=COLORS["bg_card"],
         ).pack(side=tk.RIGHT)
 
-        # Gestión rápida de perfiles guardados
         self.saved_profiles_combo = ttk.Combobox(
             actions,
             state="readonly",
@@ -892,7 +1001,6 @@ class OpenSpeakerDesktopApp:
         )
         self.profile_name_box.pack(side=tk.RIGHT)
 
-        # 10 Faders distribuidos uniformemente
         grid = tk.Frame(body, bg=COLORS["bg_card"])
         grid.pack(fill=tk.BOTH, expand=True)
         grid.rowconfigure(0, weight=1)
@@ -1066,7 +1174,7 @@ class OpenSpeakerDesktopApp:
         )
         self.vocal_sub_lbl.pack(fill=tk.X)
 
-        # Bloque 3: Interruptores de Filtro Paso Alto (HPF) + Limitador Anti-Clipping
+        # Bloque 3: Interruptores HPF + Limitador Anti-Clipping
         b3_card = RoundedCard(
             cols,
             radius=12,
@@ -1122,7 +1230,7 @@ class OpenSpeakerDesktopApp:
         ).pack(anchor="w")
         self.lim_sub_lbl = tk.Label(
             lim_txt,
-            text="Umbral ref. -3.0 dBFS",
+            text="Techo protector -3.0 dBFS",
             bg=COLORS["bg_control"],
             fg=COLORS["accent_green_text"],
             font=FONTS["mono_small"],
@@ -1137,6 +1245,179 @@ class OpenSpeakerDesktopApp:
             parent_bg=COLORS["bg_control"],
         )
         self.limiter_toggle.pack(side=tk.RIGHT, padx=(8, 0))
+
+    # ------------------------------------------------------------------
+    # Audio Nativo WASAPI, Modos y Detección Bluetooth
+    # ------------------------------------------------------------------
+    def _sync_mode_buttons_ui(self) -> None:
+        mode = str(self.settings.get("audio_mode", "smart_global"))
+        is_bridge = mode == "device_bridge"
+        self.mode_smart_btn.set_selected(not is_bridge)
+        self.mode_bridge_btn.set_selected(is_bridge)
+        if is_bridge:
+            if not self.input_container.winfo_manager():
+                self.input_container.pack(fill=tk.X, before=self.meter_hdr)
+        else:
+            if self.input_container.winfo_manager():
+                self.input_container.pack_forget()
+
+    def _set_audio_mode(self, mode: str) -> None:
+        normalized = "device_bridge" if mode == "device_bridge" else "smart_global"
+        if self.settings.get("audio_mode") == normalized:
+            return
+        self.settings["audio_mode"] = normalized
+        self._sync_mode_buttons_ui()
+        self.audio_engine.configure_routing(
+            audio_mode=normalized,
+            output_device_name=str(self.settings.get("output_device_name", "")),
+            input_device_name=str(self.settings.get("input_device_name", "")),
+            restart_if_running=True,
+        )
+        self._schedule_settings_save()
+
+    def _refresh_audio_devices(self, restart_engine: bool = True) -> None:
+        self._output_devices = list_output_devices()
+        self._input_devices = list_input_devices(include_loopbacks=True)
+        self._last_device_sig = tuple((d.name, d.is_default_output) for d in self._output_devices)
+
+        if self._output_devices:
+            out_labels = [d.label for d in self._output_devices]
+            self.output_combo.configure(values=out_labels)
+            saved_out = str(self.settings.get("output_device_name", "")).strip().lower()
+            selected_dev = None
+            if saved_out:
+                selected_dev = next((d for d in self._output_devices if d.name.lower() == saved_out), None)
+            if selected_dev is None:
+                selected_dev = next((d for d in self._output_devices if d.is_default_output), self._output_devices[0])
+            self.output_device_var.set(selected_dev.label)
+            self.settings["output_device_name"] = selected_dev.name
+        else:
+            self.output_combo.configure(values=["Sin dispositivos WASAPI activos"])
+            self.output_device_var.set("Sin dispositivos WASAPI activos")
+
+        if self._input_devices:
+            in_labels = [d.name for d in self._input_devices]
+            self.input_combo.configure(values=in_labels)
+            saved_in = str(self.settings.get("input_device_name", "")).strip().lower()
+            selected_in = next((d for d in self._input_devices if d.name.lower() == saved_in), self._input_devices[0])
+            self.input_device_var.set(selected_in.name)
+            self.settings["input_device_name"] = selected_in.name
+        else:
+            self.input_combo.configure(values=["Sin entradas WASAPI / Cable Virtual"])
+            self.input_device_var.set("Sin entradas WASAPI / Cable Virtual")
+
+        if restart_engine:
+            self.audio_engine.configure_routing(
+                audio_mode=str(self.settings.get("audio_mode", "smart_global")),
+                output_device_name=str(self.settings.get("output_device_name", "")),
+                input_device_name=str(self.settings.get("input_device_name", "")),
+                restart_if_running=True,
+            )
+
+    def _on_output_device_selected(self, _event: tk.Event) -> None:
+        chosen_label = self.output_device_var.get()
+        dev = next((d for d in self._output_devices if d.label == chosen_label), None)
+        if not dev:
+            return
+        self.settings["output_device_name"] = dev.name
+        self.audio_engine.configure_routing(
+            audio_mode=str(self.settings.get("audio_mode", "smart_global")),
+            output_device_name=dev.name,
+            input_device_name=str(self.settings.get("input_device_name", "")),
+            restart_if_running=True,
+        )
+        self._schedule_settings_save()
+
+    def _on_input_device_selected(self, _event: tk.Event) -> None:
+        chosen_name = self.input_device_var.get()
+        dev = next((d for d in self._input_devices if d.name == chosen_name), None)
+        if not dev:
+            return
+        self.settings["input_device_name"] = dev.name
+        self.audio_engine.configure_routing(
+            audio_mode=str(self.settings.get("audio_mode", "smart_global")),
+            output_device_name=str(self.settings.get("output_device_name", "")),
+            input_device_name=dev.name,
+            restart_if_running=True,
+        )
+        self._schedule_settings_save()
+
+    def _restart_audio_engine(self) -> None:
+        self._refresh_audio_devices(restart_engine=False)
+        self.audio_engine.configure_routing(
+            audio_mode=str(self.settings.get("audio_mode", "smart_global")),
+            output_device_name=str(self.settings.get("output_device_name", "")),
+            input_device_name=str(self.settings.get("input_device_name", "")),
+            restart_if_running=False,
+        )
+        self.audio_engine.restart()
+
+    def _poll_audio_telemetry(self) -> None:
+        if self._closing:
+            return
+        tel = self.audio_engine.get_telemetry()
+        bypassed = bool(self.settings.get("bypassed", False))
+        state = tel["state"]
+        sr_khz = max(44, int(tel["sample_rate"] // 1000))
+
+        self.level_meter.set_level(
+            peak_linear=tel["peak_level"],
+            rms_db=tel["rms_db"],
+            limiter_hit=tel["limiter_engaged"],
+            bypassed=bypassed,
+        )
+
+        if bypassed:
+            self.dsp_status_pill.set_badge(
+                "BYPASS A/B (SONIDO ORIGINAL)",
+                bg_pill=COLORS["accent_amber_bg"],
+                fg_pill=COLORS["accent_amber_text"],
+                border_color="#4B3410",
+                dot_color=COLORS["accent_amber"],
+            )
+        elif state == "active":
+            self.dsp_status_pill.set_badge(
+                f"MOTOR DSP ACTIVO ({sr_khz} kHz)",
+                bg_pill=COLORS["accent_green_bg"],
+                fg_pill=COLORS["accent_green_text"],
+                border_color="#14492E",
+                dot_color=COLORS["accent_green"],
+            )
+        else:
+            self.dsp_status_pill.set_badge(
+                "EN ESPERA DE AUDIO",
+                bg_pill=COLORS["accent_amber_bg"],
+                fg_pill=COLORS["accent_amber_text"],
+                border_color="#4B3410",
+                dot_color=COLORS["accent_amber"],
+            )
+
+        mode_lbl = "Global Inteligente" if tel["audio_mode"] == "smart_global" else "Puente Directo"
+        iso_txt = f" · {tel['isolated_sessions']} sesiones aisladas" if tel["audio_mode"] == "smart_global" else ""
+        self.audio_detail_lbl.configure(text=f"{sr_khz} kHz · {mode_lbl}{iso_txt}")
+        self.diag_feedback_lbl.configure(text=tel["message"])
+
+        self._telemetry_after_id = self.root.after(75, self._poll_audio_telemetry)
+
+    def _poll_device_hotplug(self) -> None:
+        if self._closing:
+            return
+        if not self._device_scan_inflight:
+            self._device_scan_inflight = True
+
+            def _scan() -> None:
+                try:
+                    sig = compute_device_signature()
+                    if sig != self._last_device_sig and not self._closing:
+                        self.root.after(0, lambda: self._refresh_audio_devices(restart_engine=True))
+                except Exception:
+                    pass
+                finally:
+                    self._device_scan_inflight = False
+
+            threading.Thread(target=_scan, daemon=True).start()
+
+        self._hotplug_after_id = self.root.after(2500, self._poll_device_hotplug)
 
     # ------------------------------------------------------------------
     # Modos de pantalla (Maximizado / F11 / Esc)
@@ -1222,7 +1503,7 @@ class OpenSpeakerDesktopApp:
             all_spk = self.repo.get_all_speakers(self.settings.get("custom_speakers"))
             found = next((s for s in all_spk if s["model_name"] == chosen_name), None)
             self.settings["compare_speaker_id"] = found["id"] if found else ""
-        self._recalculate_dsp(write_immediately=False)
+        self._recalculate_dsp(sync_immediately=False)
 
     def select_preset(self, preset_id: str) -> None:
         if preset_id not in USE_PRESETS:
@@ -1232,7 +1513,7 @@ class OpenSpeakerDesktopApp:
 
     def toggle_bypass(self) -> None:
         self.settings["bypassed"] = not bool(self.settings.get("bypassed", False))
-        self._recalculate_dsp()
+        self._recalculate_dsp(sync_immediately=True)
 
     def _on_band_slider_moved(self, band_idx: int, val: float) -> None:
         if self._updating_ui:
@@ -1294,9 +1575,9 @@ class OpenSpeakerDesktopApp:
         self._recalculate_dsp()
 
     # ------------------------------------------------------------------
-    # Cálculo DSP, escritura atómica y refresco visual
+    # Cálculo DSP, actualización atómica en tiempo real y refresco visual
     # ------------------------------------------------------------------
-    def _recalculate_dsp(self, write_immediately: bool = False) -> None:
+    def _recalculate_dsp(self, sync_immediately: bool = False) -> None:
         dsp = calculate_dsp_profile(
             self.active_speaker,
             preset_id=str(self.settings.get("preset_id", "flat_target")),
@@ -1308,13 +1589,21 @@ class OpenSpeakerDesktopApp:
             treble_db=float(self.settings.get("treble_db", 0.0)),
         )
         self.current_dsp = dsp
+
+        self.audio_engine.update_dsp_settings(
+            dsp=dsp,
+            bypassed=bool(self.settings.get("bypassed", False)),
+            hpf_enabled=bool(self.settings.get("hpf_enabled", True)),
+            limiter_enabled=bool(self.settings.get("limiter_enabled", True)),
+            bass_db=float(self.settings.get("bass_db", 0.0)),
+            treble_db=float(self.settings.get("treble_db", 0.0)),
+        )
+
         self._refresh_ui_from_dsp(dsp)
 
-        if write_immediately:
-            self._write_live_apo_now()
+        if sync_immediately:
             self.repo.save_settings(self.settings)
         else:
-            self._schedule_live_write()
             self._schedule_settings_save()
 
         if hasattr(self, "tray"):
@@ -1335,7 +1624,6 @@ class OpenSpeakerDesktopApp:
         hpf_on = bool(self.settings.get("hpf_enabled", True))
         limiter_on = bool(self.settings.get("limiter_enabled", True))
 
-        # Botón Bypass A/B
         if bypassed:
             self.bypass_btn.set_text("BYPASS (A/B)")
             self.bypass_btn.set_palette(
@@ -1357,7 +1645,6 @@ class OpenSpeakerDesktopApp:
                 border_color=COLORS["accent_cyan"],
             )
 
-        # Ficha bocina
         spk = self.active_speaker
         specs = spk.get("specs", {})
         self.info_name_lbl.configure(text=spk.get("model_name", ""))
@@ -1378,12 +1665,10 @@ class OpenSpeakerDesktopApp:
         )
         self.info_notes_lbl.configure(text=spk.get("notes", ""))
 
-        # Botones Preset 3x2
         active_pid = str(self.settings.get("preset_id", "flat_target"))
         for pid, btn in self.preset_buttons.items():
             btn.set_selected(pid == active_pid)
 
-        # Métricas superiores del Monitor Acústico
         self.metric_pregain_badge.set_badge(f"Pre-Ganancia: {format_db(dsp['pre_gain_db'], signed=True)} dB")
         self.metric_hpf_badge.set_badge(
             f"Corte HPF: {dsp['hpf_hz']} Hz" if hpf_on else "Corte HPF: OFF"
@@ -1405,7 +1690,6 @@ class OpenSpeakerDesktopApp:
             if self.compare_banner_lbl.winfo_manager():
                 self.compare_banner_lbl.pack_forget()
 
-        # 10 faders verticales
         self._updating_ui = True
         try:
             for idx, gain_db in enumerate(dsp["final_gains"]):
@@ -1420,15 +1704,15 @@ class OpenSpeakerDesktopApp:
         finally:
             self._updating_ui = False
 
-        # Efectos y protección
         fx = dsp["effects"]
+        eff_bass_hz = max(int(fx["safe_bass_hz"]), 85, int(dsp["hpf_hz"]) if hpf_on else 0)
         self.bass_val_lbl.configure(text=f"{fx['bass_boost_pct']}%")
         self.bass_sub_lbl.configure(
-            text=f"Centro dinámico {fx['safe_bass_hz']} Hz · +{fx['safe_bass_gain_db']:.1f} dB"
+            text=f"Centro dinámico {eff_bass_hz} Hz · +{fx['safe_bass_gain_db']:.1f} dB"
         )
         self.vocal_val_lbl.configure(text=f"{fx['vocal_clarity_pct']}%")
         self.vocal_sub_lbl.configure(
-            text=f"1–3 kHz: +{fx['vocal_clarity_boost_db']:.1f} dB · 250 Hz: {fx['vocal_clarity_cut_db']:.1f} dB"
+            text=f"2.5–4.5 kHz: +{fx['vocal_clarity_boost_db']:.1f} dB · 250 Hz: {fx['vocal_clarity_cut_db']:.1f} dB"
         )
         self.bass_slider.set_muted(bypassed)
         self.vocal_slider.set_muted(bypassed)
@@ -1436,11 +1720,11 @@ class OpenSpeakerDesktopApp:
         self.hpf_sub_lbl.configure(
             text=f"Corte protector en {dsp['hpf_hz']} Hz" if hpf_on else "Desactivado (sin corte)"
         )
-        lim_db = dsp["limiter"]["threshold_db"]
+        lim_db = min(-0.5, float(dsp["limiter"]["threshold_db"]))
         self.lim_sub_lbl.configure(
-            text=f"Pre-Gain {format_db(dsp['pre_gain_db'])} dB · Umbral {lim_db:.1f} dBFS"
+            text=f"Pre-Gain {format_db(dsp['pre_gain_db'])} dB · Techo {lim_db:.1f} dBFS"
             if limiter_on
-            else "Limitador de referencia desactivado"
+            else "Techo de seguridad -0.5 dBFS activo"
         )
 
         self._redraw_curve(comparison)
@@ -1459,31 +1743,6 @@ class OpenSpeakerDesktopApp:
             comparison=cmp_obj,
         )
 
-    def _schedule_live_write(self) -> None:
-        if self._sync_after_id is not None:
-            try:
-                self.root.after_cancel(self._sync_after_id)
-            except tk.TclError:
-                pass
-        self._sync_after_id = self.root.after(60, self._write_live_apo_now)
-
-    def _write_live_apo_now(self) -> None:
-        self._sync_after_id = None
-        if not self.current_dsp:
-            return
-        content = generate_equalizer_apo_config(
-            self.active_speaker,
-            self.current_dsp,
-            bypassed=bool(self.settings.get("bypassed", False)),
-            hpf_enabled=bool(self.settings.get("hpf_enabled", True)),
-            bass_db=float(self.settings.get("bass_db", 0.0)),
-            treble_db=float(self.settings.get("treble_db", 0.0)),
-        )
-        try:
-            write_live_config_atomic(content, get_live_config_path())
-        except Exception:
-            pass
-
     def _schedule_settings_save(self) -> None:
         if self._save_after_id is not None:
             try:
@@ -1491,89 +1750,6 @@ class OpenSpeakerDesktopApp:
             except tk.TclError:
                 pass
         self._save_after_id = self.root.after(350, lambda: self.repo.save_settings(self.settings))
-
-    # ------------------------------------------------------------------
-    # Equalizer APO y Diagnóstico
-    # ------------------------------------------------------------------
-    def _update_apo_status_ui(self) -> None:
-        self.apo_status = detect_equalizer_apo()
-        installed = bool(self.apo_status.get("installed"))
-        linked = bool(self.apo_status.get("linked"))
-
-        if installed and linked:
-            self.apo_pill.set_badge(
-                "CONECTADO A EQUALIZER APO",
-                bg_pill=COLORS["accent_green_bg"],
-                fg_pill=COLORS["accent_green_text"],
-                border_color="#14492E",
-                dot_color=COLORS["accent_green"],
-            )
-            self.link_apo_btn.set_text("Reparar / Re-vincular APO")
-        elif installed:
-            self.apo_pill.set_badge(
-                "APO DETECTADO — FALTA VINCULAR",
-                bg_pill=COLORS["accent_amber_bg"],
-                fg_pill=COLORS["accent_amber_text"],
-                border_color="#4B3410",
-                dot_color=COLORS["accent_amber"],
-            )
-            self.link_apo_btn.set_text("Vincular Equalizer APO")
-        else:
-            self.apo_pill.set_badge(
-                "APO NO DETECTADO — VISTA PREVIA",
-                bg_pill=COLORS["accent_amber_bg"],
-                fg_pill=COLORS["accent_amber_text"],
-                border_color="#4B3410",
-                dot_color=COLORS["accent_amber"],
-            )
-            self.link_apo_btn.set_text("Descargar Equalizer APO")
-
-        live_file = self.apo_status.get("live_file") or str(get_live_config_path())
-        cfg_state = "Vinculado" if linked else ("Pendiente" if installed else "No instalado")
-        self.diag_status_lbl.configure(
-            text=f"Estado APO: {cfg_state}\nArchivo vivo: {live_file}"
-        )
-
-    def _handle_apo_primary_action(self) -> None:
-        if not self.apo_status.get("installed"):
-            webbrowser.open(APO_DOWNLOAD_URL)
-            self._update_apo_status_ui()
-            return
-        self._link_apo_now()
-
-    def _link_apo_now(self) -> None:
-        self._write_live_apo_now()
-        try:
-            self.apo_status = link_equalizer_apo()
-            self._update_apo_status_ui()
-            self.diag_feedback_lbl.configure(text="config.txt vinculado y respaldo config.txt.bak creado.")
-            return
-        except FileNotFoundError:
-            self.diag_feedback_lbl.configure(
-                text="No se encontró Equalizer APO. Instálalo primero en Windows."
-            )
-            return
-        except PermissionError:
-            launched = request_elevated_link()
-            if launched:
-                self.diag_feedback_lbl.configure(
-                    text="Acepta el aviso de Administrador (UAC) para vincular Equalizer APO..."
-                )
-                self.root.after(1800, self._update_apo_status_ui)
-                self.root.after(4000, self._update_apo_status_ui)
-            else:
-                self.diag_feedback_lbl.configure(
-                    text="Permisos requeridos para escribir en Program Files\\EqualizerAPO\\config."
-                )
-
-    def _open_configurator(self) -> None:
-        ok = launch_apo_configurator(self.apo_status.get("configurator_exe"))
-        if not ok:
-            messagebox.showinfo(
-                "Configurator.exe no encontrado",
-                "No se detectó Equalizer APO Configurator en el sistema.",
-                parent=self.root,
-            )
 
     def _on_autostart_toggled(self, enabled: bool) -> None:
         ok = set_autostart_with_windows(bool(enabled), minimized=True)
@@ -1650,7 +1826,7 @@ class OpenSpeakerDesktopApp:
             self._updating_ui = False
 
         self._populate_speaker_list()
-        self._recalculate_dsp(write_immediately=True)
+        self._recalculate_dsp(sync_immediately=True)
 
     def _import_autoeq_file(self) -> None:
         file_path = filedialog.askopenfilename(
@@ -1667,7 +1843,7 @@ class OpenSpeakerDesktopApp:
                 messagebox.showwarning("Archivo no compatible", str(res["error"]), parent=self.root)
                 return
             self.settings["user_offsets_db"] = res["bands10"]
-            self._recalculate_dsp(write_immediately=True)
+            self._recalculate_dsp(sync_immediately=True)
             messagebox.showinfo(
                 "Curva importada",
                 f"Se proyectaron {res['filter_count']} filtros sobre las 10 bandas ISO.\n"
@@ -1721,18 +1897,19 @@ class OpenSpeakerDesktopApp:
             self._populate_speaker_list()
             self._populate_compare_combo()
             self._populate_saved_profiles()
-            self._recalculate_dsp(write_immediately=True)
+            self._sync_mode_buttons_ui()
+            self._refresh_audio_devices(restart_engine=True)
+            self._recalculate_dsp(sync_immediately=True)
             self.diag_feedback_lbl.configure(text="Respaldo restaurado correctamente.")
         except Exception as exc:
             messagebox.showerror("Error al restaurar", str(exc), parent=self.root)
 
     # ------------------------------------------------------------------
-    # Ciclo de ventana y bandeja
+    # Ciclo de ventana y bandeja (restauración garantizada de audio)
     # ------------------------------------------------------------------
     def _on_close_requested(self) -> None:
         if self.tray_toggle.get() and self.tray.is_supported:
             self.root.withdraw()
-            self._write_live_apo_now()
             self.repo.save_settings(self.settings)
         else:
             self.quit_completely()
@@ -1752,7 +1929,17 @@ class OpenSpeakerDesktopApp:
         self.root.after(40, self._redraw_curve)
 
     def quit_completely(self) -> None:
-        self._write_live_apo_now()
+        self._closing = True
+        for after_id in (self._save_after_id, self._telemetry_after_id, self._hotplug_after_id):
+            if after_id is not None:
+                try:
+                    self.root.after_cancel(after_id)
+                except tk.TclError:
+                    pass
+        try:
+            self.audio_engine.stop()
+        finally:
+            emergency_unmute_all()
         self.repo.save_settings(self.settings)
         if hasattr(self, "tray"):
             self.tray.stop()
@@ -1764,6 +1951,13 @@ class OpenSpeakerDesktopApp:
 
 def run_desktop_app(start_minimized: bool = False) -> int:
     root = tk.Tk()
-    OpenSpeakerDesktopApp(root, start_minimized=start_minimized)
-    root.mainloop()
+    app = OpenSpeakerDesktopApp(root, start_minimized=start_minimized)
+    try:
+        root.mainloop()
+    finally:
+        try:
+            app.audio_engine.stop()
+        except Exception:
+            pass
+        emergency_unmute_all()
     return 0

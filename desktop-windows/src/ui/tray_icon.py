@@ -1,7 +1,7 @@
 """
 Controlador de bandeja del sistema (System Tray) usando pystray y Pillow.
-Permite minimizar la ventana manteniendo Equalizer APO activo y alternar
-Bypass A/B o presets directamente desde el menú contextual.
+Permite minimizar la ventana manteniendo el motor DSP WASAPI activo en segundo plano,
+alternar Bypass A/B, cambiar presets y salir restaurando el audio de Windows.
 """
 
 from __future__ import annotations
@@ -30,8 +30,13 @@ def _build_fallback_tray_image():
     size = 64
     img = Image.new("RGBA", (size, size), (11, 17, 32, 255))
     draw = ImageDraw.Draw(img)
-    draw.rounded_rectangle([(4, 4), (59, 59)], radius=14, fill=(17, 24, 39, 255), outline=(56, 189, 248, 255), width=3)
-    # Barras minimalistas de ecualizador
+    draw.rounded_rectangle(
+        [(4, 4), (59, 59)],
+        radius=14,
+        fill=(17, 24, 39, 255),
+        outline=(56, 189, 248, 255),
+        width=3,
+    )
     bars = [(16, 36, 22, 48), (29, 18, 35, 48), (42, 26, 48, 48)]
     for x0, y0, x1, y1 in bars:
         draw.rounded_rectangle([(x0, y0), (x1, y1)], radius=2, fill=(56, 189, 248, 255))
@@ -99,7 +104,11 @@ class TrayController:
         )
 
         menu = pystray.Menu(
-            pystray.MenuItem("Abrir OpenSpeaker EQ", lambda _icon, _item: self.on_open_window(), default=True),
+            pystray.MenuItem(
+                "Abrir OpenSpeaker EQ",
+                lambda _icon, _item: self.on_open_window(),
+                default=True,
+            ),
             pystray.MenuItem(
                 "Ecualizador activo (EQ ON)",
                 lambda _icon, _item: self.on_toggle_bypass(),
@@ -108,7 +117,10 @@ class TrayController:
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("Cambiar preset rápido", pystray.Menu(*preset_items)),
             pystray.Menu.SEPARATOR,
-            pystray.MenuItem("Salir completamente", lambda _icon, _item: self.on_exit_app()),
+            pystray.MenuItem(
+                "Salir y restaurar audio",
+                lambda _icon, _item: self.on_exit_app(),
+            ),
         )
 
         self._icon = pystray.Icon("OpenSpeakerEQ", image, "OpenSpeaker EQ", menu)

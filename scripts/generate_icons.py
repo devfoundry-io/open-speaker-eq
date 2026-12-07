@@ -25,6 +25,7 @@ MASTER_CANDIDATES = (
 )
 
 WEB_ICONS_DIR = ROOT_DIR / "web-pwa" / "icons"
+EXT_ICONS_DIR = ROOT_DIR / "browser-extension" / "icons"
 ANDROID_RES_DIR = ROOT_DIR / "android-app" / "app" / "src" / "main" / "res"
 
 BG_COLOR_RGBA = (11, 17, 32, 255)  # #0B1120
@@ -138,10 +139,21 @@ def generate_web_icons(master_rgba: Image.Image) -> None:
     apple_bg.convert("RGB").save(WEB_ICONS_DIR / "apple-touch-icon.png", format="PNG")
 
     # Íconos PWA y extensión de navegador estándar
-    resize_lanczos(master_rgba, 48).save(WEB_ICONS_DIR / "icon-48.png", format="PNG")
-    resize_lanczos(master_rgba, 128).save(WEB_ICONS_DIR / "icon-128.png", format="PNG")
-    resize_lanczos(master_rgba, 192).save(WEB_ICONS_DIR / "icon-192.png", format="PNG")
-    resize_lanczos(master_rgba, 512).save(WEB_ICONS_DIR / "icon-512.png", format="PNG")
+    icon_48 = resize_lanczos(master_rgba, 48)
+    icon_128 = resize_lanczos(master_rgba, 128)
+    icon_192 = resize_lanczos(master_rgba, 192)
+    icon_512 = resize_lanczos(master_rgba, 512)
+
+    icon_48.save(WEB_ICONS_DIR / "icon-48.png", format="PNG")
+    icon_128.save(WEB_ICONS_DIR / "icon-128.png", format="PNG")
+    icon_192.save(WEB_ICONS_DIR / "icon-192.png", format="PNG")
+    icon_512.save(WEB_ICONS_DIR / "icon-512.png", format="PNG")
+
+    EXT_ICONS_DIR.mkdir(parents=True, exist_ok=True)
+    icon_32.save(EXT_ICONS_DIR / "favicon-32.png", format="PNG")
+    icon_48.save(EXT_ICONS_DIR / "icon-48.png", format="PNG")
+    icon_128.save(EXT_ICONS_DIR / "icon-128.png", format="PNG")
+    icon_192.save(EXT_ICONS_DIR / "icon-192.png", format="PNG")
 
     # Ícono Maskable 512x512 con margen de seguridad del 12% sobre fondo sólido #0B1120
     canvas = Image.new("RGBA", (512, 512), BG_COLOR_RGBA)

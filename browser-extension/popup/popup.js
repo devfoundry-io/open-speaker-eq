@@ -66,6 +66,7 @@
     fxLoudSub: document.getElementById('fxLoudSub'),
     fxStereoWidth: document.getElementById('fxStereoWidth'),
     fxStereoVal: document.getElementById('fxStereoVal'),
+    fxStereoSub: document.getElementById('fxStereoSub'),
     fxHpfToggle: document.getElementById('fxHpfToggle'),
     fxLimiterToggle: document.getElementById('fxLimiterToggle')
   };
@@ -252,6 +253,11 @@
 
     dom.fxStereoWidth.value = String(state.settings.stereoWidthPct);
     dom.fxStereoVal.textContent = `${state.settings.stereoWidthPct}%`;
+    if (dom.fxStereoSub) {
+      dom.fxStereoSub.textContent = spk.channel_mode === 'mono'
+        ? 'Dispositivo MONO: mantén en 100% (neutro)'
+        : 'Con compensación RMS';
+    }
 
     dom.fxHpfToggle.checked = state.settings.hpfEnabled !== false;
     dom.fxLimiterToggle.checked = state.settings.limiterEnabled !== false;

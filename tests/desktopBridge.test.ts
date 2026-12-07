@@ -89,6 +89,9 @@ test('EasyEffects (Linux) and CamillaDSP (macOS/Linux) exporters generate valid 
 });
 
 test('Browser extension manifests, shared modules, Windows .bat, and packaging workflow exist and are valid', () => {
+  const unpackedManifest = JSON.parse(
+    fs.readFileSync(path.resolve(process.cwd(), 'browser-extension/manifest.json'), 'utf-8')
+  );
   const chromiumManifest = JSON.parse(
     fs.readFileSync(path.resolve(process.cwd(), 'browser-extension/manifests/manifest.chromium.json'), 'utf-8')
   );
@@ -96,18 +99,53 @@ test('Browser extension manifests, shared modules, Windows .bat, and packaging w
     fs.readFileSync(path.resolve(process.cwd(), 'browser-extension/manifests/manifest.firefox.json'), 'utf-8')
   );
 
+  assert.deepEqual(unpackedManifest, chromiumManifest);
   assert.equal(chromiumManifest.manifest_version, 3);
+  assert.match(chromiumManifest.version, /^\d+\.\d+\.\d+$/);
   assert.ok(chromiumManifest.permissions.includes('tabCapture'));
   assert.ok(chromiumManifest.permissions.includes('offscreen'));
   assert.equal(chromiumManifest.background.service_worker, 'background.js');
 
   assert.equal(firefoxManifest.manifest_version, 3);
+  assert.match(firefoxManifest.version, /^\d+\.\d+\.\d+$/);
   assert.ok(firefoxManifest.permissions.includes('scripting'));
   assert.ok(firefoxManifest.host_permissions.includes('<all_urls>'));
   assert.equal(firefoxManifest.browser_specific_settings.gecko.id, 'openspeaker-eq@devfoundry.io');
   assert.equal(firefoxManifest.browser_specific_settings.gecko.strict_min_version, '109.0');
 
+  // Verify every file declared in manifest.json exists physically inside browser-extension/
+  const extRoot = path.resolve(process.cwd(), 'browser-extension');
+  assert.equal(fs.existsSync(path.join(extRoot, unpackedManifest.action.default_popup)), true);
+  assert.equal(fs.existsSync(path.join(extRoot, unpackedManifest.background.service_worker)), true);
+  for (const rel of Object.values(unpackedManifest.icons) as string[]) {
+    assert.equal(fs.existsSync(path.join(extRoot, rel)), true, `Missing MV3 icon in browser-extension/: ${rel}`);
+  }
+  for (const rel of Object.values(unpackedManifest.action.default_icon) as string[]) {
+    assert.equal(fs.existsSync(path.join(extRoot, rel)), true, `Missing MV3 action icon in browser-extension/: ${rel}`);
+  }
+  for (const entry of unpackedManifest.web_accessible_resources) {
+    for (const rel of entry.resources) {
+      assert.equal(fs.existsSync(path.join(extRoot, rel)), true, `Missing MV3 web_accessible_resource: ${rel}`);
+    }
+  }
+
+  const rootSpeakers = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'data/speakers.json'), 'utf-8'));
+  const extSpeakers = JSON.parse(fs.readFileSync(path.join(extRoot, 'data/speakers.json'), 'utf-8'));
+  assert.deepEqual(extSpeakers, rootSpeakers);
+
+  for (const htmlFile of ['popup/popup.html', 'offscreen.html']) {
+    const html = fs.readFileSync(path.join(extRoot, htmlFile), 'utf-8');
+    assert.equal(/\son[a-z]+\s*=/i.test(html), false, `MV3 CSP violation inline handler in ${htmlFile}`);
+    assert.equal(/<script(?![^>]*\bsrc=)[^>]*>/i.test(html), false, `MV3 CSP violation inline script in ${htmlFile}`);
+  }
+
   const requiredFiles = [
+    'browser-extension/manifest.json',
+    'browser-extension/data/speakers.json',
+    'browser-extension/icons/favicon-32.png',
+    'browser-extension/icons/icon-48.png',
+    'browser-extension/icons/icon-128.png',
+    'browser-extension/icons/icon-192.png',
     'browser-extension/shared/browserApi.js',
     'browser-extension/shared/eqCalculator.js',
     'browser-extension/shared/dspEngine.js',

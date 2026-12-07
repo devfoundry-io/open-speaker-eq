@@ -52,8 +52,14 @@ jobs:
 
           # Empaquetar ZIPs limpios con manifest.json en la raíz y sin archivos basura
           mkdir -p dist-extensions
-          (cd build-ext/chromium && zip -r ../../dist-extensions/OpenSpeaker-EQ-Chromium.zip . -x "*.DS_Store" "__MACOSX/*" "*.bak" "*.git*")
-          (cd build-ext/firefox && zip -r ../../dist-extensions/OpenSpeaker-EQ-Firefox.zip . -x "*.DS_Store" "__MACOSX/*" "*.bak" "*.git*")
+          python - << 'EOF'
+          import json
+          for p in ["build-ext/chromium/manifest.json", "build-ext/firefox/manifest.json", "build-ext/chromium/data/speakers.json"]:
+              with open(p, "r", encoding="utf-8") as f:
+                  json.load(f)
+          EOF
+          (cd build-ext/chromium && zip -r ../../dist-extensions/OpenSpeaker-EQ-Chromium.zip . -x "*.DS_Store" "__MACOSX/*" "*.bak" "*.git*" "node_modules/*" "manifests/*" "*.md")
+          (cd build-ext/firefox && zip -r ../../dist-extensions/OpenSpeaker-EQ-Firefox.zip . -x "*.DS_Store" "__MACOSX/*" "*.bak" "*.git*" "node_modules/*" "manifests/*" "*.md")
 
           test -f dist-extensions/OpenSpeaker-EQ-Chromium.zip
           test -f dist-extensions/OpenSpeaker-EQ-Firefox.zip

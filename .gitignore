@@ -11,4 +11,8 @@ firebase-applet-config.json
 !assets/
 !web-pwa/icons/
 !android-app/app/src/main/res/mipmap-*/
-!android-app/app/src/main/res/drawable-nodpi/
+__pycache__/
+*.py[cod]
+.aistudio/
+.playwright-cli/
+dist-installer/

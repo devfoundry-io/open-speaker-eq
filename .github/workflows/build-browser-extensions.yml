@@ -4,9 +4,17 @@ on:
   push:
     branches:
       - main
+    paths:
+      - "browser-extension/**"
+      - "data/speakers.json"
+      - ".github/workflows/build-browser-extensions.yml"
   pull_request:
     branches:
       - main
+    paths:
+      - "browser-extension/**"
+      - "data/speakers.json"
+      - ".github/workflows/build-browser-extensions.yml"
   workflow_dispatch:
 
 jobs:
@@ -32,7 +40,7 @@ jobs:
           mkdir -p build-ext/chromium/icons build-ext/chromium/data
           mkdir -p build-ext/firefox/icons build-ext/firefox/data
 
-          # Copiar código fuente común de la extensión
+          # Copiar código fuente común de la extensión (Vista Rápida + DSP + AudioHook)
           for target in chromium firefox; do
             cp -r browser-extension/shared "build-ext/$target/"
             cp -r browser-extension/content "build-ext/$target/"
@@ -50,17 +58,26 @@ jobs:
           cp browser-extension/manifests/manifest.chromium.json build-ext/chromium/manifest.json
           cp browser-extension/manifests/manifest.firefox.json build-ext/firefox/manifest.json
 
-          # Empaquetar ZIPs limpios con manifest.json en la raíz y sin archivos basura
+          # Validar manifiestos MV3, catálogo y ausencia de archivos basura antes de comprimir
           mkdir -p dist-extensions
           python - << 'EOF'
-          import json
-          for p in ["build-ext/chromium/manifest.json", "build-ext/firefox/manifest.json", "build-ext/chromium/data/speakers.json"]:
-              with open(p, "r", encoding="utf-8") as f:
-                  data = json.load(f)
-              if p.endswith("firefox/manifest.json"):
-                  gecko = data["browser_specific_settings"]["gecko"]
+          import json, os, re
+          for target in ["chromium", "firefox"]:
+              m_path = f"build-ext/{target}/manifest.json"
+              with open(m_path, "r", encoding="utf-8") as f:
+                  m = json.load(f)
+              assert m["manifest_version"] == 3, f"MV3 requerido en {target}"
+              assert re.match(r"^\d+\.\d+\.\d+$", m["version"]), f"Versión inválida en {target}"
+              popup_rel = m["action"]["default_popup"]
+              assert os.path.isfile(f"build-ext/{target}/{popup_rel}"), f"Falta popup en {target}"
+              with open(f"build-ext/{target}/data/speakers.json", "r", encoding="utf-8") as sf:
+                  spk = json.load(sf)
+              assert len(spk["speakers"]) >= 5, "Catálogo de bocinas incompleto"
+              if target == "firefox":
+                  gecko = m["browser_specific_settings"]["gecko"]
                   assert gecko["data_collection_permissions"]["required"] == ["none"]
           EOF
+
           (cd build-ext/chromium && zip -r ../../dist-extensions/OpenSpeaker-EQ-Chromium.zip . -x "*.DS_Store" "__MACOSX/*" "*.bak" "*.git*" "node_modules/*" "manifests/*" "*.md")
           (cd build-ext/firefox && zip -r ../../dist-extensions/OpenSpeaker-EQ-Firefox.zip . -x "*.DS_Store" "__MACOSX/*" "*.bak" "*.git*" "node_modules/*" "manifests/*" "*.md")
 

@@ -1,0 +1,37 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>OpenSpeaker-EQ-Windows</AssemblyName>
+    <RootNamespace>OpenSpeakerEQ</RootNamespace>
+    <Product>OpenSpeaker EQ</Product>
+    <Description>Ecualizador DSP acústico protector para altavoces con integración nativa en Windows (Equalizer APO, WASAPI y Bandeja del sistema)</Description>
+    <Company>OpenSpeaker EQ Contributors</Company>
+    <Version>1.1.0</Version>
+    <ApplicationIcon>../web-pwa/icons/favicon.ico</ApplicationIcon>
+    <PublishSingleFile>true</PublishSingleFile>
+    <SelfContained>true</SelfContained>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <TieredCompilation>true</TieredCompilation>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="NAudio" Version="2.2.1" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="../data/speakers.json">
+      <LogicalName>OpenSpeakerEQ.speakers.json</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="../web-pwa/icons/favicon.ico">
+      <LogicalName>OpenSpeakerEQ.app.ico</LogicalName>
+    </EmbeddedResource>
+  </ItemGroup>
+
+</Project>

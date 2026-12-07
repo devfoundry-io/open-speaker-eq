@@ -3,6 +3,7 @@
  * Orquestador Manifest V3 multi-navegador para OpenSpeaker EQ.
  * - Motor A: Chromium (tabCapture + offscreen document).
  * - Motor B: Universal WebExtension (scripting + content/audioHook.js).
+ * - Incluye Auto-Sitio por dominio y estado audible en tiempo real.
  */
 (function () {
   'use strict';
@@ -19,6 +20,7 @@
 
   const STORAGE_SETTINGS_KEY = 'openspeaker_ext_settings_v1';
   const STORAGE_ACTIVE_TABS_KEY = 'openspeaker_ext_active_tabs_v1';
+  const STORAGE_SITE_PROFILES_KEY = 'openspeaker_ext_site_profiles_v1';
 
   const DEFAULT_SETTINGS = {
     speakerId: 'cat-compact-passive-radiator',
@@ -29,12 +31,42 @@
     vocalClarityPct: 0,
     safeLoudnessPct: 0,
     stereoWidthPct: 100,
+    tabVolumePct: 100,
     hpfEnabled: true,
     limiterEnabled: true,
     bypassed: false
   };
 
   let cachedCatalogSpeakers = null;
+
+  function extractHostname(rawUrl) {
+    if (!rawUrl || typeof rawUrl !== 'string') return '';
+    try {
+      const parsed = new URL(rawUrl);
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        return '';
+      }
+      return (parsed.hostname || '').replace(/^www\./i, '').toLowerCase();
+    } catch (_) {
+      return '';
+    }
+  }
+
+  function normalizeSettings(raw) {
+    const saved = raw && typeof raw === 'object' ? raw : {};
+    return {
+      ...DEFAULT_SETTINGS,
+      ...saved,
+      userOffsetsDb: Array.isArray(saved.userOffsetsDb) && saved.userOffsetsDb.length === 10
+        ? saved.userOffsetsDb.map((v) => Number(v) || 0)
+        : DEFAULT_SETTINGS.userOffsetsDb.slice(),
+      customSpeakers: Array.isArray(saved.customSpeakers) ? saved.customSpeakers : [],
+      tabVolumePct: Math.max(
+        0,
+        Math.min(150, Number(saved.tabVolumePct !== undefined ? saved.tabVolumePct : 100))
+      )
+    };
+  }
 
   async function loadSpeakersCatalog() {
     if (cachedCatalogSpeakers) return cachedCatalogSpeakers;
@@ -57,15 +89,40 @@
 
   async function getSettings() {
     const res = await Api.storageGet(STORAGE_SETTINGS_KEY);
-    const saved = res && res[STORAGE_SETTINGS_KEY] ? res[STORAGE_SETTINGS_KEY] : {};
-    return {
-      ...DEFAULT_SETTINGS,
-      ...saved,
-      userOffsetsDb: Array.isArray(saved.userOffsetsDb) && saved.userOffsetsDb.length === 10
-        ? saved.userOffsetsDb
-        : DEFAULT_SETTINGS.userOffsetsDb.slice(),
-      customSpeakers: Array.isArray(saved.customSpeakers) ? saved.customSpeakers : []
+    return normalizeSettings(res && res[STORAGE_SETTINGS_KEY]);
+  }
+
+  async function getSiteProfilesMap() {
+    const res = await Api.storageGet(STORAGE_SITE_PROFILES_KEY);
+    return (res && res[STORAGE_SITE_PROFILES_KEY]) || {};
+  }
+
+  async function saveSiteProfile(hostname, settings) {
+    if (!hostname) return;
+    const map = await getSiteProfilesMap();
+    map[hostname] = {
+      speakerId: settings.speakerId,
+      presetId: settings.presetId,
+      userOffsetsDb: settings.userOffsetsDb.slice(),
+      bassBoostPct: Number(settings.bassBoostPct) || 0,
+      vocalClarityPct: Number(settings.vocalClarityPct) || 0,
+      safeLoudnessPct: Number(settings.safeLoudnessPct) || 0,
+      stereoWidthPct: Number(settings.stereoWidthPct) || 100,
+      tabVolumePct: Number(settings.tabVolumePct !== undefined ? settings.tabVolumePct : 100),
+      hpfEnabled: settings.hpfEnabled !== false,
+      limiterEnabled: settings.limiterEnabled !== false,
+      updatedAt: Date.now()
     };
+    await Api.storageSet({ [STORAGE_SITE_PROFILES_KEY]: map });
+  }
+
+  async function removeSiteProfile(hostname) {
+    if (!hostname) return;
+    const map = await getSiteProfilesMap();
+    if (map[hostname]) {
+      delete map[hostname];
+      await Api.storageSet({ [STORAGE_SITE_PROFILES_KEY]: map });
+    }
   }
 
   async function getActiveTabsMap() {
@@ -102,6 +159,26 @@
     }
   }
 
+  async function getTabInfoSafe(tabId) {
+    if (!tabId || !ext || !ext.tabs || !ext.tabs.get) return null;
+    try {
+      return await new Promise((resolve) => {
+        const res = ext.tabs.get(tabId, (tab) => {
+          if (ext.runtime && ext.runtime.lastError) {
+            resolve(null);
+          } else {
+            resolve(tab || null);
+          }
+        });
+        if (res && typeof res.then === 'function') {
+          res.then(resolve).catch(() => resolve(null));
+        }
+      });
+    } catch (_) {
+      return null;
+    }
+  }
+
   async function buildDspPayload(settings, enabled) {
     const catalog = await loadSpeakersCatalog();
     const allSpeakers = [...settings.customSpeakers, ...catalog];
@@ -121,14 +198,46 @@
       hpfEnabled: settings.hpfEnabled !== false,
       limiterEnabled: settings.limiterEnabled !== false,
       stereoWidthPct: Number(settings.stereoWidthPct) || 100,
+      tabVolumePct: Math.max(0, Math.min(150, Number(settings.tabVolumePct !== undefined ? settings.tabVolumePct : 100))),
       speakerId: activeSpeaker.id,
       dsp
     };
   }
 
-  async function startTabEqualization(tabId) {
-    const settings = await getSettings();
-    const payload = await buildDspPayload(settings, true);
+  async function applyPayloadToTab(tabId, payload) {
+    const mode = Api.detectEngineMode();
+    if (mode === 'chromium-tabcapture') {
+      await Api.runtimeSendMessage({
+        target: 'offscreen',
+        type: 'UPDATE_TAB_DSP',
+        tabId,
+        payload
+      }).catch(() => {});
+    } else {
+      await Api.tabsSendMessage(tabId, {
+        target: 'content',
+        type: 'APPLY_DSP',
+        payload
+      }).catch(() => {});
+    }
+  }
+
+  async function startTabEqualization(tabId, overrideHostname) {
+    const [baseSettings, siteMap, tabInfo] = await Promise.all([
+      getSettings(),
+      getSiteProfilesMap(),
+      getTabInfoSafe(tabId)
+    ]);
+
+    const hostname = overrideHostname || extractHostname(tabInfo && tabInfo.url);
+    const siteRule = hostname && siteMap[hostname] ? siteMap[hostname] : null;
+    const effectiveSettings = siteRule ? normalizeSettings({ ...baseSettings, ...siteRule }) : baseSettings;
+
+    if (siteRule) {
+      await Api.storageSet({ [STORAGE_SETTINGS_KEY]: effectiveSettings });
+    }
+
+    const payload = await buildDspPayload(effectiveSettings, true);
     const mode = Api.detectEngineMode();
 
     if (mode === 'chromium-tabcapture') {
@@ -142,7 +251,7 @@
         payload
       });
       const tabState = await setActiveTabState(tabId, { enabled: true, corsBlocked: false });
-      await updateTabBadge(tabId, true, settings.bypassed);
+      await updateTabBadge(tabId, true, effectiveSettings.bypassed);
       return tabState;
     }
 
@@ -167,7 +276,7 @@
       enabled: true,
       corsBlocked: Boolean(hookResult && hookResult.corsBlocked)
     });
-    await updateTabBadge(tabId, true, settings.bypassed);
+    await updateTabBadge(tabId, true, effectiveSettings.bypassed);
     return tabState;
   }
 
@@ -193,8 +302,17 @@
     return { enabled: false, corsBlocked: false };
   }
 
-  async function broadcastSettingsUpdate(newSettings) {
+  async function broadcastSettingsUpdate(rawNewSettings, optionalHostname) {
+    const newSettings = normalizeSettings(rawNewSettings);
     await Api.storageSet({ [STORAGE_SETTINGS_KEY]: newSettings });
+
+    if (optionalHostname) {
+      const siteMap = await getSiteProfilesMap();
+      if (siteMap[optionalHostname]) {
+        await saveSiteProfile(optionalHostname, newSettings);
+      }
+    }
+
     const map = await getActiveTabsMap();
     const activeTabIds = Object.keys(map)
       .filter((id) => map[id] && map[id].enabled)
@@ -203,24 +321,9 @@
     if (activeTabIds.length === 0) return;
 
     const payload = await buildDspPayload(newSettings, true);
-    const mode = Api.detectEngineMode();
-
     for (const tabId of activeTabIds) {
       await updateTabBadge(tabId, true, newSettings.bypassed);
-      if (mode === 'chromium-tabcapture') {
-        await Api.runtimeSendMessage({
-          target: 'offscreen',
-          type: 'UPDATE_TAB_DSP',
-          tabId,
-          payload
-        }).catch(() => {});
-      } else {
-        await Api.tabsSendMessage(tabId, {
-          target: 'content',
-          type: 'APPLY_DSP',
-          payload
-        }).catch(() => {});
-      }
+      await applyPayloadToTab(tabId, payload);
     }
   }
 
@@ -231,15 +334,35 @@
   }
 
   if (ext && ext.tabs && ext.tabs.onUpdated) {
-    ext.tabs.onUpdated.addListener((tabId, changeInfo) => {
+    ext.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
       if (changeInfo.status !== 'complete') return;
-      if (Api.detectEngineMode() !== 'universal-hook') return;
-      getActiveTabsMap().then((map) => {
-        const entry = map[String(tabId)];
-        if (entry && entry.enabled) {
-          startTabEqualization(tabId).catch(() => {});
-        }
-      }).catch(() => {});
+
+      Promise.all([getActiveTabsMap(), getSiteProfilesMap(), getSettings()])
+        .then(async ([activeMap, siteMap, baseSettings]) => {
+          const hostname = extractHostname((tab && tab.url) || changeInfo.url);
+          const siteRule = hostname && siteMap[hostname] ? siteMap[hostname] : null;
+          const entry = activeMap[String(tabId)];
+
+          if (siteRule) {
+            const merged = normalizeSettings({ ...baseSettings, ...siteRule });
+            await Api.storageSet({ [STORAGE_SETTINGS_KEY]: merged });
+            if (entry && entry.enabled) {
+              if (Api.detectEngineMode() === 'universal-hook') {
+                await startTabEqualization(tabId, hostname);
+              } else {
+                const payload = await buildDspPayload(merged, true);
+                await updateTabBadge(tabId, true, merged.bypassed);
+                await applyPayloadToTab(tabId, payload);
+              }
+            }
+            return;
+          }
+
+          if (entry && entry.enabled && Api.detectEngineMode() === 'universal-hook') {
+            await startTabEqualization(tabId, hostname);
+          }
+        })
+        .catch(() => {});
     });
   }
 
@@ -251,20 +374,38 @@
 
       const handle = async () => {
         if (msg.type === 'GET_POPUP_STATE') {
-          const [settings, speakers, activeTabs] = await Promise.all([
+          const tabId = msg.tabId;
+          const [rawSettings, speakers, activeTabs, siteMap, tabInfo] = await Promise.all([
             getSettings(),
             loadSpeakersCatalog(),
-            getActiveTabsMap()
+            getActiveTabsMap(),
+            getSiteProfilesMap(),
+            getTabInfoSafe(tabId)
           ]);
-          const tabId = msg.tabId;
+
+          const siteHostname = extractHostname((tabInfo && tabInfo.url) || msg.tabUrl);
+          const siteRule = siteHostname && siteMap[siteHostname] ? siteMap[siteHostname] : null;
+          const settings = siteRule
+            ? normalizeSettings({ ...rawSettings, ...siteRule })
+            : rawSettings;
+
+          if (siteRule) {
+            await Api.storageSet({ [STORAGE_SETTINGS_KEY]: settings });
+          }
+
           const tabState = (tabId && activeTabs[String(tabId)]) || { enabled: false, corsBlocked: false };
+          const tabAudible = Boolean(tabInfo && tabInfo.audible);
+
           return {
             ok: true,
             engineMode: Api.detectEngineMode(),
             engineLabel: Api.getEngineLabel(),
             settings,
             speakers,
-            tabState
+            tabState,
+            tabAudible,
+            siteHostname,
+            siteRemembered: Boolean(siteRule)
           };
         }
 
@@ -272,14 +413,27 @@
           const tabId = msg.tabId;
           if (!tabId) throw new Error('Pestaña activa no disponible');
           const tabState = msg.enable
-            ? await startTabEqualization(tabId)
+            ? await startTabEqualization(tabId, msg.hostname)
             : await stopTabEqualization(tabId);
           return { ok: true, tabState };
         }
 
         if (msg.type === 'UPDATE_SETTINGS') {
-          await broadcastSettingsUpdate(msg.settings);
+          await broadcastSettingsUpdate(msg.settings, msg.hostname);
           return { ok: true };
+        }
+
+        if (msg.type === 'SET_SITE_MEMORY') {
+          const hostname = (msg.hostname || '').toLowerCase();
+          if (!hostname) throw new Error('Sitio web no compatible con memoria por dominio.');
+          if (msg.enabled) {
+            const normalized = normalizeSettings(msg.settings);
+            await saveSiteProfile(hostname, normalized);
+            await broadcastSettingsUpdate(normalized, hostname);
+          } else {
+            await removeSiteProfile(hostname);
+          }
+          return { ok: true, siteRemembered: Boolean(msg.enabled) };
         }
 
         if (msg.type === 'CORS_STATUS_REPORT' && sender && sender.tab && sender.tab.id) {

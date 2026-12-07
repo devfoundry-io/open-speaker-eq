@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "OpenSpeaker EQ",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "description": "Ecualizador DSP de 10 bandas, filtro paso alto protector y limitador anti-distorsión para cualquier pestaña del navegador.",
   "icons": {
     "32": "icons/favicon-32.png",

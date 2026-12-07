@@ -6,7 +6,8 @@
  * Cadena exacta:
  *   Entrada -> Pre-Ganancia Segura -> HPF 24 dB/oct -> EQ 10 Bandas ->
  *   Refuerzo de Bajos Seguro -> Claridad Vocal -> Volumen Inteligente ->
- *   Expansor Estéreo Mid-Side (con compensación RMS) -> Limitador Anti-Distorsión
+ *   Expansor Estéreo Mid-Side -> Volumen Inteligente de Pestaña (0-150%) ->
+ *   Limitador Anti-Distorsión
  */
 (function (globalScope) {
   'use strict';
@@ -24,6 +25,7 @@
       this.hpfEnabled = true;
       this.limiterEnabled = true;
       this.stereoWidthPct = 100;
+      this.tabVolumePct = 100;
       this.currentDsp = null;
 
       this.inputBus = this.ctx.createGain();
@@ -119,7 +121,11 @@
       this.stereoCompGain = this.ctx.createGain();
       this.stereoCompGain.gain.value = 1.0;
 
-      // 7. Limitador protector final
+      // 7. Volumen de pestaña (0% - 150%) previo al limitador anti-distorsión
+      this.tabVolumeGain = this.ctx.createGain();
+      this.tabVolumeGain.gain.value = 1.0;
+
+      // 8. Limitador protector final
       this.limiter = this.ctx.createDynamicsCompressor();
       this.limiter.threshold.value = -3.0;
       this.limiter.knee.value = 0;
@@ -165,7 +171,8 @@
       this.sideInvertGain.connect(this.msMerger, 0, 1);
 
       this.msMerger.connect(this.stereoCompGain);
-      this.stereoCompGain.connect(this.limiter);
+      this.stereoCompGain.connect(this.tabVolumeGain);
+      this.tabVolumeGain.connect(this.limiter);
       this.limiter.connect(this.wetGain);
       this.wetGain.connect(this.ctx.destination);
     }
@@ -187,6 +194,10 @@
       this.hpfEnabled = payload.hpfEnabled !== false;
       this.limiterEnabled = payload.limiterEnabled !== false;
       this.stereoWidthPct = Math.max(50, Math.min(150, Number(payload.stereoWidthPct) || 100));
+      const rawTabVol = payload.tabVolumePct === undefined || payload.tabVolumePct === null
+        ? 100
+        : Number(payload.tabVolumePct);
+      this.tabVolumePct = Math.max(0, Math.min(150, Number.isFinite(rawTabVol) ? rawTabVol : 100));
       this.bypassed = Boolean(payload.bypassed) || payload.enabled === false;
 
       const now = this.ctx.currentTime;
@@ -211,8 +222,11 @@
       this.vocalCutFilter.gain.setTargetAtTime(fx.vocalClarityCutDb || 0, now, tau);
       this.vocalBoostFilter.gain.setTargetAtTime(fx.vocalClarityBoostDb || 0, now, tau);
 
+      const comp = dsp.compressor || {};
       const loudFrac = Math.max(0, Math.min(1, (fx.safeLoudnessPct || 0) / 100));
-      this.loudnessCompressor.ratio.setTargetAtTime(1.0 + loudFrac * 1.8, now, tau);
+      const compRatio = comp.enabled ? Math.max(comp.ratio || 1.8, 1.0 + loudFrac * 1.8) : 1.0 + loudFrac * 1.8;
+      this.loudnessCompressor.threshold.setTargetAtTime(comp.thresholdDb || -22, now, tau);
+      this.loudnessCompressor.ratio.setTargetAtTime(compRatio, now, tau);
       this.loudnessMakeupGain.gain.setTargetAtTime(
         Math.pow(10, (fx.safeLoudnessGainDb || 0) / 20),
         now,
@@ -225,6 +239,8 @@
         now,
         tau
       );
+
+      this.tabVolumeGain.gain.setTargetAtTime(this.tabVolumePct / 100, now, tau);
 
       const limThreshold = this.limiterEnabled ? dsp.limiter.thresholdDb : 0;
       const limRatio = this.limiterEnabled ? dsp.limiter.ratio : 1;

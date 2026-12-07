@@ -1,10 +1,14 @@
 """
 Enumeración en tiempo real de dispositivos WASAPI de salida, loopback y entrada virtual
 usando PyAudioWPatch, además de registro de inicio automático en Windows (HKCU\\...\\Run).
+
+Incluye inicialización COM segura para hilos secundarios, filtrado de perfiles Bluetooth
+Hands-Free de baja calidad y negociación dinámica de Sample Rate y canales.
 """
 
 from __future__ import annotations
 
+import contextlib
 from dataclasses import dataclass
 import sys
 from typing import Any
@@ -14,6 +18,11 @@ try:
 except ImportError:  # pragma: no cover - entorno sin PyAudioWPatch (ej. Linux/CI lint)
     pyaudio = None  # type: ignore[assignment]
 
+try:
+    import comtypes  # type: ignore[import-not-found]
+except ImportError:  # pragma: no cover
+    comtypes = None  # type: ignore[assignment]
+
 if sys.platform == "win32":
     import winreg
 else:
@@ -21,6 +30,44 @@ else:
 
 AUTOSTART_REG_PATH = r"Software\Microsoft\Windows\CurrentVersion\Run"
 AUTOSTART_VALUE_NAME = "OpenSpeakerEQ"
+
+
+@contextlib.contextmanager
+def com_thread_scope():
+    """Garantiza CoInitialize() en hilos de trabajo en Windows y CoUninitialize() al salir."""
+    did_init = False
+    if comtypes is not None and sys.platform == "win32":
+        try:
+            comtypes.CoInitialize()
+            did_init = True
+        except Exception:
+            pass
+    try:
+        yield
+    finally:
+        if did_init and comtypes is not None:
+            try:
+                comtypes.CoUninitialize()
+            except Exception:
+                pass
+
+
+def is_low_quality_bluetooth(name: str) -> bool:
+    """
+    Detecta perfiles Bluetooth de telefonía o manos libres de baja tasa (16 kHz / mono),
+    para priorizar siempre el perfil A2DP Stereo de alta fidelidad.
+    """
+    low = name.lower()
+    keywords = (
+        "hands-free",
+        "handsfree",
+        "manos libres",
+        "ag audio",
+        "bthfsenum",
+        "telephony",
+        "headset",
+    )
+    return any(k in low for k in keywords)
 
 
 @dataclass(frozen=True)
@@ -35,11 +82,13 @@ class AudioDeviceInfo:
     is_loopback: bool
     is_default_output: bool
     is_default_input: bool
+    is_hands_free: bool = False
 
     @property
     def label(self) -> str:
         prefix = "[Predeterminado] " if self.is_default_output else ""
-        return f"{prefix}{self.name} ({self.default_sample_rate // 1000} kHz)"
+        hf = "[Manos Libres] " if self.is_hands_free else ""
+        return f"{prefix}{hf}{self.name} ({self.default_sample_rate // 1000} kHz)"
 
 
 def is_audio_backend_available() -> bool:
@@ -107,107 +156,125 @@ def _build_device_info(
     host_name = api_map.get(host_idx, "Windows Audio")
     is_wasapi = "wasapi" in host_name.lower()
     is_loopback = bool(raw.get("isLoopbackDevice", False))
-    sr = int(round(float(raw.get("defaultSampleRate") or 48000)))
-    if sr not in (44100, 48000):
+    raw_sr = raw.get("defaultSampleRate")
+    try:
+        sr = int(round(float(raw_sr))) if raw_sr else 48000
+    except Exception:
         sr = 48000
+    if sr <= 0:
+        sr = 48000
+
+    name = str(raw.get("name") or f"Dispositivo {idx}").strip()
+    is_hf = is_low_quality_bluetooth(name)
+
     return AudioDeviceInfo(
         index=idx,
-        name=str(raw.get("name") or f"Dispositivo {idx}").strip(),
+        name=name,
         max_input_channels=int(raw.get("maxInputChannels") or 0),
         max_output_channels=int(raw.get("maxOutputChannels") or 0),
         default_sample_rate=sr,
         host_api_name=host_name,
         is_wasapi=is_wasapi,
         is_loopback=is_loopback,
-        is_default_output=(idx == def_out),
+        is_default_output=(idx == def_out and not is_hf),
         is_default_input=(idx == def_in),
+        is_hands_free=is_hf,
     )
 
 
 def list_output_devices() -> list[AudioDeviceInfo]:
-    """Lista las bocinas y salidas físicas activas (priorizando WASAPI)."""
-    pa = _open_pyaudio()
-    if pa is None:
-        return []
-    try:
-        api_map, wasapi_idx = _get_host_api_map(pa)
-        def_out, def_in = _safe_default_indices(pa, wasapi_idx)
-        wasapi_devs: list[AudioDeviceInfo] = []
-        other_devs: list[AudioDeviceInfo] = []
-
-        for idx in range(pa.get_device_count()):
-            try:
-                raw = pa.get_device_info_by_index(idx)
-            except Exception:
-                continue
-            if int(raw.get("maxOutputChannels") or 0) <= 0:
-                continue
-            if bool(raw.get("isLoopbackDevice", False)):
-                continue
-            info = _build_device_info(raw, idx, api_map, def_out, def_in)
-            if info.is_wasapi:
-                wasapi_devs.append(info)
-            else:
-                other_devs.append(info)
-
-        devices = wasapi_devs if wasapi_devs else other_devs
-        devices.sort(key=lambda d: (not d.is_default_output, d.name.lower()))
-        return devices
-    finally:
+    """Lista las bocinas y salidas físicas activas (priorizando WASAPI y filtrando Hands-Free)."""
+    with com_thread_scope():
+        pa = _open_pyaudio()
+        if pa is None:
+            return []
         try:
-            pa.terminate()
-        except Exception:
-            pass
+            api_map, wasapi_idx = _get_host_api_map(pa)
+            def_out, def_in = _safe_default_indices(pa, wasapi_idx)
+            wasapi_devs: list[AudioDeviceInfo] = []
+            other_devs: list[AudioDeviceInfo] = []
+
+            for idx in range(pa.get_device_count()):
+                try:
+                    raw = pa.get_device_info_by_index(idx)
+                except Exception:
+                    continue
+                if int(raw.get("maxOutputChannels") or 0) <= 0:
+                    continue
+                if bool(raw.get("isLoopbackDevice", False)):
+                    continue
+                info = _build_device_info(raw, idx, api_map, def_out, def_in)
+                if info.is_wasapi:
+                    wasapi_devs.append(info)
+                else:
+                    other_devs.append(info)
+
+            devices = wasapi_devs if wasapi_devs else other_devs
+            # Ordenar: 1º No Manos-Libres, 2º Predeterminado, 3º Alfabético
+            devices.sort(
+                key=lambda d: (
+                    d.is_hands_free,
+                    not d.is_default_output,
+                    d.name.lower(),
+                )
+            )
+            return devices
+        finally:
+            try:
+                pa.terminate()
+            except Exception:
+                pass
 
 
 def list_input_devices(include_loopbacks: bool = True) -> list[AudioDeviceInfo]:
     """Lista dispositivos de captura o cables virtuales (VB-Cable, Voicemeeter, Loopback) para Modo B."""
-    pa = _open_pyaudio()
-    if pa is None:
-        return []
-    try:
-        api_map, wasapi_idx = _get_host_api_map(pa)
-        def_out, def_in = _safe_default_indices(pa, wasapi_idx)
-        devices: list[AudioDeviceInfo] = []
-        seen_keys: set[tuple[str, bool, bool]] = set()
-
-        for idx in range(pa.get_device_count()):
-            try:
-                raw = pa.get_device_info_by_index(idx)
-            except Exception:
-                continue
-            if int(raw.get("maxInputChannels") or 0) <= 0:
-                continue
-            is_loop = bool(raw.get("isLoopbackDevice", False))
-            if is_loop and not include_loopbacks:
-                continue
-            info = _build_device_info(raw, idx, api_map, def_out, def_in)
-            # Evitar duplicados MME/DirectSound cuando ya existe versión WASAPI
-            if not info.is_wasapi and wasapi_idx is not None:
-                continue
-            key = (info.name.lower(), info.is_wasapi, info.is_loopback)
-            if key in seen_keys:
-                continue
-            seen_keys.add(key)
-            devices.append(info)
-
-        def _priority(d: AudioDeviceInfo) -> tuple[int, str]:
-            low = d.name.lower()
-            if "cable" in low or "voicemeeter" in low or "virtual" in low:
-                return (0, low)
-            if d.is_loopback:
-                return (1, low)
-            if "stereo mix" in low or "mezcla" in low:
-                return (2, low)
-            return (3, low)
-
-        devices.sort(key=_priority)
-        return devices
-    finally:
+    with com_thread_scope():
+        pa = _open_pyaudio()
+        if pa is None:
+            return []
         try:
-            pa.terminate()
-        except Exception:
-            pass
+            api_map, wasapi_idx = _get_host_api_map(pa)
+            def_out, def_in = _safe_default_indices(pa, wasapi_idx)
+            devices: list[AudioDeviceInfo] = []
+            seen_keys: set[tuple[str, bool, bool]] = set()
+
+            for idx in range(pa.get_device_count()):
+                try:
+                    raw = pa.get_device_info_by_index(idx)
+                except Exception:
+                    continue
+                if int(raw.get("maxInputChannels") or 0) <= 0:
+                    continue
+                is_loop = bool(raw.get("isLoopbackDevice", False))
+                if is_loop and not include_loopbacks:
+                    continue
+                info = _build_device_info(raw, idx, api_map, def_out, def_in)
+                # Evitar duplicados MME/DirectSound cuando ya existe versión WASAPI
+                if not info.is_wasapi and wasapi_idx is not None:
+                    continue
+                key = (info.name.lower(), info.is_wasapi, info.is_loopback)
+                if key in seen_keys:
+                    continue
+                seen_keys.add(key)
+                devices.append(info)
+
+            def _priority(d: AudioDeviceInfo) -> tuple[int, str]:
+                low = d.name.lower()
+                if "cable" in low or "voicemeeter" in low or "virtual" in low:
+                    return (0, low)
+                if d.is_loopback:
+                    return (1, low)
+                if "stereo mix" in low or "mezcla" in low:
+                    return (2, low)
+                return (3, low)
+
+            devices.sort(key=_priority)
+            return devices
+        finally:
+            try:
+                pa.terminate()
+            except Exception:
+                pass
 
 
 def resolve_output_device(preferred_name: str = "") -> AudioDeviceInfo | None:
@@ -233,58 +300,60 @@ def find_loopback_for_output(output_device: AudioDeviceInfo | None = None) -> Au
     Localiza el flujo WASAPI Loopback asociado al dispositivo de salida activo
     para Captura Global Inteligente (Modo A).
     """
-    pa = _open_pyaudio()
-    if pa is None:
-        return None
-    try:
-        api_map, wasapi_idx = _get_host_api_map(pa)
-        def_out, def_in = _safe_default_indices(pa, wasapi_idx)
-
-        target_name = output_device.name.lower() if output_device else ""
-        if output_device is not None and hasattr(pa, "get_wasapi_loopback_analogs"):
-            try:
-                for lb in pa.get_wasapi_loopback_analogs():
-                    lb_name = str(lb.get("name") or "").lower()
-                    if target_name and target_name in lb_name:
-                        return _build_device_info(lb, int(lb["index"]), api_map, def_out, def_in)
-            except Exception:
-                pass
-
-        # Recorrido directo por todos los dispositivos con isLoopbackDevice=True
-        loopbacks: list[AudioDeviceInfo] = []
-        for idx in range(pa.get_device_count()):
-            try:
-                raw = pa.get_device_info_by_index(idx)
-            except Exception:
-                continue
-            if bool(raw.get("isLoopbackDevice", False)) and int(raw.get("maxInputChannels") or 0) > 0:
-                info = _build_device_info(raw, idx, api_map, def_out, def_in)
-                loopbacks.append(info)
-
-        if target_name:
-            for lb in loopbacks:
-                if target_name in lb.name.lower() or lb.name.lower().replace(" [loopback]", "") == target_name:
-                    return lb
-
-        if hasattr(pa, "get_default_wasapi_loopback"):
-            try:
-                raw_def = pa.get_default_wasapi_loopback()
-                if raw_def:
-                    return _build_device_info(raw_def, int(raw_def["index"]), api_map, def_out, def_in)
-            except Exception:
-                pass
-
-        return loopbacks[0] if loopbacks else None
-    finally:
+    with com_thread_scope():
+        pa = _open_pyaudio()
+        if pa is None:
+            return None
         try:
-            pa.terminate()
-        except Exception:
-            pass
+            api_map, wasapi_idx = _get_host_api_map(pa)
+            def_out, def_in = _safe_default_indices(pa, wasapi_idx)
+
+            target_name = output_device.name.lower() if output_device else ""
+            if output_device is not None and hasattr(pa, "get_wasapi_loopback_analogs"):
+                try:
+                    for lb in pa.get_wasapi_loopback_analogs():
+                        lb_name = str(lb.get("name") or "").lower()
+                        if target_name and target_name in lb_name:
+                            return _build_device_info(lb, int(lb["index"]), api_map, def_out, def_in)
+                except Exception:
+                    pass
+
+            # Recorrido directo por todos los dispositivos con isLoopbackDevice=True
+            loopbacks: list[AudioDeviceInfo] = []
+            for idx in range(pa.get_device_count()):
+                try:
+                    raw = pa.get_device_info_by_index(idx)
+                except Exception:
+                    continue
+                if bool(raw.get("isLoopbackDevice", False)) and int(raw.get("maxInputChannels") or 0) > 0:
+                    info = _build_device_info(raw, idx, api_map, def_out, def_in)
+                    loopbacks.append(info)
+
+            if target_name:
+                for lb in loopbacks:
+                    if target_name in lb.name.lower() or lb.name.lower().replace(" [loopback]", "") == target_name:
+                        return lb
+
+            if hasattr(pa, "get_default_wasapi_loopback"):
+                try:
+                    raw_def = pa.get_default_wasapi_loopback()
+                    if raw_def:
+                        return _build_device_info(raw_def, int(raw_def["index"]), api_map, def_out, def_in)
+                except Exception:
+                    pass
+
+            return loopbacks[0] if loopbacks else None
+        finally:
+            try:
+                pa.terminate()
+            except Exception:
+                pass
 
 
-def compute_device_signature() -> tuple[tuple[str, bool], ...]:
+def compute_device_signature() -> tuple[tuple[str, bool, int], ...]:
     """Snapshot ligero de salidas activas para detectar conexión/desconexión Bluetooth o USB."""
-    return tuple((d.name, d.is_default_output) for d in list_output_devices())
+    with com_thread_scope():
+        return tuple((d.name, d.is_default_output, d.default_sample_rate) for d in list_output_devices())
 
 
 # ----------------------------------------------------------------------

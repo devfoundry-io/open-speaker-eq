@@ -40,6 +40,7 @@ def enable_windows_dpi_awareness() -> None:
 
 def install_exception_logger() -> None:
     from audio.session_isolator import emergency_unmute_all
+    from audio.dsp_engine import log_audio
     from core.speaker_repository import get_app_data_dir
 
     log_path = get_app_data_dir() / "openspeaker_eq.log"
@@ -52,6 +53,11 @@ def install_exception_logger() -> None:
 
         timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         formatted = "".join(traceback.format_exception(exc_type, exc_value, exc_tb))
+        try:
+            log_audio(f"Excepción fatal no controlada: {exc_value}\n{formatted}", "CRITICAL")
+        except Exception:
+            pass
+
         try:
             existing = ""
             if log_path.exists() and log_path.stat().st_size > 262144:

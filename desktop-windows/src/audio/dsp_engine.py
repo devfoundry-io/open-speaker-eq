@@ -7,25 +7,30 @@ Características principales:
       Refuerzo de Bajos Seguro -> Claridad Vocal -> Compresor suave ->
       Limitador Anti-Clipping (-0.5 dBFS / perfil RMS).
   - Cero clics y bajo uso de CPU (< 4 % en CPU básica, < 50 MB RAM):
-      * Usa bloques estéreo float32 (512 o 1024 frames) a 48000 / 44100 Hz.
-      * Preserva estados de filtro z1, z2 por canal entre bloques y actualiza
-        coeficientes de forma atómica (thread-safe).
-      * Procesamiento Biquad en sub-bloques C-BLAS (NumPy float64 exacto a 1e-12)
-        cuando NumPy está disponible, con respaldo puro Python para pruebas.
+      * Usa bloques estéreo float32 (512 o 1024 frames) negociados dinámicamente.
+      * Preserva estados de filtro z1, z2 por canal entre bloques.
+      * Remuestreo lineal ultrarrápido con NumPy (np.interp) si el loopback y la
+        bocina física operan a frecuencias distintas (ej. 48000 Hz -> 44100 Hz).
   - Dos modos seleccionables:
       * "smart_global" (Modo A): WASAPI Loopback + aislamiento seguro pycaw -> Bocina física.
       * "device_bridge" (Modo B): Entrada / Cable Virtual -> Bocina física directa.
-  - Seguridad total del audio de Windows:
-      * Al pausar (Bypass A/B), detener o sufrir cualquier error, restaura al
-        instante SetMute(0) en todas las sesiones vía SessionIsolator + try/finally.
+  - Robustez y seguridad total:
+      * Inicialización COM (CoInitialize/CoUninitialize) en hilos de trabajo.
+      * Lectura no bloqueante con get_read_available() para no congelar el hilo en silencio.
+      * Detección de conflicto loopback/silenciado en controladores de audio (auto-restauración).
+      * Registro rotativo detallado en %APPDATA%\\OpenSpeakerEQ\\audio_engine.log.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
 import math
+from pathlib import Path
+import sys
 import threading
 import time
+import traceback
 from typing import Any, Callable, Sequence
 
 try:
@@ -38,8 +43,14 @@ try:
 except ImportError:  # pragma: no cover
     pyaudio = None  # type: ignore[assignment]
 
+try:
+    import comtypes  # type: ignore[import-not-found]
+except ImportError:  # pragma: no cover
+    comtypes = None  # type: ignore[assignment]
+
 from audio.device_manager import (
     AudioDeviceInfo,
+    com_thread_scope,
     find_loopback_for_output,
     list_input_devices,
     resolve_output_device,
@@ -47,11 +58,37 @@ from audio.device_manager import (
 from audio.session_isolator import SessionIsolator
 from core.eq_calculator import (
     DEFAULT_SAMPLE_RATE_HZ,
-    IDENTITY_BIQUAD,
     build_biquad_chain,
 )
+from core.speaker_repository import get_app_data_dir
 
 SUBBLOCK_SIZE = 128
+MAX_LOG_SIZE_BYTES = 204800  # 200 KB rotado
+
+
+def get_audio_engine_log_path() -> Path:
+    return get_app_data_dir() / "audio_engine.log"
+
+
+def log_audio(message: str, level: str = "INFO") -> None:
+    """Registra eventos de audio en %APPDATA%\\OpenSpeakerEQ\\audio_engine.log con rotación."""
+    try:
+        log_file = get_audio_engine_log_path()
+        log_file.parent.mkdir(parents=True, exist_ok=True)
+        if log_file.exists() and log_file.stat().st_size > MAX_LOG_SIZE_BYTES:
+            old_log = log_file.with_suffix(".log.old")
+            try:
+                if old_log.exists():
+                    old_log.unlink()
+                log_file.rename(old_log)
+            except Exception:
+                log_file.write_text("", encoding="utf-8")
+
+        ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        with open(log_file, "a", encoding="utf-8", errors="replace") as f:
+            f.write(f"[{ts}] [{level.upper()}] {message}\n")
+    except Exception:
+        pass
 
 
 @dataclass
@@ -134,7 +171,6 @@ class BiquadBlockProcessor:
         self._lock = threading.Lock()
         self.sample_rate_hz = float(sample_rate_hz)
         self._stages: list[_PreparedStage] = []
-        # Estados por etapa y canal: z_states[stage_idx] -> shape (2, 2) [z1/z2, L/R]
         self._z_states: list[Any] = []
         self._pre_gain_linear: float = 1.0
         self._limiter_enabled: bool = True
@@ -150,45 +186,47 @@ class BiquadBlockProcessor:
         with self._lock:
             self._bypassed = bool(bypassed)
 
-    def update_chain(self, chain: dict[str, Any], bypassed: bool = False) -> None:
-        new_stages = [_compile_stage(c) for c in chain.get("biquads", ())]
-        comp = chain.get("compressor") or {}
-        with self._lock:
-            self.sample_rate_hz = float(chain.get("sample_rate_hz", self.sample_rate_hz))
-            self._pre_gain_linear = float(chain.get("pre_gain_linear", 1.0))
-            self._limiter_enabled = bool(chain.get("limiter_enabled", True))
-            self._limiter_ceiling = float(chain.get("limiter_ceiling_linear", 0.944))
-            self._comp_enabled = bool(comp.get("enabled", False))
-            self._comp_threshold_lin = 10.0 ** (float(comp.get("threshold_db", -22.0)) / 20.0)
-            self._comp_ratio = max(1.0, float(comp.get("ratio", 1.0)))
-            self._comp_makeup_lin = 10.0 ** (float(comp.get("makeup_db", 0.0)) / 20.0)
-            self._bypassed = bool(bypassed)
-
-            # Conservar los registros z1/z2 existentes si la cantidad de slots coincide
-            if len(self._z_states) != len(new_stages):
-                if np is not None:
-                    self._z_states = [np.zeros((2, 2), dtype=np.float64) for _ in new_stages]
-                else:
-                    self._z_states = [[[0.0, 0.0], [0.0, 0.0]] for _ in new_stages]
-            self._stages = new_stages
-
     def reset_states(self) -> None:
         with self._lock:
-            for z in self._z_states:
-                if np is not None and hasattr(z, "fill"):
-                    z.fill(0.0)
-                else:
-                    z[0][0] = z[0][1] = z[1][0] = z[1][1] = 0.0
+            if np is not None:
+                self._z_states = [np.zeros((2, 2), dtype=np.float64) for _ in self._stages]
+            else:
+                self._z_states = [[[0.0, 0.0], [0.0, 0.0]] for _ in self._stages]
             self._comp_env = 0.0
 
-    def process_block_numpy(self, audio_f32: Any) -> tuple[Any, float, float, bool]:
-        """
-        Procesa un array NumPy shape (frames, 2) dtype float32 in-place/copy
-        y retorna (output_f32, peak_linear, rms_linear, limiter_hit).
-        """
-        assert np is not None
-        if audio_f32.size == 0:
-            return audio_f32, 0.0, 0.0, False
+    def update_chain(self, chain_data: dict[str, Any], bypassed: bool = False) -> None:
+        stages_raw = chain_data.get("stages") or []
+        pre_gain = float(chain_data.get("pre_gain_linear", 1.0))
+        lim_cfg = chain_data.get("limiter") or {}
+        comp_cfg = chain_data.get("compressor") or {}
+
+        compiled: list[_PreparedStage] = []
+        for item in stages_raw:
+            cf = item.get("coeffs") if isinstance(item, dict) else item
+            compiled.append(_compile_stage(tuple(float(v) for v in cf)))
+
+        with self._lock:
+            old_count = len(self._stages)
+            self._stages = compiled
+            self._pre_gain_linear = pre_gain
+            self._limiter_enabled = bool(lim_cfg.get("enabled", True))
+            self._limiter_ceiling = float(lim_cfg.get("ceiling_linear", 10.0 ** (-0.5 / 20.0)))
+            self._comp_enabled = bool(comp_cfg.get("enabled", False))
+            self._comp_threshold_lin = float(comp_cfg.get("threshold_linear", 10.0 ** (-22.0 / 20.0)))
+            self._comp_ratio = float(comp_cfg.get("ratio", 1.0))
+            self._comp_makeup_lin = float(comp_cfg.get("makeup_linear", 1.0))
+            self._bypassed = bool(bypassed)
+
+            if len(compiled) != old_count:
+                if np is not None:
+                    self._z_states = [np.zeros((2, 2), dtype=np.float64) for _ in compiled]
+                else:
+                    self._z_states = [[[0.0, 0.0], [0.0, 0.0]] for _ in compiled]
+
+    def process_block_numpy(self, frames_stereo: Any) -> tuple[Any, float, float, bool]:
+        """Procesamiento por sub-bloques vectorizados C-BLAS."""
+        if np is None:
+            return frames_stereo, 0.0, 0.0, False
 
         with self._lock:
             stages = list(self._stages)
@@ -202,58 +240,61 @@ class BiquadBlockProcessor:
             comp_mk = self._comp_makeup_lin
             bypassed = self._bypassed
 
+        total_frames = frames_stereo.shape[0]
         if bypassed or not stages:
-            out = np.clip(audio_f32, -1.0, 1.0).astype(np.float32, copy=False)
-            peak = float(np.max(np.abs(out)))
-            rms = float(np.sqrt(np.mean(out * out)))
-            return out, peak, rms, False
+            peak = float(np.max(np.abs(frames_stereo))) if total_frames > 0 else 0.0
+            rms = float(np.sqrt(np.mean(frames_stereo * frames_stereo))) if total_frames > 0 else 0.0
+            return frames_stereo.astype(np.float32, copy=False), peak, rms, False
 
-        work = audio_f32.astype(np.float64, copy=True)
-        work *= pre_gain
+        work = (frames_stereo * pre_gain).astype(np.float64)
 
-        frames = work.shape[0]
         bsz = SUBBLOCK_SIZE
+        num_sub = total_frames // bsz
+        rem = total_frames % bsz
 
-        for st, z in zip(stages, z_states):
+        for st_idx, st in enumerate(stages):
             if st.is_identity:
-                z.fill(0.0)
                 continue
+            z = z_states[st_idx]
+            h_mat = st.h_mat
+            z_out_mat = st.z_out_mat
+            s_x_mat = st.s_x_mat
+            s_z_mat = st.s_z_mat
 
-            offset = 0
-            while offset + bsz <= frames:
-                xb = work[offset : offset + bsz]
-                yb = (st.h_mat @ xb) + (st.z_out_mat @ z)
-                z[:, :] = (st.s_x_mat @ xb) + (st.s_z_mat @ z)
-                work[offset : offset + bsz] = yb
-                offset += bsz
+            if h_mat is not None and num_sub > 0:
+                for s in range(num_sub):
+                    start = s * bsz
+                    end = start + bsz
+                    x_sub = work[start:end, :]
+                    y_sub = h_mat @ x_sub + z_out_mat @ z
+                    work[start:end, :] = y_sub
+                    z = s_x_mat @ x_sub + s_z_mat @ z
 
-            if offset < frames:
+            if rem > 0:
+                start = num_sub * bsz
+                rem_slice = work[start:, :]
                 b0, b1, b2, a1, a2 = st.coeffs
-                for ch in (0, 1):
-                    z1 = float(z[0, ch])
-                    z2 = float(z[1, ch])
-                    for n in range(offset, frames):
-                        xn = float(work[n, ch])
-                        yn = b0 * xn + z1
-                        z1 = b1 * xn - a1 * yn + z2
-                        z2 = b2 * xn - a2 * yn
-                        work[n, ch] = yn
-                    z[0, ch] = z1
-                    z[1, ch] = z2
+                for n in range(rem_slice.shape[0]):
+                    xn = rem_slice[n, :]
+                    yn = b0 * xn + z[0, :]
+                    z1_n = b1 * xn - a1 * yn + z[1, :]
+                    z2_n = b2 * xn - a2 * yn
+                    rem_slice[n, :] = yn
+                    z[0, :] = z1_n
+                    z[1, :] = z2_n
 
-        # Compresión dinámica suave (Modo Noche / Volumen Inteligente)
-        if comp_on and comp_ratio > 1.01:
-            block_rms = float(np.sqrt(np.mean(work * work)))
-            self._comp_env = 0.85 * self._comp_env + 0.15 * block_rms
-            if self._comp_env > comp_th:
-                over_db = 20.0 * math.log10(max(1e-9, self._comp_env / comp_th))
+            z_states[st_idx] = z
+
+        if comp_on and comp_ratio > 1.0:
+            env = float(np.max(np.abs(work)))
+            if env > comp_th:
+                over_db = 20.0 * math.log10(max(1e-6, env / comp_th))
                 gain_red_db = over_db * (1.0 - 1.0 / comp_ratio)
                 dyn_gain = (10.0 ** (-gain_red_db / 20.0)) * comp_mk
             else:
                 dyn_gain = comp_mk
             work *= min(1.8, dyn_gain)
 
-        # Limitador Anti-Clipping suave (soft-knee tanh hacia techo seguro)
         ceiling = lim_ceil if lim_on else 0.944
         abs_max = float(np.max(np.abs(work)))
         limiter_hit = abs_max > ceiling
@@ -273,7 +314,7 @@ class BiquadBlockProcessor:
         return out, peak, rms, limiter_hit
 
     def process_block_python(self, frames_stereo: Sequence[tuple[float, float]]) -> list[tuple[float, float]]:
-        """Respaldo puro en Python (útil para pruebas unitarias cuando no hay NumPy)."""
+        """Respaldo puro en Python para pruebas sin NumPy."""
         with self._lock:
             stages = list(self._stages)
             z_states = self._z_states
@@ -339,23 +380,24 @@ class NativeDspEngine:
         self._input_device_name: str = ""
         self._bypassed: bool = False
 
-        # Último perfil DSP para reconstruir si cambia la frecuencia de muestreo del dispositivo
         self._last_dsp: dict[str, Any] | None = None
         self._last_hpf_enabled: bool = True
         self._last_limiter_enabled: bool = True
         self._last_bass_db: float = 0.0
         self._last_treble_db: float = 0.0
 
-        # Telemetría ligera para la interfaz (lectura atómica)
+        # Telemetría de estado
         self._state: str = "stopped"  # "active" | "bypass" | "waiting" | "error" | "stopped"
         self._status_message: str = "Listo para iniciar audio autónomo"
         self._active_sample_rate: int = 48000
+        self._in_sample_rate: int = 48000
         self._active_output_label: str = ""
         self._active_capture_label: str = ""
         self._peak_level: float = 0.0
         self._rms_db: float = -60.0
         self._limiter_engaged: bool = False
         self._last_audio_ts: float = 0.0
+        self._last_error_details: str = ""
 
     def update_dsp_settings(
         self,
@@ -376,7 +418,7 @@ class NativeDspEngine:
 
         chain = build_biquad_chain(
             dsp=dsp,
-            fs=float(self._active_sample_rate),
+            fs=float(self._in_sample_rate),
             hpf_enabled=self._last_hpf_enabled,
             limiter_enabled=self._last_limiter_enabled,
             bass_db=self._last_bass_db,
@@ -384,18 +426,14 @@ class NativeDspEngine:
         )
         self.processor.update_chain(chain, bypassed=self._bypassed)
 
-        if self._audio_mode == "smart_global" and self._thread and self._thread.is_alive():
+        if self._thread and self._thread.is_alive():
             if self._bypassed and not was_bypassed:
                 self.isolator.restore_all()
                 self._set_status("bypass", "BYPASS A/B (Sonido original de Windows)")
             elif not self._bypassed and was_bypassed:
-                self.isolator.apply_isolation()
+                if self._audio_mode == "smart_global" and not self.isolator.driver_blocks_loopback:
+                    self.isolator.apply_isolation()
                 self._set_status("active", f"Motor DSP activo ({self._active_sample_rate // 1000} kHz)")
-        elif self._thread and self._thread.is_alive():
-            if self._bypassed:
-                self._set_status("bypass", "BYPASS A/B (Puente directo)")
-            else:
-                self._set_status("active", f"Puente DSP activo ({self._active_sample_rate // 1000} kHz)")
 
     def configure_routing(
         self,
@@ -426,10 +464,9 @@ class NativeDspEngine:
             if self.is_running:
                 return True
             if pyaudio is None or np is None:
-                self._set_status(
-                    "waiting",
-                    "Vista previa sin motor de audio (instala numpy + PyAudioWPatch en Windows)",
-                )
+                msg = "Vista previa sin backend WASAPI (requiere numpy y PyAudioWPatch en Windows)"
+                self._set_status("waiting", msg)
+                log_audio(msg, "WARN")
                 return False
             self._stop_event.clear()
             self._thread = threading.Thread(
@@ -453,6 +490,7 @@ class NativeDspEngine:
             self._peak_level = 0.0
             self._rms_db = -60.0
             self._set_status("stopped", "Motor DSP detenido · Audio de Windows restaurado")
+            log_audio("Motor DSP detenido limpiamente", "INFO")
 
     def restart(self) -> bool:
         self.stop()
@@ -460,11 +498,12 @@ class NativeDspEngine:
 
     def get_telemetry(self) -> dict[str, Any]:
         now = time.monotonic()
-        has_signal = (now - self._last_audio_ts) < 0.45 and self._peak_level > 1e-4
+        has_signal = (now - self._last_audio_ts) < 0.60 and self._peak_level > 1e-4
         return {
             "state": self._state,
             "message": self._status_message,
             "sample_rate": self._active_sample_rate,
+            "in_sample_rate": self._in_sample_rate,
             "output_name": self._active_output_label,
             "capture_name": self._active_capture_label,
             "audio_mode": self._audio_mode,
@@ -472,7 +511,9 @@ class NativeDspEngine:
             "rms_db": self._rms_db if has_signal else -60.0,
             "limiter_engaged": self._limiter_engaged and has_signal,
             "isolated_sessions": self.isolator.isolated_count,
+            "driver_blocks_loopback": self.isolator.driver_blocks_loopback,
             "has_signal": has_signal,
+            "last_error": self._last_error_details,
         }
 
     def _set_status(self, state: str, message: str) -> None:
@@ -501,31 +542,54 @@ class NativeDspEngine:
                 in_dev = inputs[0]
             return in_dev, out_dev
 
-        # Modo A: Loopback del endpoint activo
+        # Modo A: Loopback de la salida activa de Windows
         in_dev = find_loopback_for_output(out_dev)
         return in_dev, out_dev
 
     def _stream_worker(self) -> None:
+        """Hilo de streaming en tiempo real con aislamiento seguro y tolerancia a fallos."""
+        did_com = False
+        if comtypes is not None and sys.platform == "win32":
+            try:
+                comtypes.CoInitialize()
+                did_com = True
+            except Exception:
+                pass
+
         pa = None
         in_stream = None
         out_stream = None
         last_iso_refresh = 0.0
 
         try:
+            log_audio("Iniciando hilo de streaming WASAPI...", "INFO")
             in_dev, out_dev = self._resolve_stream_devices()
             if in_dev is None or out_dev is None:
-                self._set_status("waiting", "En espera de dispositivo de audio WASAPI activo")
+                msg = "No se encontraron dispositivos WASAPI válidos para captura y reproducción"
+                self._set_status("error", msg)
+                log_audio(msg, "ERROR")
                 return
 
-            sr = out_dev.default_sample_rate if out_dev.default_sample_rate in (44100, 48000) else 48000
-            self._active_sample_rate = sr
+            in_sr = in_dev.default_sample_rate
+            out_sr = out_dev.default_sample_rate
+            self._in_sample_rate = in_sr
+            self._active_sample_rate = out_sr
             self._active_output_label = out_dev.name
             self._active_capture_label = in_dev.name
 
+            log_audio(
+                f"Dispositivos seleccionados:\n"
+                f"  - Entrada/Loopback: [{in_dev.index}] {in_dev.name} ({in_sr} Hz, {in_dev.max_input_channels} ch)\n"
+                f"  - Salida física:    [{out_dev.index}] {out_dev.name} ({out_sr} Hz, {out_dev.max_output_channels} ch)\n"
+                f"  - Modo: {self._audio_mode}",
+                "INFO",
+            )
+
+            # Reconstruir cadena con el Sample Rate de la entrada
             if self._last_dsp is not None:
                 chain = build_biquad_chain(
                     dsp=self._last_dsp,
-                    fs=float(sr),
+                    fs=float(in_sr),
                     hpf_enabled=self._last_hpf_enabled,
                     limiter_enabled=self._last_limiter_enabled,
                     bass_db=self._last_bass_db,
@@ -541,7 +605,7 @@ class NativeDspEngine:
             in_stream = pa.open(
                 format=pyaudio.paFloat32,
                 channels=in_ch,
-                rate=sr,
+                rate=in_sr,
                 input=True,
                 input_device_index=in_dev.index,
                 frames_per_buffer=self.block_frames,
@@ -549,27 +613,59 @@ class NativeDspEngine:
             out_stream = pa.open(
                 format=pyaudio.paFloat32,
                 channels=out_ch,
-                rate=sr,
+                rate=out_sr,
                 output=True,
                 output_device_index=out_dev.index,
                 frames_per_buffer=self.block_frames,
             )
 
-            if self._audio_mode == "smart_global" and not self._bypassed:
-                self.isolator.apply_isolation()
+            # Detectar si la captura loopback y la salida física son el mismo endpoint
+            is_same_endpoint = (
+                in_dev.name.lower().replace(" [loopback]", "").strip()
+                == out_dev.name.lower().strip()
+            )
+
+            needs_isolation = (
+                self._audio_mode == "smart_global"
+                and is_same_endpoint
+                and not self.isolator.driver_blocks_loopback
+            )
+
+            if needs_isolation and not self._bypassed:
+                iso_count = self.isolator.apply_isolation()
                 last_iso_refresh = time.monotonic()
+                log_audio(f"Aislamiento de sesiones activado: {iso_count} apps silenciadas en loopback", "INFO")
+            else:
+                self.isolator.restore_all()
+                log_audio("Aislamiento no requerido (dispositivos distintos o modo bypass)", "INFO")
 
             self._set_status(
                 "bypass" if self._bypassed else "active",
-                "BYPASS A/B (Sonido original)" if self._bypassed else f"Motor DSP activo ({sr // 1000} kHz)",
+                "BYPASS A/B (Sonido original)" if self._bypassed else f"Motor DSP activo ({out_sr // 1000} kHz)",
             )
 
+            # Watchdog para controladores que silencian loopback con SetMute
+            driver_check_done = not needs_isolation
+            driver_check_start = time.monotonic()
+            max_observed_rms = 0.0
+
             while not self._stop_event.is_set():
-                if self._audio_mode == "smart_global" and not self._bypassed:
+                if needs_isolation and not self._bypassed:
                     now = time.monotonic()
-                    if (now - last_iso_refresh) >= 1.5:
+                    if (now - last_iso_refresh) >= 2.0:
                         self.isolator.refresh_isolation()
                         last_iso_refresh = now
+
+                # Lectura no bloqueante: consultar frames disponibles antes de leer
+                try:
+                    avail = in_stream.get_read_available()
+                except Exception:
+                    avail = self.block_frames
+
+                if avail < self.block_frames:
+                    # Ceder tiempo de CPU mientras no haya audio activo
+                    time.sleep(0.005)
+                    continue
 
                 raw_bytes = in_stream.read(self.block_frames, exception_on_overflow=False)
                 if not raw_bytes:
@@ -589,15 +685,53 @@ class NativeDspEngine:
                 if peak > 1e-4:
                     self._last_audio_ts = time.monotonic()
 
+                # Watchdog de conflicto loopback/silenciado:
+                # Si tras 350 ms con apps silenciadas el loopback solo recibe ceros absolutos,
+                # el driver silencia loopback con SetMute. Auto-restaurar para no cortar el sonido.
+                if not driver_check_done:
+                    max_observed_rms = max(max_observed_rms, rms)
+                    if (time.monotonic() - driver_check_start) > 0.35:
+                        driver_check_done = True
+                        if self.isolator.isolated_count > 0 and max_observed_rms < 1e-6:
+                            log_audio(
+                                "El controlador silencia el Loopback con SetMute (RMS=0). "
+                                "Restaurando sonido de sesiones para evitar silencio en la PC.",
+                                "WARN",
+                            )
+                            self.isolator.set_driver_blocks_loopback(True)
+                            needs_isolation = False
+                            self._set_status(
+                                "active",
+                                f"Motor DSP activo ({out_sr // 1000} kHz · Salida directa)",
+                            )
+
                 if self._bypassed and self._audio_mode == "smart_global":
-                    # En Bypass en Modo A las apps reproducen directo sin mute; enviamos silencio limpio
                     continue
 
-                out_buf = processed[:, :1] if out_ch == 1 else processed
+                # Remuestreo si in_sr != out_sr
+                if in_sr != out_sr and np is not None:
+                    n_in = processed.shape[0]
+                    n_out = int(round(n_in * out_sr / in_sr))
+                    if n_out > 0:
+                        x_in = np.linspace(0.0, 1.0, num=n_in, endpoint=False, dtype=np.float32)
+                        x_out = np.linspace(0.0, 1.0, num=n_out, endpoint=False, dtype=np.float32)
+                        r_l = np.interp(x_out, x_in, processed[:, 0])
+                        r_r = np.interp(x_out, x_in, processed[:, 1])
+                        out_stereo = np.column_stack((r_l, r_r)).astype(np.float32)
+                    else:
+                        out_stereo = processed
+                else:
+                    out_stereo = processed
+
+                out_buf = out_stereo[:, :1] if out_ch == 1 else out_stereo
                 out_stream.write(out_buf.astype(np.float32, copy=False).tobytes())
 
         except Exception as exc:
-            self._set_status("error", f"En espera / reconectando audio: {exc}")
+            tb = traceback.format_exc()
+            self._last_error_details = f"{exc}\n{tb}"
+            msg = f"Error en dispositivo de audio: {exc}"
+            self._set_status("error", msg)
+            log_audio(f"Excepción fatal en streaming: {exc}\n{tb}", "ERROR")
         finally:
             self.isolator.restore_all(unmute_all_fallback=True)
             for stream in (in_stream, out_stream):
@@ -613,5 +747,10 @@ class NativeDspEngine:
             if pa is not None:
                 try:
                     pa.terminate()
+                except Exception:
+                    pass
+            if did_com and comtypes is not None and sys.platform == "win32":
+                try:
+                    comtypes.CoUninitialize()
                 except Exception:
                     pass

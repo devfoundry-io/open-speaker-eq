@@ -12,6 +12,7 @@ Motor DSP autónomo en tiempo real (WASAPI Loopback + pycaw + Biquad IIR nativo)
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 import sys
 import threading
@@ -21,13 +22,14 @@ from typing import Any
 
 from audio.device_manager import (
     AudioDeviceInfo,
+    com_thread_scope,
     compute_device_signature,
     is_autostart_enabled,
     list_input_devices,
     list_output_devices,
     set_autostart_with_windows,
 )
-from audio.dsp_engine import NativeDspEngine
+from audio.dsp_engine import NativeDspEngine, get_audio_engine_log_path
 from audio.session_isolator import emergency_unmute_all
 from core.eq_calculator import (
     ISO_BANDS_HZ,
@@ -811,6 +813,20 @@ class OpenSpeakerDesktopApp:
             font=FONTS["small"],
         ).pack(side=tk.LEFT, padx=(6, 0))
 
+        self.diag_btn = RoundedButton(
+            prefs,
+            text="Ver diagnóstico",
+            command=self._show_diagnostics_dialog,
+            bg_color=COLORS["bg_control"],
+            fg_color=COLORS["accent_cyan"],
+            hover_color=COLORS["bg_control_hover"],
+            radius=8,
+            parent_bg=COLORS["bg_card"],
+            padding=(8, 3),
+            font=FONTS["small_bold"],
+        )
+        self.diag_btn.pack(side=tk.RIGHT, padx=(4, 0))
+
         self.diag_feedback_lbl = tk.Label(
             body,
             text="",
@@ -1367,7 +1383,15 @@ class OpenSpeakerDesktopApp:
             bypassed=bypassed,
         )
 
-        if bypassed:
+        if state == "error":
+            self.dsp_status_pill.set_badge(
+                "ERROR DE DISPOSITIVO — VER LOG",
+                bg_pill="#2D1515",
+                fg_pill="#F87171",
+                border_color="#5C1D1D",
+                dot_color="#EF4444",
+            )
+        elif bypassed:
             self.dsp_status_pill.set_badge(
                 "BYPASS A/B (SONIDO ORIGINAL)",
                 bg_pill=COLORS["accent_amber_bg"],
@@ -1382,6 +1406,14 @@ class OpenSpeakerDesktopApp:
                 fg_pill=COLORS["accent_green_text"],
                 border_color="#14492E",
                 dot_color=COLORS["accent_green"],
+            )
+        elif state == "stopped":
+            self.dsp_status_pill.set_badge(
+                "MOTOR DETENIDO",
+                bg_pill=COLORS["bg_control"],
+                fg_pill=COLORS["text_secondary"],
+                border_color=COLORS["border_subtle"],
+                dot_color=COLORS["text_muted"],
             )
         else:
             self.dsp_status_pill.set_badge(
@@ -1406,14 +1438,15 @@ class OpenSpeakerDesktopApp:
             self._device_scan_inflight = True
 
             def _scan() -> None:
-                try:
-                    sig = compute_device_signature()
-                    if sig != self._last_device_sig and not self._closing:
-                        self.root.after(0, lambda: self._refresh_audio_devices(restart_engine=True))
-                except Exception:
-                    pass
-                finally:
-                    self._device_scan_inflight = False
+                with com_thread_scope():
+                    try:
+                        sig = compute_device_signature()
+                        if sig != self._last_device_sig and not self._closing:
+                            self.root.after(0, lambda: self._refresh_audio_devices(restart_engine=True))
+                    except Exception:
+                        pass
+                    finally:
+                        self._device_scan_inflight = False
 
             threading.Thread(target=_scan, daemon=True).start()
 
@@ -1927,6 +1960,161 @@ class OpenSpeakerDesktopApp:
         self.root.lift()
         self.root.focus_force()
         self.root.after(40, self._redraw_curve)
+
+    def _show_diagnostics_dialog(self) -> None:
+        """Abre un diálogo modal oscuro con telemetría en vivo y el registro de audio_engine.log."""
+        dlg = tk.Toplevel(self.root)
+        dlg.title("Diagnóstico de Audio WASAPI - OpenSpeaker EQ")
+        dlg.configure(bg=COLORS["bg_app"])
+        dlg.geometry("640x540")
+        dlg.minsize(500, 400)
+        dlg.transient(self.root)
+        dlg.grab_set()
+
+        apply_windows11_dwm_attributes(dlg, bg_color=COLORS["bg_app"])
+
+        body = tk.Frame(dlg, bg=COLORS["bg_app"], padx=16, pady=16)
+        body.pack(fill=tk.BOTH, expand=True)
+
+        tk.Label(
+            body,
+            text="Diagnóstico del Motor de Audio WASAPI",
+            font=FONTS["header"],
+            bg=COLORS["bg_app"],
+            fg=COLORS["text_primary"],
+        ).pack(anchor="w", pady=(0, 10))
+
+        tel = self.audio_engine.get_telemetry()
+        out_sr_khz = tel.get("sample_rate", 0) // 1000
+        in_sr_khz = tel.get("in_sample_rate", 0) // 1000
+        info_lines = [
+            f"• Estado del motor: {tel['state'].upper()} — {tel['message']}",
+            f"• Dispositivo de salida: {tel.get('output_name') or 'Predeterminado'} ({out_sr_khz} kHz)",
+            f"• Dispositivo de captura/loopback: {tel.get('capture_name') or 'Automático'} ({in_sr_khz} kHz)",
+            f"• Modo de enrutamiento: {'Captura Global Inteligente' if tel['audio_mode'] == 'smart_global' else 'Puente Directo'}",
+            f"• Sesiones silenciadas: {tel['isolated_sessions']}",
+            f"• Conflicto Loopback con SetMute: {'Detectado (salida directa activa)' if tel.get('driver_blocks_loopback') else 'Ninguno (aislamiento seguro)'}",
+        ]
+
+        info_box = tk.Frame(body, bg=COLORS["bg_card"], padx=12, pady=10)
+        info_box.pack(fill=tk.X, pady=(0, 12))
+        for line in info_lines:
+            tk.Label(
+                info_box,
+                text=line,
+                font=FONTS["small"],
+                bg=COLORS["bg_card"],
+                fg=COLORS["text_secondary"],
+                anchor="w",
+            ).pack(fill=tk.X, pady=1)
+
+        tk.Label(
+            body,
+            text="Registro de eventos (audio_engine.log):",
+            font=FONTS["body_bold"],
+            bg=COLORS["bg_app"],
+            fg=COLORS["text_secondary"],
+        ).pack(anchor="w", pady=(0, 4))
+
+        log_path = get_audio_engine_log_path()
+        log_content = ""
+        if log_path.exists():
+            try:
+                lines = log_path.read_text(encoding="utf-8", errors="replace").splitlines()
+                log_content = "\n".join(lines[-60:])
+            except Exception as e:
+                log_content = f"Error al leer log: {e}"
+        else:
+            log_content = "El archivo de registro aún no contiene eventos."
+
+        text_frame = tk.Frame(body, bg="#0B1120")
+        text_frame.pack(fill=tk.BOTH, expand=True, pady=(0, 12))
+
+        txt = tk.Text(
+            text_frame,
+            bg="#0B1120",
+            fg="#94A3B8",
+            insertbackground="#38BDF8",
+            font=("Consolas", 9),
+            wrap="none",
+            borderwidth=0,
+            padx=8,
+            pady=8,
+        )
+        txt.insert("1.0", log_content)
+        txt.configure(state="disabled")
+        txt.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+
+        sb = ttk.Scrollbar(text_frame, orient="vertical", command=txt.yview)
+        sb.pack(side=tk.RIGHT, fill=tk.Y)
+        txt.configure(yscrollcommand=sb.set)
+
+        btn_bar = tk.Frame(body, bg=COLORS["bg_app"])
+        btn_bar.pack(fill=tk.X)
+
+        def _copy_log() -> None:
+            try:
+                self.root.clipboard_clear()
+                self.root.clipboard_append(
+                    "--- DIAGNÓSTICO OPENSPEAKER EQ ---\n"
+                    + "\n".join(info_lines)
+                    + f"\n\n--- REGISTRO ---\n{log_content}"
+                )
+                copy_btn.configure(text="¡Copiado!")
+                self.root.after(1500, lambda: copy_btn.configure(text="Copiar diagnóstico"))
+            except Exception:
+                pass
+
+        def _open_folder() -> None:
+            try:
+                folder = log_path.parent
+                if sys.platform == "win32":
+                    os.startfile(folder)
+            except Exception:
+                pass
+
+        copy_btn = RoundedButton(
+            btn_bar,
+            text="Copiar diagnóstico",
+            command=_copy_log,
+            bg_color=COLORS["bg_control"],
+            fg_color=COLORS["text_primary"],
+            hover_color=COLORS["bg_control_hover"],
+            radius=8,
+            parent_bg=COLORS["bg_app"],
+            padding=(12, 6),
+            font=FONTS["small_bold"],
+        )
+        copy_btn.pack(side=tk.LEFT, padx=(0, 8))
+
+        if sys.platform == "win32":
+            open_btn = RoundedButton(
+                btn_bar,
+                text="Abrir carpeta de logs",
+                command=_open_folder,
+                bg_color=COLORS["bg_control"],
+                fg_color=COLORS["text_secondary"],
+                hover_color=COLORS["bg_control_hover"],
+                radius=8,
+                parent_bg=COLORS["bg_app"],
+                padding=(12, 6),
+                font=FONTS["small"],
+            )
+            open_btn.pack(side=tk.LEFT, padx=(0, 8))
+
+        close_btn = RoundedButton(
+            btn_bar,
+            text="Cerrar",
+            command=dlg.destroy,
+            bg_color=COLORS["accent_blue"],
+            fg_color="#FFFFFF",
+            hover_color="#0284C7",
+            radius=8,
+            parent_bg=COLORS["bg_app"],
+            padding=(16, 6),
+            font=FONTS["small_bold"],
+        )
+        close_btn.pack(side=tk.RIGHT)
 
     def quit_completely(self) -> None:
         self._closing = True

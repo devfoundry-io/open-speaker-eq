@@ -71,10 +71,17 @@ jobs:
             --hidden-import=pycaw `
             --hidden-import=pycaw.pycaw `
             --hidden-import=pycaw.utils `
+            --hidden-import=pycaw.constants `
             --hidden-import=comtypes `
             --hidden-import=comtypes.client `
             --hidden-import=comtypes.stream `
+            --hidden-import=comtypes.gen `
             --hidden-import=pyaudiowpatch `
+            --hidden-import=numpy `
+            --hidden-import=pystray `
+            --hidden-import=PIL `
+            --hidden-import=PIL.Image `
+            --hidden-import=PIL.ImageDraw `
             --paths "desktop-windows/src" `
             "desktop-windows/src/main.py"
 

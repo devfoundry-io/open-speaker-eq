@@ -43,7 +43,14 @@ from core.eq_calculator import (
 )
 from core.speaker_repository import SpeakerRepository, resolve_resource_path
 from ui.curve_canvas import FrequencyCurveCanvas
-from ui.theme import COLORS, FONTS, apply_dark_theme, apply_windows11_dwm_attributes
+from ui.theme import (
+    COLORS,
+    FONTS,
+    apply_dark_theme,
+    apply_windows11_dwm_attributes,
+    get_color,
+    get_font,
+)
 from ui.tray_icon import TrayController
 from ui.widgets import (
     ModernSlider,

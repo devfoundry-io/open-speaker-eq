@@ -1,6 +1,9 @@
 """
 Paleta Windows 11 Fluent Dark, tipografía Segoe UI Variable / Consolas y
 vinculación nativa con dwmapi.dll (barra de título oscura y esquinas redondeadas).
+
+Incluye diccionarios seguros a prueba de fallos (SafeFontDict / SafeColorDict)
+y la función auxiliar get_font() para evitar KeyError en tiempo de ejecución.
 """
 
 from __future__ import annotations
@@ -11,48 +14,163 @@ import tkinter as tk
 from tkinter import font as tkfont
 from tkinter import ttk
 
-COLORS = {
-    "bg_app": "#090D16",
-    "bg_surface": "#0E1422",
-    "bg_card": "#111827",
-    "bg_control": "#1A2333",
-    "bg_control_hover": "#233044",
-    "bg_input": "#0B101B",
-    "bg_canvas": "#090E1A",
-    "border_subtle": "#243044",
-    "border_strong": "#334155",
-    "text_primary": "#F8FAFC",
-    "text_secondary": "#CBD5E1",
-    "text_muted": "#94A3B8",
-    "accent_cyan": "#38BDF8",
-    "accent_cyan_hover": "#7DD3FC",
-    "accent_cyan_active": "#0EA5E9",
-    "accent_cyan_bg": "#0E293D",
-    "accent_cyan_fill": "#0D2438",
-    "accent_green": "#22C55E",
-    "accent_green_bg": "#0B291C",
-    "accent_green_text": "#86EFAC",
-    "accent_amber": "#F59E0B",
-    "accent_amber_bg": "#2B1E09",
-    "accent_amber_text": "#FCD34D",
-    "accent_rose": "#F43F5E",
-    "accent_rose_bg": "#311020",
-    "accent_rose_text": "#FDA4AF",
-}
 
-FONTS = {
-    "brand": ("Segoe UI", 14, "bold"),
-    "h1": ("Segoe UI", 12, "bold"),
-    "h2": ("Segoe UI", 10, "bold"),
-    "body": ("Segoe UI", 9),
-    "body_bold": ("Segoe UI", 9, "bold"),
-    "small": ("Segoe UI", 8),
-    "tiny": ("Segoe UI", 8),
-    "mono": ("Consolas", 9),
-    "mono_bold": ("Consolas", 9, "bold"),
-    "mono_small": ("Consolas", 8),
-    "mono_val": ("Consolas", 10, "bold"),
+class SafeFontDict(dict):
+    """Diccionario de fuentes a prueba de fallos que nunca lanza KeyError."""
+
+    def __getitem__(self, key: str) -> tuple:
+        if key in self:
+            return super().__getitem__(key)
+        # Fallbacks semánticos armónicos
+        k = str(key).lower()
+        if any(h in k for h in ("brand", "title", "header", "heading", "h1")):
+            return self.get("h1", ("Segoe UI", 12, "bold"))
+        if any(h in k for h in ("h2", "subtitle")):
+            return self.get("h2", ("Segoe UI", 10, "bold"))
+        if "mono" in k:
+            if "val" in k or "bold" in k:
+                return self.get("mono_bold", ("Consolas", 9, "bold"))
+            if "small" in k:
+                return self.get("mono_small", ("Consolas", 8))
+            return self.get("mono", ("Consolas", 9))
+        if any(s in k for s in ("small_bold", "caption_bold", "tiny_bold")):
+            return self.get("small_bold", ("Segoe UI", 8, "bold"))
+        if any(s in k for s in ("small", "caption", "tiny", "micro")):
+            return self.get("small", ("Segoe UI", 8))
+        if "bold" in k:
+            return self.get("body_bold", ("Segoe UI", 9, "bold"))
+        return self.get("body", ("Segoe UI", 9))
+
+    def __missing__(self, key: str) -> tuple:
+        return self.__getitem__(key)
+
+
+class SafeColorDict(dict):
+    """Diccionario de colores a prueba de fallos que nunca lanza KeyError."""
+
+    def __getitem__(self, key: str) -> str:
+        if key in self:
+            return super().__getitem__(key)
+        k = str(key).lower()
+        if "blue" in k:
+            return "#0284C7"
+        if "cyan" in k:
+            return "#38BDF8"
+        if "green" in k:
+            return "#22C55E"
+        if "amber" in k or "yellow" in k:
+            return "#F59E0B"
+        if "rose" in k or "red" in k:
+            return "#F43F5E"
+        if "text" in k:
+            return self.get("text_primary", "#F8FAFC")
+        if "bg" in k:
+            return self.get("bg_control", "#1A2333")
+        if "border" in k:
+            return self.get("border_subtle", "#243044")
+        return "#38BDF8"
+
+    def __missing__(self, key: str) -> str:
+        return self.__getitem__(key)
+
+
+COLORS = SafeColorDict(
+    {
+        "bg_app": "#090D16",
+        "bg_surface": "#0E1422",
+        "bg_card": "#111827",
+        "bg_control": "#1A2333",
+        "bg_control_hover": "#233044",
+        "bg_input": "#0B101B",
+        "bg_canvas": "#090E1A",
+        "border_subtle": "#243044",
+        "border_strong": "#334155",
+        "text_primary": "#F8FAFC",
+        "text_secondary": "#CBD5E1",
+        "text_muted": "#94A3B8",
+        # Cian
+        "accent_cyan": "#38BDF8",
+        "accent_cyan_hover": "#7DD3FC",
+        "accent_cyan_active": "#0EA5E9",
+        "accent_cyan_bg": "#0E293D",
+        "accent_cyan_fill": "#0D2438",
+        # Azul
+        "accent_blue": "#0284C7",
+        "accent_blue_hover": "#0369A1",
+        "accent_blue_active": "#075985",
+        "accent_blue_bg": "#0B2545",
+        "accent_blue_text": "#7DD3FC",
+        # Verde
+        "accent_green": "#22C55E",
+        "accent_green_bg": "#0B291C",
+        "accent_green_text": "#86EFAC",
+        # Ámbar
+        "accent_amber": "#F59E0B",
+        "accent_amber_bg": "#2B1E09",
+        "accent_amber_text": "#FCD34D",
+        # Rosa / Alerta
+        "accent_rose": "#F43F5E",
+        "accent_rose_bg": "#311020",
+        "accent_rose_text": "#FDA4AF",
+        # Rojo (errores)
+        "accent_red": "#EF4444",
+        "accent_red_bg": "#2D1515",
+        "accent_red_text": "#F87171",
+    }
+)
+
+FONTS = SafeFontDict(
+    {
+        "brand": ("Segoe UI", 14, "bold"),
+        "title": ("Segoe UI", 14, "bold"),
+        "header": ("Segoe UI", 12, "bold"),
+        "heading": ("Segoe UI", 12, "bold"),
+        "h1": ("Segoe UI", 12, "bold"),
+        "h2": ("Segoe UI", 10, "bold"),
+        "subtitle": ("Segoe UI", 10, "bold"),
+        "body": ("Segoe UI", 9),
+        "body_bold": ("Segoe UI", 9, "bold"),
+        "small": ("Segoe UI", 8),
+        "small_bold": ("Segoe UI", 8, "bold"),
+        "caption": ("Segoe UI", 8),
+        "caption_bold": ("Segoe UI", 8, "bold"),
+        "tiny": ("Segoe UI", 8),
+        "micro": ("Segoe UI", 7),
+        "micro_bold": ("Segoe UI", 7, "bold"),
+        "mono": ("Consolas", 9),
+        "mono_bold": ("Consolas", 9, "bold"),
+        "mono_small": ("Consolas", 8),
+        "mono_val": ("Consolas", 10, "bold"),
+    }
+)
+
+THEME = {
+    "colors": COLORS,
+    "fonts": FONTS,
 }
+PALETTE = COLORS
+
+
+def get_font(name: str, fallback: str = "body") -> tuple:
+    """
+    Devuelve una tupla de fuente válida evitando KeyError en tiempo de ejecución.
+    """
+    if name in FONTS:
+        return FONTS[name]
+    if fallback in FONTS:
+        return FONTS[fallback]
+    return ("Segoe UI", 9)
+
+
+def get_color(name: str, fallback: str = "text_primary") -> str:
+    """
+    Devuelve un código hexadecimal de color válido evitando KeyError en tiempo de ejecución.
+    """
+    if name in COLORS:
+        return COLORS[name]
+    if fallback in COLORS:
+        return COLORS[fallback]
+    return "#F8FAFC"
 
 
 def resolve_fluent_fonts(root: tk.Tk) -> dict[str, tuple]:
@@ -77,12 +195,21 @@ def resolve_fluent_fonts(root: tk.Tk) -> dict[str, tuple]:
     FONTS.update(
         {
             "brand": (display_family, 14, "bold"),
+            "title": (display_family, 14, "bold"),
+            "header": (display_family, 12, "bold"),
+            "heading": (display_family, 12, "bold"),
             "h1": (display_family, 12, "bold"),
             "h2": (display_family, 10, "bold"),
+            "subtitle": (display_family, 10, "bold"),
             "body": (text_family, 9),
             "body_bold": (text_family, 9, "bold"),
             "small": (text_family, 8),
+            "small_bold": (text_family, 8, "bold"),
+            "caption": (text_family, 8),
+            "caption_bold": (text_family, 8, "bold"),
             "tiny": (text_family, 8),
+            "micro": (text_family, 7),
+            "micro_bold": (text_family, 7, "bold"),
             "mono": (mono_family, 9),
             "mono_bold": (mono_family, 9, "bold"),
             "mono_small": (mono_family, 8),
@@ -92,7 +219,7 @@ def resolve_fluent_fonts(root: tk.Tk) -> dict[str, tuple]:
     return FONTS
 
 
-def apply_windows11_dwm_attributes(root: tk.Tk) -> None:
+def apply_windows11_dwm_attributes(root: tk.Tk, bg_color: str = "#090D16") -> None:
     """
     Aplica atributos nativos de Windows 11 DWM sobre el HWND real:
       - Barra de título oscura (DWMWA_USE_IMMERSIVE_DARK_MODE = 20)

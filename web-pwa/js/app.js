@@ -1034,6 +1034,7 @@
       renderSpeakerOptions();
       if (state.filteredSpeakers.length > 0 && !state.filteredSpeakers.some((s) => s.id === state.activeSpeaker.id)) {
         state.activeSpeaker = state.filteredSpeakers[0];
+        state.userBandOffsets = new Array(10).fill(0);
         renderSpeakerInfo();
         recalculateAndApplyDsp();
       }
@@ -1437,6 +1438,9 @@
     }
 
     dom.localAudioElement.addEventListener('error', () => {
+      if (state.playlist.length === 0 || !dom.localAudioElement.getAttribute('src')) {
+        return;
+      }
       if (dom.playerErrorBox) {
         dom.playerErrorBox.textContent = 'El archivo de audio está dañado o su códec no es compatible.';
         dom.playerErrorBox.hidden = false;
@@ -1582,7 +1586,7 @@
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
-      URL.revokeObjectURL(url);
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
     });
 
     dom.closeIosModalBtn.addEventListener('click', () => {
@@ -1808,7 +1812,11 @@
       limiterEnabled: payload.limiterEnabled
     };
     saved.unshift(newEntry);
-    localStorage.setItem(STORAGE_KEY_PROFILES, JSON.stringify(saved.slice(0, 20)));
+    try {
+      localStorage.setItem(STORAGE_KEY_PROFILES, JSON.stringify(saved.slice(0, 20)));
+    } catch (_) {
+      // Ignorar si storage está lleno o bloqueado
+    }
   }
 
   function setAccountStatus(msg) {
@@ -2061,7 +2069,11 @@
           return;
         }
         const remaining = getSavedProfiles().filter((item) => item.profileId !== prof.profileId);
-        localStorage.setItem(STORAGE_KEY_PROFILES, JSON.stringify(remaining));
+        try {
+          localStorage.setItem(STORAGE_KEY_PROFILES, JSON.stringify(remaining));
+        } catch (_) {
+          // Ignorar si storage está bloqueado
+        }
         renderSavedProfiles();
       });
 

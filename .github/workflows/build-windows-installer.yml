@@ -1,0 +1,123 @@
+name: Build Windows Installer
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'desktop-windows/**'
+      - 'data/speakers.json'
+      - 'data/presets.json'
+      - 'assets/**'
+      - '.github/workflows/build-windows-installer.yml'
+    tags:
+      - 'v*'
+  pull_request:
+    branches:
+      - main
+    paths:
+      - 'desktop-windows/**'
+      - 'data/speakers.json'
+      - 'data/presets.json'
+      - 'assets/**'
+      - '.github/workflows/build-windows-installer.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-installer:
+    name: Compilar OpenSpeaker-EQ-Setup.exe (Windows x64)
+    runs-on: windows-latest
+
+    steps:
+      - name: Descargar repositorio
+        uses: actions/checkout@v4
+
+      - name: Configurar Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+          cache-dependency-path: 'desktop-windows/requirements.txt'
+
+      - name: Instalar dependencias y PyInstaller
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r desktop-windows/requirements.txt
+          pip install pyinstaller==6.11.1
+
+      - name: Validar integridad de código Python
+        run: |
+          python -m py_compile desktop-windows/src/main.py desktop-windows/src/core/__init__.py desktop-windows/src/core/eq_calculator.py desktop-windows/src/core/speaker_repository.py desktop-windows/src/bridge/__init__.py desktop-windows/src/bridge/apo_manager.py desktop-windows/src/ui/__init__.py desktop-windows/src/ui/theme.py desktop-windows/src/ui/curve_canvas.py desktop-windows/src/ui/main_window.py desktop-windows/src/ui/tray_icon.py desktop-windows/installer/build_icon.py
+
+      - name: Generar icono multi-resolución (.ico)
+        run: |
+          python desktop-windows/installer/build_icon.py
+
+      - name: Empaquetar aplicación modular con PyInstaller (--onedir)
+        run: |
+          pyinstaller `
+            --onedir `
+            --windowed `
+            --noconfirm `
+            --clean `
+            --name "OpenSpeakerEQ" `
+            --icon "desktop-windows/installer/app_icon.ico" `
+            --add-data "data/speakers.json;data" `
+            --add-data "data/presets.json;data" `
+            --add-data "desktop-windows/installer/app_icon.ico;assets" `
+            --paths "desktop-windows/src" `
+            "desktop-windows/src/main.py"
+
+      - name: Verificar Inno Setup 6 (ISCC.exe)
+        shell: pwsh
+        run: |
+          $isccCandidates = @(
+            "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+            "${env:ProgramFiles}\Inno Setup 6\ISCC.exe"
+          )
+          $iscc = $isccCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $iscc) {
+            Write-Host "Instalando Inno Setup mediante Chocolatey..."
+            choco install innosetup -y --no-progress
+            $iscc = $isccCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          }
+          if (-not $iscc) {
+            throw "No se pudo localizar ISCC.exe después de verificar Inno Setup 6."
+          }
+          echo "ISCC_PATH=$iscc" >> $env:GITHUB_ENV
+
+      - name: Compilar instalador OpenSpeaker-EQ-Setup.exe
+        shell: pwsh
+        run: |
+          $distDir = (Resolve-Path "dist\OpenSpeakerEQ").Path
+          New-Item -ItemType Directory -Force -Path "dist-installer" | Out-Null
+          $outDir = (Resolve-Path "dist-installer").Path
+          & "$env:ISCC_PATH" `
+            "/DDistDir=$distDir" `
+            "/DOutputDir=$outDir" `
+            "desktop-windows\installer\openspeaker_eq.iss"
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+          $setupExe = Join-Path $outDir "OpenSpeaker-EQ-Setup.exe"
+          if (-not (Test-Path $setupExe)) {
+            throw "Fallo al generar OpenSpeaker-EQ-Setup.exe"
+          }
+          Get-Item $setupExe | Select-Object Name, Length
+
+      - name: Subir artefacto del instalador Windows
+        uses: actions/upload-artifact@v4
+        with:
+          name: OpenSpeaker-EQ-Setup
+          path: dist-installer/OpenSpeaker-EQ-Setup.exe
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Adjuntar instalador a GitHub Release (tags v*)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist-installer/OpenSpeaker-EQ-Setup.exe

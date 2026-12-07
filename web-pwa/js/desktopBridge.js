@@ -9,7 +9,9 @@
   'use strict';
 
   function round1(val) {
-    return Number(val || 0).toFixed(1);
+    const n = Number(val || 0);
+    if (!Number.isFinite(n) || Math.abs(n) < 0.05) return '0.0';
+    return n.toFixed(1);
   }
 
   /**
@@ -359,7 +361,7 @@
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
   const api = {

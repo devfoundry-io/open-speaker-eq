@@ -17,7 +17,8 @@
   }
 
   function roundToHalfDb(value) {
-    return Math.round(value * 2) / 2;
+    const rounded = Math.round(value * 2) / 2;
+    return rounded === 0 ? 0 : rounded;
   }
 
   function parseLocaleNumber(str) {

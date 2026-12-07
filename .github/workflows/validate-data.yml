@@ -5,12 +5,18 @@ on:
     paths:
       - "data/**"
       - "web-pwa/**"
+      - "browser-extension/data/**"
+      - "android-app/app/src/main/assets/**"
+      - "desktop-windows/**"
       - "scripts/**"
       - ".github/workflows/validate-data.yml"
   pull_request:
     paths:
       - "data/**"
       - "web-pwa/**"
+      - "browser-extension/data/**"
+      - "android-app/app/src/main/assets/**"
+      - "desktop-windows/**"
       - "scripts/**"
       - ".github/workflows/validate-data.yml"
 

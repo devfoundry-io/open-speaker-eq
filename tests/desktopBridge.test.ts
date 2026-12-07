@@ -111,7 +111,10 @@ test('Browser extension manifests, shared modules, Windows .bat, and packaging w
   assert.ok(firefoxManifest.permissions.includes('scripting'));
   assert.ok(firefoxManifest.host_permissions.includes('<all_urls>'));
   assert.equal(firefoxManifest.browser_specific_settings.gecko.id, 'openspeaker-eq@devfoundry.io');
-  assert.equal(firefoxManifest.browser_specific_settings.gecko.strict_min_version, '109.0');
+  assert.equal(firefoxManifest.browser_specific_settings.gecko.strict_min_version, '142.0');
+  assert.deepEqual(firefoxManifest.browser_specific_settings.gecko.data_collection_permissions, {
+    required: ['none']
+  });
 
   // Verify every file declared in manifest.json exists physically inside browser-extension/
   const extRoot = path.resolve(process.cwd(), 'browser-extension');

@@ -56,7 +56,10 @@ jobs:
           import json
           for p in ["build-ext/chromium/manifest.json", "build-ext/firefox/manifest.json", "build-ext/chromium/data/speakers.json"]:
               with open(p, "r", encoding="utf-8") as f:
-                  json.load(f)
+                  data = json.load(f)
+              if p.endswith("firefox/manifest.json"):
+                  gecko = data["browser_specific_settings"]["gecko"]
+                  assert gecko["data_collection_permissions"]["required"] == ["none"]
           EOF
           (cd build-ext/chromium && zip -r ../../dist-extensions/OpenSpeaker-EQ-Chromium.zip . -x "*.DS_Store" "__MACOSX/*" "*.bak" "*.git*" "node_modules/*" "manifests/*" "*.md")
           (cd build-ext/firefox && zip -r ../../dist-extensions/OpenSpeaker-EQ-Firefox.zip . -x "*.DS_Store" "__MACOSX/*" "*.bak" "*.git*" "node_modules/*" "manifests/*" "*.md")

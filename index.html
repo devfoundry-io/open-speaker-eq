@@ -198,6 +198,7 @@
               <button type="button" class="preset-btn" data-preset="voice">Voz / Podcast</button>
               <button type="button" class="preset-btn" data-preset="cinema">Cine / Diálogos</button>
               <button type="button" class="preset-btn" data-preset="bass_safe">Graves Seguros</button>
+              <button type="button" class="preset-btn" data-preset="night-dialogue">Modo Noche / Diálogos</button>
             </div>
           </article>
 
@@ -387,6 +388,13 @@
           </div>
         </div>
 
+        <div class="canvas-compare-bar">
+          <label for="compareSpeakerSelect" class="field-label compare-label">Comparar contra...</label>
+          <select id="compareSpeakerSelect" class="select-input compare-select" aria-label="Comparar curva contra una segunda bocina">
+            <option value="">Sin comparación</option>
+          </select>
+        </div>
+
         <div class="canvas-wrapper">
           <canvas
             id="eqCurveCanvas"
@@ -395,6 +403,27 @@
             height="260"
             aria-label="Curva de respuesta en frecuencia del ecualizador DSP de 20 Hz a 20 kHz"
           ></canvas>
+        </div>
+
+        <div id="compareSummaryCard" class="compare-summary-card" aria-live="polite" hidden>
+          <div class="compare-summary-header">
+            <span class="compare-legend-item is-primary">A: <strong id="compareActiveName">Perfil activo</strong></span>
+            <span class="compare-legend-item is-secondary">B: <strong id="compareTargetName">Perfil comparado</strong></span>
+          </div>
+          <div class="compare-metrics-grid">
+            <div class="compare-metric-cell">
+              <span class="telemetry-label">Diferencia en corte HPF (Hz)</span>
+              <strong id="compareHpfDiff" class="telemetry-value tabular">—</strong>
+            </div>
+            <div class="compare-metric-cell">
+              <span class="telemetry-label">Diferencia en Pre-Ganancia segura (dB)</span>
+              <strong id="comparePreGainDiff" class="telemetry-value tabular">—</strong>
+            </div>
+            <div class="compare-metric-cell compare-metric-wide">
+              <span class="telemetry-label">Diferencia tonal dominante</span>
+              <strong id="compareTonalDiff" class="compare-tonal-note">—</strong>
+            </div>
+          </div>
         </div>
       </article>
 

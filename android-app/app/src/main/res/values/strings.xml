@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">OpenSpeaker EQ</string>
+    <string name="adaptive_loudness_title">Loudness Adaptativo (Compensación a volumen bajo)</string>
+    <string name="adaptive_loudness_default_meta">Compensa +3.5 dB en graves seguros (110–140 Hz) y +2.5 dB en aire bajo 45% de volumen.</string>
+    <string name="tone_generator_section">GENERADOR DE TONOS DE DIAGNÓSTICO</string>
+    <string name="tone_mode_pink">Ruido Rosa</string>
+    <string name="tone_mode_sweep">Barrido Log (40 Hz–16 kHz / 10 s)</string>
+    <string name="tone_play">Reproducir Señal</string>
+    <string name="tone_stop">Detener Señal</string>
+    <string name="tone_idle_readout">Señal detenida · Sin MP3/WAV locales</string>
+    <string name="backup_section">RESPALDO UNIVERSAL (.JSON)</string>
+    <string name="backup_desc">Exporta o importa perfiles personalizados, enlaces Bluetooth y ajustes DSP compatibles con la aplicación web.</string>
+    <string name="backup_export">Exportar respaldo (.json)</string>
+    <string name="backup_import">Importar respaldo (.json)</string>
+    <string name="backup_status_idle">Sin respaldo exportado o importado en esta sesión.</string>
+    <string name="widget_1x1_label">OpenSpeaker EQ (1x1)</string>
+    <string name="widget_1x1_desc">Botón compacto para alternar EQ ON / BYPASS con un toque.</string>
+    <string name="widget_4x1_label">OpenSpeaker EQ (4x1 Control)</string>
+    <string name="widget_4x1_desc">Barra de control con bocina activa, Bypass A/B y 3 presets rápidos.</string>
+    <string name="widget_status_on">EQ ON</string>
+    <string name="widget_status_bypass">BYPASS</string>
+    <string name="widget_default_speaker">Perfil base</string>
+    <string name="widget_preset_base">Base</string>
+    <string name="widget_preset_voice">Voz</string>
+    <string name="widget_preset_bass">Graves Seguros</string>
+</resources>

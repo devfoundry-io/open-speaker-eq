@@ -43,6 +43,11 @@
       id: 'bass_safe',
       label: 'Graves Seguros',
       offsets: [0, 1.5, 3.0, 1.0, -0.5, 0, 0, 0.5, 1.0, 0.5]
+    },
+    'night-dialogue': {
+      id: 'night-dialogue',
+      label: 'Modo Noche / Diálogos',
+      offsets: [0, -4.0, -2.5, -2.0, 0, 0, 3.0, 2.0, 0, 0]
     }
   });
 
@@ -223,8 +228,14 @@
     const driverType = specs.driver_type || 'full_range';
     const enclosureType = specs.enclosure_type || 'passive_radiator_compact';
 
+    const preset = USE_PRESETS[opts.presetId] || USE_PRESETS.flat_target;
+    const isNightDialogue = preset.id === 'night-dialogue';
+
     const kEnclosure = ENCLOSURE_HPF_FACTOR[enclosureType] ?? 1.00;
-    const hpfHz = Math.round(fMin * kEnclosure);
+    const baseHpfHz = Math.round(fMin * kEnclosure);
+    const hpfHz = isNightDialogue
+      ? Math.max(110, Math.round(fMin * 1.25))
+      : baseHpfHz;
 
     const rawBase = new Array(ISO_BANDS_HZ.length).fill(0);
 
@@ -286,7 +297,6 @@
       ? speaker.base_eq_gains.map((g) => clamp(roundToHalfDb(Number(g) || 0), -5.0, 4.5))
       : rawBase.map((g) => clamp(roundToHalfDb(g), -12, 12));
 
-    const preset = USE_PRESETS[opts.presetId] || USE_PRESETS.flat_target;
     const userOffsets = Array.isArray(opts.userOffsetsDb) && opts.userOffsetsDb.length === 10
       ? opts.userOffsetsDb
       : new Array(10).fill(0);
@@ -364,6 +374,17 @@
     } else if (pRms <= 40) {
       limiterThresholdDb = -2.0;
     }
+    if (isNightDialogue) {
+      limiterThresholdDb = Math.min(limiterThresholdDb, -3.0);
+    }
+
+    const baseCompRatio = Number((1.0 + (safeLoudnessPct / 100) * 1.8).toFixed(2));
+    const compressor = {
+      enabled: isNightDialogue || safeLoudnessPct > 0,
+      thresholdDb: isNightDialogue ? -24.0 : -22.0,
+      ratio: isNightDialogue ? Math.max(1.8, baseCompRatio) : baseCompRatio,
+      makeupDb: safeLoudnessGainDb
+    };
 
     const limiter = {
       thresholdDb: limiterThresholdDb,
@@ -381,6 +402,7 @@
       baseGains,
       presetId: preset.id,
       presetOffsets: preset.offsets,
+      nightMode: isNightDialogue,
       finalGains,
       combinedGains,
       effectBandOffsets,
@@ -394,9 +416,43 @@
         safeLoudnessPct,
         safeLoudnessGainDb
       },
+      compressor,
       preGainDb,
       preGainLinear,
       limiter
+    };
+  }
+
+  function compareDspProfiles(activeSpeaker, activeDsp, compareSpeaker, options) {
+    if (!activeSpeaker || !activeDsp || !compareSpeaker) {
+      return null;
+    }
+    const opts = options || {};
+    const compareDsp = calculateDspProfile(compareSpeaker, {
+      presetId: opts.presetId || activeDsp.presetId || 'flat_target'
+    });
+    const hpfDiffHz = Math.round(activeDsp.hpfHz - compareDsp.hpfHz);
+    const preGainDiffDb = Number((activeDsp.preGainDb - compareDsp.preGainDb).toFixed(1));
+    let dominantIdx = 0;
+    let maxAbsDelta = -1;
+    let dominantDeltaDb = 0;
+    for (let i = 0; i < ISO_BANDS_HZ.length; i += 1) {
+      const aGain = Number((activeDsp.finalGains && activeDsp.finalGains[i]) || 0);
+      const bGain = Number((compareDsp.finalGains && compareDsp.finalGains[i]) || 0);
+      const delta = Number((aGain - bGain).toFixed(1));
+      if (Math.abs(delta) > maxAbsDelta) {
+        maxAbsDelta = Math.abs(delta);
+        dominantIdx = i;
+        dominantDeltaDb = delta;
+      }
+    }
+    return {
+      compareSpeaker,
+      compareDsp,
+      hpfDiffHz,
+      preGainDiffDb,
+      dominantFreqHz: ISO_BANDS_HZ[dominantIdx],
+      dominantDeltaDb
     };
   }
 
@@ -427,6 +483,7 @@
     clamp,
     roundToHalfDb,
     calculateDspProfile,
+    compareDspProfiles,
     searchSpeakers
   };
 

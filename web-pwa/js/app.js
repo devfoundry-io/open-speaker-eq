@@ -57,7 +57,8 @@
     shuffleMode: false,
     outputDevices: [],
     selectedOutputId: 'default',
-    outputBindings: {}
+    outputBindings: {},
+    compareSpeakerId: ''
   };
 
   const dom = {
@@ -119,6 +120,13 @@
     vuMeterDb: document.getElementById('vuMeterDb'),
     limiterActiveBadge: document.getElementById('limiterActiveBadge'),
     eqCurveCanvas: document.getElementById('eqCurveCanvas'),
+    compareSpeakerSelect: document.getElementById('compareSpeakerSelect'),
+    compareSummaryCard: document.getElementById('compareSummaryCard'),
+    compareActiveName: document.getElementById('compareActiveName'),
+    compareTargetName: document.getElementById('compareTargetName'),
+    compareHpfDiff: document.getElementById('compareHpfDiff'),
+    comparePreGainDiff: document.getElementById('comparePreGainDiff'),
+    compareTonalDiff: document.getElementById('compareTonalDiff'),
 
     hpfToggle: document.getElementById('hpfToggle'),
     limiterToggle: document.getElementById('limiterToggle'),
@@ -222,6 +230,7 @@
 
     await loadSpeakersDatabase();
     renderSpeakerOptions();
+    renderCompareOptions();
     renderSpeakerInfo();
     renderSavedProfiles();
     renderOutputBindingsList();
@@ -379,6 +388,74 @@
     });
   }
 
+  function renderCompareOptions() {
+    if (!dom.compareSpeakerSelect) return;
+    const prevValue = state.compareSpeakerId || '';
+    dom.compareSpeakerSelect.innerHTML = '';
+
+    const defaultOpt = document.createElement('option');
+    defaultOpt.value = '';
+    defaultOpt.textContent = 'Sin comparación';
+    dom.compareSpeakerSelect.appendChild(defaultOpt);
+
+    state.speakers.forEach((spk) => {
+      const opt = document.createElement('option');
+      opt.value = spk.id;
+      opt.textContent = spk.model_name;
+      if (spk.id === prevValue) {
+        opt.selected = true;
+      }
+      dom.compareSpeakerSelect.appendChild(opt);
+    });
+
+    if (prevValue && !state.speakers.some((s) => s.id === prevValue)) {
+      state.compareSpeakerId = '';
+      dom.compareSpeakerSelect.value = '';
+    }
+  }
+
+  function getActiveComparison(dsp) {
+    if (!state.compareSpeakerId || !dsp || !EqCalc.compareDspProfiles) return null;
+    const targetSpeaker = state.speakers.find((s) => s.id === state.compareSpeakerId);
+    if (!targetSpeaker) return null;
+    return EqCalc.compareDspProfiles(state.activeSpeaker, dsp, targetSpeaker, {
+      presetId: state.presetId
+    });
+  }
+
+  function truncateLabel(text, maxLen) {
+    const clean = String(text || '').trim();
+    if (clean.length <= maxLen) return clean;
+    return `${clean.slice(0, Math.max(4, maxLen - 1))}…`;
+  }
+
+  function updateComparisonUi(dsp) {
+    if (!dom.compareSummaryCard) return null;
+    const comparison = getActiveComparison(dsp);
+    if (!comparison) {
+      dom.compareSummaryCard.hidden = true;
+      return null;
+    }
+
+    dom.compareSummaryCard.hidden = false;
+    if (dom.compareActiveName) {
+      dom.compareActiveName.textContent = state.activeSpeaker ? state.activeSpeaker.model_name : 'Perfil activo';
+    }
+    if (dom.compareTargetName) {
+      dom.compareTargetName.textContent = comparison.compareSpeaker.model_name;
+    }
+    if (dom.compareHpfDiff) {
+      dom.compareHpfDiff.textContent = comparison.hpfText;
+    }
+    if (dom.comparePreGainDiff) {
+      dom.comparePreGainDiff.textContent = comparison.preGainText;
+    }
+    if (dom.compareTonalDiff) {
+      dom.compareTonalDiff.textContent = comparison.tonalSummary;
+    }
+    return comparison;
+  }
+
   function renderSpeakerInfo() {
     const spk = state.activeSpeaker;
     if (!spk) return;
@@ -442,8 +519,9 @@
         : 'HPF desactivado · Precaución con subgraves en volumen alto';
     }
     if (dom.limiterProtectionDesc) {
+      const nightLabel = dsp.nightMode ? ' · Modo Noche' : '';
       dom.limiterProtectionDesc.textContent = state.limiterEnabled
-        ? `Umbral: ${dsp.limiter.thresholdDb.toFixed(1)} dBFS · Ratio ${dsp.limiter.ratio}:1`
+        ? `Umbral: ${dsp.limiter.thresholdDb.toFixed(1)} dBFS · Ratio ${dsp.limiter.ratio}:1${nightLabel}`
         : 'Limitador desactivado · Picos digitales sin recorte';
     }
 
@@ -455,7 +533,9 @@
     dom.vocalClarityValue.textContent = `${state.vocalClarityPct}%`;
     dom.vocalClarityMeta.textContent = `Presencia 1–3 kHz: +${fx.vocalClarityBoostDb.toFixed(1)} dB · Limpieza 250 Hz: ${fx.vocalClarityCutDb.toFixed(1)} dB`;
     dom.safeLoudnessValue.textContent = `${state.safeLoudnessPct}%`;
-    dom.safeLoudnessMeta.textContent = `Compresión suave + ganancia: +${fx.safeLoudnessGainDb.toFixed(1)} dB (máx. +5.0 dB)`;
+    dom.safeLoudnessMeta.textContent = dsp.nightMode
+      ? `Modo Noche activo (${dsp.compressor.ratio}:1 desde ${dsp.compressor.thresholdDb} dB) + ganancia: +${fx.safeLoudnessGainDb.toFixed(1)} dB`
+      : `Compresión suave + ganancia: +${fx.safeLoudnessGainDb.toFixed(1)} dB (máx. +5.0 dB)`;
     if (dom.stereoWidthMeta) {
       dom.stereoWidthMeta.textContent = state.activeSpeaker && state.activeSpeaker.channel_mode === 'mono'
         ? 'Dispositivo MONO: mantén en 100% (neutro) para evitar cancelación de fase'
@@ -522,6 +602,7 @@
     }
 
     updateMediaSessionMetadata();
+    updateComparisonUi(dsp);
     drawEqCurve(dsp);
   }
 
@@ -695,21 +776,115 @@
       ctx.fillText(formatFreqShort(f), x, padTop + plotH + 7);
     });
 
+    const comparison = getActiveComparison(dsp);
+
+    // Calcular geometría de leyenda superior derecha primero para evitar solapamientos con etiquetas HPF
+    let legendRect = null;
+    let labelA = '';
+    let labelB = '';
+    const isNarrowCanvas = width < 500;
+    if (comparison) {
+      const maxChars = isNarrowCanvas ? 11 : 22;
+      labelA = `A: ${truncateLabel(state.activeSpeaker && state.activeSpeaker.model_name, maxChars)}`;
+      labelB = `B: ${truncateLabel(comparison.compareSpeaker.model_name, maxChars)}`;
+      ctx.save();
+      ctx.font = isNarrowCanvas ? '10px ui-monospace, monospace' : '11px ui-monospace, monospace';
+      const maxTextW = Math.max(ctx.measureText(labelA).width, ctx.measureText(labelB).width);
+      const boxW = Math.min(plotW * 0.46, maxTextW + 32);
+      const boxH = isNarrowCanvas ? 36 : 42;
+      const boxX = width - padRight - boxW - 6;
+      const boxY = padTop + 4;
+      legendRect = { boxX, boxY, boxW, boxH };
+      ctx.restore();
+    }
+
+    let xHpfA = -1;
+    let xHpfB = -1;
     if (state.hpfEnabled) {
-      const xHpf = freqToX(dsp.hpfHz);
+      xHpfA = freqToX(dsp.hpfHz);
       ctx.save();
       ctx.setLineDash([4, 4]);
       ctx.strokeStyle = 'rgba(244, 63, 94, 0.78)';
       ctx.lineWidth = 1.5;
       ctx.beginPath();
-      ctx.moveTo(xHpf, padTop);
-      ctx.lineTo(xHpf, padTop + plotH);
+      ctx.moveTo(xHpfA, padTop);
+      ctx.lineTo(xHpfA, padTop + plotH);
       ctx.stroke();
       ctx.restore();
+    }
 
-      ctx.fillStyle = '#FDA4AF';
-      ctx.textAlign = 'left';
-      ctx.fillText(`HPF ${dsp.hpfHz}Hz`, Math.min(width - 78, xHpf + 5), padTop + 4);
+    if (comparison && state.hpfEnabled) {
+      xHpfB = freqToX(comparison.compareDsp.hpfHz);
+      ctx.save();
+      ctx.setLineDash([4, 4]);
+      ctx.strokeStyle = 'rgba(245, 158, 11, 0.78)';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(xHpfB, padTop);
+      ctx.lineTo(xHpfB, padTop + plotH);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    if (state.hpfEnabled) {
+      ctx.save();
+      ctx.font = isNarrowCanvas ? '10px ui-monospace, monospace' : '11px ui-monospace, monospace';
+      ctx.textBaseline = 'top';
+      const rightLimit = legendRect ? legendRect.boxX - 6 : width - padRight - 4;
+      const hpfAText = comparison
+        ? (isNarrowCanvas ? `A: ${dsp.hpfHz}Hz` : `HPF A: ${dsp.hpfHz}Hz`)
+        : `HPF ${dsp.hpfHz}Hz`;
+
+      if (comparison && xHpfB >= 0) {
+        const hpfBText = isNarrowCanvas
+          ? `B: ${comparison.compareDsp.hpfHz}Hz`
+          : `HPF B: ${comparison.compareDsp.hpfHz}Hz`;
+        const wA = ctx.measureText(hpfAText).width;
+        const wB = ctx.measureText(hpfBText).width;
+        const closePair = Math.abs(xHpfA - xHpfB) < Math.max(wA, wB) + 12;
+
+        if (closePair) {
+          // Colocar etiqueta izquierda hacia la izquierda y etiqueta derecha hacia la derecha (sin cruzar líneas)
+          const leftIsA = xHpfA <= xHpfB;
+          const xLeft = leftIsA ? xHpfA : xHpfB;
+          const xRight = leftIsA ? xHpfB : xHpfA;
+          const leftText = leftIsA ? hpfAText : hpfBText;
+          const rightText = leftIsA ? hpfBText : hpfAText;
+          const leftColor = leftIsA ? '#FDA4AF' : '#FCD34D';
+          const rightColor = leftIsA ? '#FCD34D' : '#FDA4AF';
+          const leftW = leftIsA ? wA : wB;
+          const rightW = leftIsA ? wB : wA;
+
+          if (xLeft - 5 - leftW >= padLeft + 2) {
+            ctx.fillStyle = leftColor;
+            ctx.textAlign = 'right';
+            ctx.fillText(leftText, xLeft - 5, padTop + 4);
+          } else {
+            ctx.fillStyle = leftColor;
+            ctx.textAlign = 'left';
+            ctx.fillText(leftText, Math.min(rightLimit - leftW, xRight + 5), padTop + 4);
+          }
+
+          const rightY = (xLeft - 5 - leftW >= padLeft + 2) ? padTop + 4 : padTop + 18;
+          ctx.fillStyle = rightColor;
+          ctx.textAlign = 'left';
+          ctx.fillText(rightText, Math.min(rightLimit - rightW, xRight + 5), rightY);
+        } else {
+          ctx.fillStyle = '#FDA4AF';
+          ctx.textAlign = 'left';
+          ctx.fillText(hpfAText, Math.min(rightLimit - wA, xHpfA + 5), padTop + 4);
+
+          ctx.fillStyle = '#FCD34D';
+          ctx.textAlign = 'left';
+          ctx.fillText(hpfBText, Math.min(rightLimit - wB, xHpfB + 5), padTop + 4);
+        }
+      } else {
+        const wA = ctx.measureText(hpfAText).width;
+        ctx.fillStyle = '#FDA4AF';
+        ctx.textAlign = 'left';
+        ctx.fillText(hpfAText, Math.min(width - padRight - wA - 4, xHpfA + 5), padTop + 4);
+      }
+      ctx.restore();
     }
 
     const yPre = dbToY(dsp.preGainDb);
@@ -742,9 +917,40 @@
     ctx.lineTo(freqToX(freqs[numPoints - 1]), zeroY);
     ctx.lineTo(freqToX(freqs[0]), zeroY);
     ctx.closePath();
-    ctx.fillStyle = state.bypassed ? 'rgba(148, 163, 184, 0.08)' : 'rgba(56, 189, 248, 0.16)';
+
+    if (state.bypassed) {
+      ctx.fillStyle = 'rgba(148, 163, 184, 0.08)';
+    } else {
+      const grad = ctx.createLinearGradient(0, padTop, 0, padTop + plotH);
+      grad.addColorStop(0, 'rgba(56, 189, 248, 0.28)');
+      grad.addColorStop(0.55, 'rgba(56, 189, 248, 0.12)');
+      grad.addColorStop(1, 'rgba(56, 189, 248, 0.02)');
+      ctx.fillStyle = grad;
+    }
     ctx.fill();
 
+    // Curva del perfil comparado (B) en línea discontinua ámbar (#F59E0B)
+    if (comparison) {
+      const compareResponseDb = audioEngine.computeCombinedResponseDb(freqs, comparison.compareDsp, {
+        forceAnalytical: true,
+        hpfEnabled: state.hpfEnabled
+      });
+      ctx.save();
+      ctx.setLineDash([6, 4]);
+      ctx.beginPath();
+      for (let i = 0; i < numPoints; i += 1) {
+        const x = freqToX(freqs[i]);
+        const y = dbToY(compareResponseDb[i]);
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.strokeStyle = '#F59E0B';
+      ctx.lineWidth = 2.2;
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Curva del perfil activo (A) en línea sólida azul cian (#38BDF8)
     ctx.beginPath();
     for (let i = 0; i < numPoints; i += 1) {
       const x = freqToX(freqs[i]);
@@ -764,6 +970,48 @@
       ctx.fillStyle = state.bypassed ? '#94A3B8' : '#7DD3FC';
       ctx.fill();
     });
+
+    // Leyenda en esquina superior derecha cuando hay comparación activa
+    if (comparison && legendRect) {
+      const { boxX, boxY, boxW, boxH } = legendRect;
+      const row1Y = boxY + (isNarrowCanvas ? 11 : 13);
+      const row2Y = boxY + (isNarrowCanvas ? 25 : 29);
+
+      ctx.save();
+      ctx.font = isNarrowCanvas ? '10px ui-monospace, monospace' : '11px ui-monospace, monospace';
+      ctx.fillStyle = 'rgba(11, 17, 32, 0.88)';
+      ctx.strokeStyle = '#26354D';
+      ctx.lineWidth = 1;
+      ctx.fillRect(boxX, boxY, boxW, boxH);
+      ctx.strokeRect(boxX, boxY, boxW, boxH);
+
+      // Swatch A (cian sólido)
+      ctx.strokeStyle = state.bypassed ? '#64748B' : '#38BDF8';
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.moveTo(boxX + 7, row1Y);
+      ctx.lineTo(boxX + 21, row1Y);
+      ctx.stroke();
+
+      ctx.fillStyle = '#E2E8F0';
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(labelA, boxX + 26, row1Y, Math.max(20, boxW - 32));
+
+      // Swatch B (ámbar discontinuo)
+      ctx.setLineDash([4, 3]);
+      ctx.strokeStyle = '#F59E0B';
+      ctx.lineWidth = 2.0;
+      ctx.beginPath();
+      ctx.moveTo(boxX + 7, row2Y);
+      ctx.lineTo(boxX + 21, row2Y);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      ctx.fillStyle = '#FDE68A';
+      ctx.fillText(labelB, boxX + 26, row2Y, Math.max(20, boxW - 32));
+      ctx.restore();
+    }
   }
 
   /* ------------------------------------------------------------------------
@@ -801,6 +1049,16 @@
         recalculateAndApplyDsp();
       }
     });
+
+    if (dom.compareSpeakerSelect) {
+      dom.compareSpeakerSelect.addEventListener('change', () => {
+        state.compareSpeakerId = dom.compareSpeakerSelect.value || '';
+        if (state.currentDsp) {
+          updateComparisonUi(state.currentDsp);
+          drawEqCurve(state.currentDsp);
+        }
+      });
+    }
 
     dom.toggleManualBtn.addEventListener('click', () => {
       const isOpen = !dom.manualSpeakerPanel.hidden;
@@ -874,6 +1132,7 @@
       state.userBandOffsets = new Array(10).fill(0);
       dom.speakerSearchInput.value = '';
       renderSpeakerOptions();
+      renderCompareOptions();
       dom.speakerSelect.value = customSpeaker.id;
       renderSpeakerInfo();
       recalculateAndApplyDsp();
@@ -1662,6 +1921,7 @@
           }
         });
         renderSpeakerOptions();
+        renderCompareOptions();
       }
 
       setAccountStatus('');

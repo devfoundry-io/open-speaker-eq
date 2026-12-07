@@ -16,7 +16,7 @@
         android:allowBackup="true"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
-        android:label="OpenSpeaker EQ"
+        android:label="@string/app_name"
         android:supportsRtl="true"
         android:theme="@style/Theme.OpenSpeakerEq">
 
@@ -35,6 +35,35 @@
             android:enabled="true"
             android:exported="false"
             android:foregroundServiceType="mediaPlayback" />
+
+        <receiver
+            android:name=".widget.OpenSpeakerCompactWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_1x1_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="com.openspeakereq.widget.ACTION_TOGGLE_AB" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_info_1x1" />
+        </receiver>
+
+        <receiver
+            android:name=".widget.OpenSpeakerBarWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_4x1_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="com.openspeakereq.widget.ACTION_TOGGLE_AB" />
+                <action android:name="com.openspeakereq.widget.ACTION_PRESET_BASE" />
+                <action android:name="com.openspeakereq.widget.ACTION_PRESET_VOICE" />
+                <action android:name="com.openspeakereq.widget.ACTION_PRESET_BASS" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_info_4x1" />
+        </receiver>
     </application>
 
 </manifest>

@@ -1,0 +1,44 @@
+{
+  "schema_version": "1.0.0",
+  "license": "CC-BY-4.0",
+  "bands_hz": [31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000],
+  "presets": [
+    {
+      "id": "flat_target",
+      "label": "Corrección Base",
+      "offsets_db": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    },
+    {
+      "id": "music",
+      "label": "Música Balanceada",
+      "offsets_db": [0, 1.0, 1.5, -0.5, 0, 0, 0.5, 1.0, 1.5, 1.0]
+    },
+    {
+      "id": "voice",
+      "label": "Voz / Podcast",
+      "offsets_db": [-3.0, -3.0, -2.0, -1.0, 1.5, 2.5, 3.0, 1.5, -1.0, -2.0]
+    },
+    {
+      "id": "cinema",
+      "label": "Cine / Diálogos",
+      "offsets_db": [-1.0, 1.0, 1.5, -1.5, 1.0, 2.0, 2.5, 1.5, 0.5, 0]
+    },
+    {
+      "id": "bass_safe",
+      "label": "Graves Seguros",
+      "offsets_db": [0, 1.5, 3.0, 1.0, -0.5, 0, 0, 0.5, 1.0, 0.5]
+    },
+    {
+      "id": "night-dialogue",
+      "label": "Modo Noche / Diálogos",
+      "offsets_db": [0, -4.0, -2.5, -2.0, 0, 0, 3.0, 2.0, 0, 0],
+      "hpf_multiplier": 1.25,
+      "hpf_min_hz": 110,
+      "limiter_ceiling_db": -3.0,
+      "compressor": {
+        "threshold_db": -24.0,
+        "ratio": 1.8
+      }
+    }
+  ]
+}

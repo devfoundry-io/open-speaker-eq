@@ -49,6 +49,11 @@
       id: 'bass_safe',
       label: 'Graves Seguros',
       offsets: [0, 1.5, 3.0, 1.0, -0.5, 0, 0, 0.5, 1.0, 0.5]
+    },
+    'night-dialogue': {
+      id: 'night-dialogue',
+      label: 'Modo Noche / Diálogos',
+      offsets: [0, -4.0, -2.5, -2.0, 0, 0, 3.0, 2.0, 0, 0]
     }
   });
 
@@ -234,9 +239,15 @@
     const driverType = specs.driver_type || 'full_range';
     const enclosureType = specs.enclosure_type || 'passive_radiator_compact';
 
+    const preset = USE_PRESETS[opts.presetId] || USE_PRESETS.flat_target;
+    const isNightDialogue = preset.id === 'night-dialogue';
+
     // 1. Corte pasa-altos (HPF 24 dB/oct = 2 filtros Butterworth Q=0.707 en serie)
     const kEnclosure = ENCLOSURE_HPF_FACTOR[enclosureType] ?? 1.00;
-    const hpfHz = Math.round(fMin * kEnclosure);
+    const baseHpfHz = Math.round(fMin * kEnclosure);
+    const hpfHz = isNightDialogue
+      ? Math.max(110, Math.round(fMin * 1.25))
+      : baseHpfHz;
 
     const rawBase = new Array(ISO_BANDS_HZ.length).fill(0);
 
@@ -304,7 +315,6 @@
       ? speaker.base_eq_gains.map((g) => clamp(roundToHalfDb(Number(g) || 0), -5.0, 4.5))
       : rawBase.map((g) => clamp(roundToHalfDb(g), -12, 12));
 
-    const preset = USE_PRESETS[opts.presetId] || USE_PRESETS.flat_target;
     const userOffsets = Array.isArray(opts.userOffsetsDb) && opts.userOffsetsDb.length === 10
       ? opts.userOffsetsDb
       : new Array(10).fill(0);
@@ -403,13 +413,24 @@
     const preGainDb = -roundToHalfDb(maxBandBoost + 1.0);
     const preGainLinear = Math.pow(10, preGainDb / 20);
 
-    // 10. Parámetros del limitador protector
+    // 10. Parámetros del limitador protector y compresor suave
     let limiterThresholdDb = -1.0;
     if (pRms <= 10) {
       limiterThresholdDb = -3.0;
     } else if (pRms <= 40) {
       limiterThresholdDb = -2.0;
     }
+    if (isNightDialogue) {
+      limiterThresholdDb = Math.min(limiterThresholdDb, -3.0);
+    }
+
+    const baseCompRatio = Number((1.0 + (safeLoudnessPct / 100) * 1.8).toFixed(2));
+    const compressor = {
+      enabled: isNightDialogue || safeLoudnessPct > 0,
+      thresholdDb: isNightDialogue ? -24.0 : -22.0,
+      ratio: isNightDialogue ? Math.max(1.8, baseCompRatio) : baseCompRatio,
+      makeupDb: safeLoudnessGainDb
+    };
 
     const limiter = {
       thresholdDb: limiterThresholdDb,
@@ -427,6 +448,7 @@
       baseGains,
       presetId: preset.id,
       presetOffsets: preset.offsets,
+      nightMode: isNightDialogue,
       finalGains,
       combinedGains,
       effectBandOffsets,
@@ -448,9 +470,88 @@
         fMinHz: fMin,
         headroomDb: psychoBassHeadroomDb
       },
+      compressor,
       preGainDb,
       preGainLinear,
       limiter
+    };
+  }
+
+  /**
+   * Compara el perfil DSP activo (A) frente a un segundo perfil de bocina (B)
+   * devolviendo diferencias exactas en HPF (Hz), Pre-Ganancia (dB) y diferencia tonal dominante.
+   */
+  function compareDspProfiles(activeSpeaker, activeDsp, compareSpeaker, options) {
+    if (!activeSpeaker || !activeDsp || !compareSpeaker) {
+      return null;
+    }
+    const opts = options || {};
+    const compareDsp = calculateDspProfile(compareSpeaker, {
+      presetId: opts.presetId || activeDsp.presetId || 'flat_target'
+    });
+
+    const hpfDiffHz = Math.round(activeDsp.hpfHz - compareDsp.hpfHz);
+    const preGainDiffDb = Number((activeDsp.preGainDb - compareDsp.preGainDb).toFixed(1));
+
+    let dominantIdx = 0;
+    let maxAbsDelta = -1;
+    let dominantDeltaDb = 0;
+    for (let i = 0; i < ISO_BANDS_HZ.length; i += 1) {
+      const aGain = Number((activeDsp.finalGains && activeDsp.finalGains[i]) || 0);
+      const bGain = Number((compareDsp.finalGains && compareDsp.finalGains[i]) || 0);
+      const delta = Number((aGain - bGain).toFixed(1));
+      const absDelta = Math.abs(delta);
+      if (absDelta > maxAbsDelta) {
+        maxAbsDelta = absDelta;
+        dominantIdx = i;
+        dominantDeltaDb = delta;
+      }
+    }
+
+    const dominantFreqHz = ISO_BANDS_HZ[dominantIdx];
+    const freqLabel = dominantFreqHz >= 1000 ? `${dominantFreqHz / 1000} kHz` : `${dominantFreqHz} Hz`;
+
+    let hpfText = `0 Hz (idéntico: ${activeDsp.hpfHz} Hz)`;
+    if (hpfDiffHz > 0) {
+      hpfText = `+${hpfDiffHz} Hz (A corta ${hpfDiffHz} Hz más arriba)`;
+    } else if (hpfDiffHz < 0) {
+      hpfText = `${hpfDiffHz} Hz (B corta ${Math.abs(hpfDiffHz)} Hz más arriba)`;
+    }
+
+    let preGainText = `0.0 dB (idéntica: ${activeDsp.preGainDb.toFixed(1)} dB)`;
+    if (preGainDiffDb < 0) {
+      preGainText = `${preGainDiffDb.toFixed(1)} dB (A exige ${Math.abs(preGainDiffDb).toFixed(1)} dB más margen)`;
+    } else if (preGainDiffDb > 0) {
+      preGainText = `+${preGainDiffDb.toFixed(1)} dB (B exige ${preGainDiffDb.toFixed(1)} dB más margen)`;
+    }
+
+    let tonalSummary = '';
+    if (Math.abs(dominantDeltaDb) < 0.1 && hpfDiffHz === 0) {
+      tonalSummary = `Curvas equivalentes con corte común en ${activeDsp.hpfHz} Hz.`;
+    } else {
+      const bandPhrase = dominantDeltaDb < 0
+        ? `El perfil A atenúa ${dominantDeltaDb.toFixed(1)} dB más en ${freqLabel}`
+        : (dominantDeltaDb > 0
+          ? `El perfil A refuerza +${dominantDeltaDb.toFixed(1)} dB más en ${freqLabel}`
+          : `Misma respuesta por banda entre A y B`);
+      const hpfPhrase = hpfDiffHz > 0
+        ? `y protege ${hpfDiffHz} Hz más arriba en graves.`
+        : (hpfDiffHz < 0
+          ? `y corta ${Math.abs(hpfDiffHz)} Hz más abajo en graves.`
+          : `con el mismo corte HPF (${activeDsp.hpfHz} Hz).`);
+      tonalSummary = `${bandPhrase} ${hpfPhrase}`;
+    }
+
+    return {
+      compareSpeaker,
+      compareDsp,
+      hpfDiffHz,
+      preGainDiffDb,
+      dominantFreqHz,
+      dominantDeltaDb,
+      hpfText,
+      preGainText,
+      tonalSummary
     };
   }
 
@@ -575,6 +676,7 @@
     clamp,
     roundToHalfDb,
     calculateDspProfile,
+    compareDspProfiles,
     searchSpeakers,
     validateManualSpeakerInput,
     toSlug,

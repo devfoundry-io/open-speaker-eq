@@ -8,10 +8,8 @@ import android.content.Intent
 import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
-import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioRecord
-import android.media.AudioTrack
 import android.media.MediaRecorder
 import android.media.audiofx.AudioEffect
 import android.net.Uri
@@ -27,10 +25,13 @@ import android.widget.ArrayAdapter
 import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.RadioButton
+import android.widget.RadioGroup
 import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
 import android.widget.ViewFlipper
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
@@ -40,12 +41,15 @@ import com.google.android.material.chip.ChipGroup
 import com.google.android.material.materialswitch.MaterialSwitch
 import com.google.android.material.slider.LabelFormatter
 import com.google.android.material.slider.Slider
-import java.util.Locale
 import com.openspeakereq.R
 import com.openspeakereq.bluetooth.BluetoothProfileManager
+import com.openspeakereq.data.BackupManager
+import com.openspeakereq.dsp.AdaptiveLoudnessController
 import com.openspeakereq.dsp.EqCalculator
-import com.openspeakereq.dsp.SpeakerEqEngine
+import com.openspeakereq.dsp.ToneGeneratorEngine
 import com.openspeakereq.service.AudioGlobalService
+import com.openspeakereq.widget.OpenSpeakerWidgetProvider
+import java.util.Locale
 import kotlin.concurrent.thread
 import kotlin.math.PI
 import kotlin.math.abs
@@ -54,17 +58,16 @@ import kotlin.math.log10
 import kotlin.math.max
 import kotlin.math.round
 import kotlin.math.sin
-import kotlin.random.Random
 
 /**
  * MainActivity.kt
- * Interfaz Material Design 3 de 4 pestañas para Open Speaker EQ en Android 9 a 16.
- * Controla AudioGlobalService (Sesiones Inteligentes / Modo Global), efectos DSP seguros,
- * auto-perfil Bluetooth opcional y acceso genérico a ajustes de sonido del sistema.
+ * Interfaz Material Design 3 de 4 pestañas para Open Speaker EQ en Android 9 a 17.
+ * Controla AudioGlobalService (Dual-Stage DynamicsProcessing), Loudness Adaptativo,
+ * Generador de Tonos de Diagnóstico, Respaldo Universal JSON y Widgets 1x1 / 4x1.
  */
 class MainActivity : AppCompatActivity(), AudioGlobalService.ServiceListener {
 
-    private lateinit var allSpeakers: List<EqCalculator.SpeakerProfile>
+    private var allSpeakers: List<EqCalculator.SpeakerProfile> = emptyList()
     private var filteredSpeakers: List<EqCalculator.SpeakerProfile> = emptyList()
     private lateinit var activeSpeaker: EqCalculator.SpeakerProfile
 
@@ -83,14 +86,14 @@ class MainActivity : AppCompatActivity(), AudioGlobalService.ServiceListener {
     private var audioService: AudioGlobalService? = null
     private var isBound = false
     private lateinit var btManager: BluetoothProfileManager
-    private var currentBtSpeakerName: String? = null
+    private lateinit var adaptiveLoudnessController: AdaptiveLoudnessController
+    private lateinit var toneGeneratorEngine: ToneGeneratorEngine
 
-    private var testAudioTrack: AudioTrack? = null
-    private var testEngine: SpeakerEqEngine? = null
-    @Volatile
-    private var isTestingNoise = false
     @Volatile
     private var isCalibratingMic = false
+    private var isProgrammaticBandUpdate = false
+    private var isProgrammaticPresetUpdate = false
+    private var isProgrammaticSwitchUpdate = false
 
     private lateinit var tabFlipper: ViewFlipper
     private lateinit var bottomNav: BottomNavigationView
@@ -111,7 +114,6 @@ class MainActivity : AppCompatActivity(), AudioGlobalService.ServiceListener {
     private lateinit var resetBandsButton: MaterialButton
     private val bandSliders = mutableListOf<Slider>()
     private val bandDbTexts = mutableListOf<TextView>()
-    private var isProgrammaticBandUpdate = false
 
     private lateinit var safeBassSlider: Slider
     private lateinit var safeBassValueText: TextView
@@ -125,19 +127,74 @@ class MainActivity : AppCompatActivity(), AudioGlobalService.ServiceListener {
     private lateinit var stereoWidthSlider: Slider
     private lateinit var stereoWidthValueText: TextView
     private lateinit var stereoWidthMetaText: TextView
+    private lateinit var adaptiveLoudnessSwitch: MaterialSwitch
+    private lateinit var adaptiveLoudnessMetaText: TextView
     private lateinit var hpfSwitch: MaterialSwitch
     private lateinit var limiterSwitch: MaterialSwitch
 
     private lateinit var micCalibrateButton: MaterialButton
     private lateinit var clearMicButton: MaterialButton
     private lateinit var micResultText: TextView
+    private lateinit var toneModeGroup: RadioGroup
+    private lateinit var toneModePink: RadioButton
+    private lateinit var toneModeSweep: RadioButton
+    private lateinit var toneLiveFreqText: TextView
+    private lateinit var tonePlayStopButton: MaterialButton
+
     private lateinit var globalModeSwitch: MaterialSwitch
     private lateinit var globalModeStatusText: TextView
     private lateinit var autoBtSwitch: MaterialSwitch
     private lateinit var bindBtSpeakerButton: MaterialButton
     private lateinit var systemSoundSettingsButton: MaterialButton
+    private lateinit var exportBackupButton: MaterialButton
+    private lateinit var importBackupButton: MaterialButton
+    private lateinit var backupStatusText: TextView
     private lateinit var openGithubButton: MaterialButton
     private lateinit var openPatreonButton: MaterialButton
+
+    private val exportBackupLauncher = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri == null) return@registerForActivityResult
+        val state = BackupManager.DspBackupState(
+            activeSpeakerId = activeSpeaker.id,
+            presetId = selectedPreset.id,
+            userBandOffsets = userBandOffsets.copyOf(),
+            micBandOffsets = micBandOffsets.copyOf(),
+            bassBoostPct = bassBoostPct,
+            vocalClarityPct = vocalClarityPct,
+            safeLoudnessPct = safeLoudnessPct,
+            stereoWidthPct = stereoWidthPct,
+            hpfEnabled = hpfEnabled,
+            limiterEnabled = limiterEnabled,
+            adaptiveLoudnessEnabled = adaptiveLoudnessController.isEnabled(),
+            globalModeEnabled = globalModeEnabled
+        )
+        val result = BackupManager.exportBackupToUri(this, uri, state)
+        result.onSuccess { msg ->
+            backupStatusText.text = msg
+            Toast.makeText(this, "Respaldo .json exportado.", Toast.LENGTH_SHORT).show()
+        }.onFailure { err ->
+            backupStatusText.text = "Error al exportar: ${err.message}"
+        }
+    }
+
+    private val importBackupLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null) return@registerForActivityResult
+        val result = BackupManager.importBackupFromUri(this, uri)
+        result.onSuccess { imported ->
+            reloadSpeakerCatalog()
+            imported.importedDspState?.let { applyImportedDspState(it) }
+            val summary = "Importado: ${imported.customSpeakersAdded} bocina(s), ${imported.bluetoothBindingsAdded} enlace(s) BT."
+            backupStatusText.text = summary
+            Toast.makeText(this, summary, Toast.LENGTH_LONG).show()
+            syncDspState()
+        }.onFailure { err ->
+            backupStatusText.text = "Error al importar: ${err.message}"
+        }
+    }
 
     private val serviceConnection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
@@ -162,23 +219,39 @@ class MainActivity : AppCompatActivity(), AudioGlobalService.ServiceListener {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
 
-        allSpeakers = EqCalculator.loadSpeakersFromAssets(this)
-        filteredSpeakers = allSpeakers
+        reloadSpeakerCatalog()
         activeSpeaker = allSpeakers.first()
 
         bindViews()
+        setupEnginesAndControllers()
         setupBluetoothManager()
         setupBandSliders()
         setupListeners()
         populateSpeakerSpinner()
+        restoreStateFromWidgetPrefs()
 
         startGlobalAudioServiceWithPermission()
         syncDspState()
     }
 
+    override fun onResume() {
+        super.onResume()
+        restoreStateFromWidgetPrefs()
+        adaptiveLoudnessMetaText.text = adaptiveLoudnessController.getStatusSummary()
+        syncDspState()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (!isCalibratingMic && toneGeneratorEngine.isRunning()) {
+            toneGeneratorEngine.stop()
+        }
+    }
+
     override fun onDestroy() {
-        stopInternalPinkNoiseTest()
         isCalibratingMic = false
+        toneGeneratorEngine.stop()
+        adaptiveLoudnessController.stopMonitoring()
         btManager.stopMonitoring()
         if (isBound) {
             audioService?.setServiceListener(null)
@@ -192,6 +265,48 @@ class MainActivity : AppCompatActivity(), AudioGlobalService.ServiceListener {
         runOnUiThread {
             this.isBypassed = isBypassed
             syncDspState()
+        }
+    }
+
+    override fun onPresetAppliedFromWidget(presetId: String) {
+        runOnUiThread {
+            val matched = EqCalculator.UsePreset.entries.firstOrNull { it.id == presetId }
+                ?: EqCalculator.UsePreset.FLAT_TARGET
+            selectedPreset = matched
+            selectPresetChip(matched)
+            syncDspState()
+        }
+    }
+
+    private fun reloadSpeakerCatalog() {
+        val builtIn = EqCalculator.loadSpeakersFromAssets(this)
+        val custom = BackupManager.loadCustomSpeakers(this)
+        val merged = linkedMapOf<String, EqCalculator.SpeakerProfile>()
+        builtIn.forEach { merged[it.id] = it }
+        custom.forEach { merged[it.id] = it }
+        allSpeakers = merged.values.toList()
+        filteredSpeakers = EqCalculator.searchSpeakers(
+            allSpeakers,
+            if (::speakerSearchInput.isInitialized) speakerSearchInput.text.toString() else ""
+        )
+        if (::activeSpeaker.isInitialized) {
+            activeSpeaker = allSpeakers.firstOrNull { it.id == activeSpeaker.id } ?: allSpeakers.first()
+        }
+    }
+
+    private fun setupEnginesAndControllers() {
+        adaptiveLoudnessController = AdaptiveLoudnessController(this) { _, _ ->
+            runOnUiThread {
+                if (::adaptiveLoudnessMetaText.isInitialized) {
+                    adaptiveLoudnessMetaText.text = adaptiveLoudnessController.getStatusSummary()
+                }
+                syncDspState()
+            }
+        }
+        adaptiveLoudnessController.updateSpeakerFMin(activeSpeaker.specs.freqMinHz)
+
+        toneGeneratorEngine = ToneGeneratorEngine { mode, currentHz, running ->
+            updateToneGeneratorUi(mode, currentHz, running)
         }
     }
 
@@ -228,17 +343,28 @@ class MainActivity : AppCompatActivity(), AudioGlobalService.ServiceListener {
         stereoWidthSlider = findViewById(R.id.stereoWidthSlider)
         stereoWidthValueText = findViewById(R.id.stereoWidthValueText)
         stereoWidthMetaText = findViewById(R.id.stereoWidthMetaText)
+        adaptiveLoudnessSwitch = findViewById(R.id.adaptiveLoudnessSwitch)
+        adaptiveLoudnessMetaText = findViewById(R.id.adaptiveLoudnessMetaText)
         hpfSwitch = findViewById(R.id.hpfSwitch)
         limiterSwitch = findViewById(R.id.limiterSwitch)
 
         micCalibrateButton = findViewById(R.id.micCalibrateButton)
         clearMicButton = findViewById(R.id.clearMicButton)
         micResultText = findViewById(R.id.micResultText)
+        toneModeGroup = findViewById(R.id.toneModeGroup)
+        toneModePink = findViewById(R.id.toneModePink)
+        toneModeSweep = findViewById(R.id.toneModeSweep)
+        toneLiveFreqText = findViewById(R.id.toneLiveFreqText)
+        tonePlayStopButton = findViewById(R.id.tonePlayStopButton)
+
         globalModeSwitch = findViewById(R.id.globalModeSwitch)
         globalModeStatusText = findViewById(R.id.globalModeStatusText)
         autoBtSwitch = findViewById(R.id.autoBtSwitch)
         bindBtSpeakerButton = findViewById(R.id.bindBtSpeakerButton)
         systemSoundSettingsButton = findViewById(R.id.systemSoundSettingsButton)
+        exportBackupButton = findViewById(R.id.exportBackupButton)
+        importBackupButton = findViewById(R.id.importBackupButton)
+        backupStatusText = findViewById(R.id.backupStatusText)
         openGithubButton = findViewById(R.id.openGithubButton)
         openPatreonButton = findViewById(R.id.openPatreonButton)
     }
@@ -246,18 +372,14 @@ class MainActivity : AppCompatActivity(), AudioGlobalService.ServiceListener {
     private fun setupBluetoothManager() {
         btManager = BluetoothProfileManager(this) { deviceName, mappedSpeakerId ->
             runOnUiThread {
-                currentBtSpeakerName = deviceName
-                btConnectedText.text = if (deviceName != null) {
-                    "Bluetooth conectado: $deviceName"
-                } else {
-                    "Bluetooth: sin bocina conectada"
-                }
+                currentBtSpeakerText(deviceName)
                 val resolvedSpeakerId = mappedSpeakerId
                     ?: if (btManager.isAutoProfileEnabled()) btManager.matchSuggestedSpeakerId(deviceName, allSpeakers) else null
                 if (resolvedSpeakerId != null) {
                     val matched = allSpeakers.firstOrNull { it.id == resolvedSpeakerId }
                     if (matched != null && matched.id != activeSpeaker.id) {
                         activeSpeaker = matched
+                        adaptiveLoudnessController.updateSpeakerFMin(matched.specs.freqMinHz)
                         populateSpeakerSpinner()
                         syncDspState()
                         Toast.makeText(
@@ -274,6 +396,14 @@ class MainActivity : AppCompatActivity(), AudioGlobalService.ServiceListener {
             btManager.startMonitoring()
         }
         btManager.notifyCurrentConnectedSpeaker()
+    }
+
+    private fun currentBtSpeakerText(deviceName: String?) {
+        btConnectedText.text = if (deviceName != null) {
+            "Bluetooth conectado: $deviceName"
+        } else {
+            "Bluetooth: sin bocina conectada"
+        }
     }
 
     private fun setupBandSliders() {
@@ -371,7 +501,25 @@ class MainActivity : AppCompatActivity(), AudioGlobalService.ServiceListener {
         }
 
         testNoiseButton.setOnClickListener {
-            if (isTestingNoise) stopInternalPinkNoiseTest() else startInternalPinkNoiseTest()
+            if (toneGeneratorEngine.isRunning() && toneGeneratorEngine.getCurrentMode() == ToneGeneratorEngine.ToneMode.PINK_NOISE) {
+                toneGeneratorEngine.stop()
+            } else {
+                toneModePink.isChecked = true
+                startDiagnosticTone(ToneGeneratorEngine.ToneMode.PINK_NOISE)
+            }
+        }
+
+        tonePlayStopButton.setOnClickListener {
+            if (toneGeneratorEngine.isRunning()) {
+                toneGeneratorEngine.stop()
+            } else {
+                val mode = if (toneModeSweep.isChecked) {
+                    ToneGeneratorEngine.ToneMode.LOG_SWEEP
+                } else {
+                    ToneGeneratorEngine.ToneMode.PINK_NOISE
+                }
+                startDiagnosticTone(mode)
+            }
         }
 
         speakerSearchInput.addTextChangedListener(object : TextWatcher {
@@ -380,6 +528,7 @@ class MainActivity : AppCompatActivity(), AudioGlobalService.ServiceListener {
                 filteredSpeakers = EqCalculator.searchSpeakers(allSpeakers, s?.toString() ?: "")
                 if (filteredSpeakers.isNotEmpty() && filteredSpeakers.none { it.id == activeSpeaker.id }) {
                     activeSpeaker = filteredSpeakers.first()
+                    adaptiveLoudnessController.updateSpeakerFMin(activeSpeaker.specs.freqMinHz)
                 }
                 populateSpeakerSpinner()
                 syncDspState()
@@ -394,6 +543,7 @@ class MainActivity : AppCompatActivity(), AudioGlobalService.ServiceListener {
                     if (chosen.id != activeSpeaker.id) {
                         activeSpeaker = chosen
                         userBandOffsets.fill(0.0)
+                        adaptiveLoudnessController.updateSpeakerFMin(chosen.specs.freqMinHz)
                         syncDspState()
                     }
                 }
@@ -402,6 +552,7 @@ class MainActivity : AppCompatActivity(), AudioGlobalService.ServiceListener {
         }
 
         presetChipGroup.setOnCheckedStateChangeListener { _, checkedIds ->
+            if (isProgrammaticPresetUpdate) return@setOnCheckedStateChangeListener
             val id = checkedIds.firstOrNull() ?: return@setOnCheckedStateChangeListener
             selectedPreset = when (id) {
                 R.id.chipMusic -> EqCalculator.UsePreset.MUSIC
@@ -452,12 +603,21 @@ class MainActivity : AppCompatActivity(), AudioGlobalService.ServiceListener {
             syncDspState()
         }
 
+        adaptiveLoudnessSwitch.setOnCheckedChangeListener { _, checked ->
+            if (isProgrammaticSwitchUpdate) return@setOnCheckedChangeListener
+            adaptiveLoudnessController.setEnabled(checked)
+            adaptiveLoudnessMetaText.text = adaptiveLoudnessController.getStatusSummary()
+            syncDspState()
+        }
+
         hpfSwitch.setOnCheckedChangeListener { _, checked ->
+            if (isProgrammaticSwitchUpdate) return@setOnCheckedChangeListener
             hpfEnabled = checked
             syncDspState()
         }
 
         limiterSwitch.setOnCheckedChangeListener { _, checked ->
+            if (isProgrammaticSwitchUpdate) return@setOnCheckedChangeListener
             limiterEnabled = checked
             syncDspState()
         }
@@ -473,6 +633,7 @@ class MainActivity : AppCompatActivity(), AudioGlobalService.ServiceListener {
         }
 
         globalModeSwitch.setOnCheckedChangeListener { _, checked ->
+            if (isProgrammaticSwitchUpdate) return@setOnCheckedChangeListener
             globalModeEnabled = checked
             syncDspState()
         }
@@ -511,6 +672,14 @@ class MainActivity : AppCompatActivity(), AudioGlobalService.ServiceListener {
             openSystemSoundEffects()
         }
 
+        exportBackupButton.setOnClickListener {
+            exportBackupLauncher.launch("openspeaker-eq-backup.json")
+        }
+
+        importBackupButton.setOnClickListener {
+            importBackupLauncher.launch(arrayOf("application/json", "text/plain"))
+        }
+
         openGithubButton.setOnClickListener {
             openUrl("https://github.com/devfoundry-io/open-speaker-eq")
         }
@@ -518,6 +687,57 @@ class MainActivity : AppCompatActivity(), AudioGlobalService.ServiceListener {
         openPatreonButton.setOnClickListener {
             openUrl("https://www.patreon.com/devfoundry_io")
         }
+    }
+
+    private fun startDiagnosticTone(mode: ToneGeneratorEngine.ToneMode) {
+        val dsp = computeCurrentDspProfile()
+        val adaptiveOffsets = adaptiveLoudnessController.getCurrentOffsets()
+        toneGeneratorEngine.start(
+            mode = mode,
+            profile = dsp,
+            bypassed = isBypassed,
+            hpfEnabled = hpfEnabled,
+            limiterEnabled = limiterEnabled,
+            stereoWidthPct = stereoWidthPct,
+            adaptiveOffsetsDb = adaptiveOffsets
+        )
+    }
+
+    private fun updateToneGeneratorUi(mode: ToneGeneratorEngine.ToneMode, currentHz: Double?, running: Boolean) {
+        if (!::testNoiseButton.isInitialized || !::tonePlayStopButton.isInitialized) return
+        if (!running) {
+            testNoiseButton.text = "Probar Ruido Rosa"
+            tonePlayStopButton.text = getString(R.string.tone_play)
+            toneLiveFreqText.text = getString(R.string.tone_idle_readout)
+            return
+        }
+
+        tonePlayStopButton.text = getString(R.string.tone_stop)
+        if (mode == ToneGeneratorEngine.ToneMode.PINK_NOISE) {
+            testNoiseButton.text = "Detener Ruido Rosa"
+            toneLiveFreqText.text = "Emitiendo Ruido Rosa (20 Hz–20 kHz) · HPF activo en pantalla"
+        } else {
+            testNoiseButton.text = "Detener Señal"
+            val hzInt = currentHz?.toInt() ?: 40
+            toneLiveFreqText.text = String.format(
+                Locale.US,
+                "Frecuencia actual: %d Hz (HPF: %d Hz)",
+                hzInt,
+                activeSpeaker.specs.freqMinHz.toInt()
+            )
+        }
+    }
+
+    private fun computeCurrentDspProfile(): EqCalculator.DspProfile {
+        return EqCalculator.calculateDspProfile(
+            speaker = activeSpeaker,
+            preset = selectedPreset,
+            userOffsetsDb = userBandOffsets,
+            micOffsetsDb = micBandOffsets,
+            bassBoostPct = bassBoostPct,
+            vocalClarityPct = vocalClarityPct,
+            safeLoudnessPct = safeLoudnessPct
+        )
     }
 
     private fun populateSpeakerSpinner() {
@@ -539,16 +759,83 @@ class MainActivity : AppCompatActivity(), AudioGlobalService.ServiceListener {
         }
     }
 
+    private fun selectPresetChip(preset: EqCalculator.UsePreset) {
+        isProgrammaticPresetUpdate = true
+        val chipId = when (preset) {
+            EqCalculator.UsePreset.MUSIC -> R.id.chipMusic
+            EqCalculator.UsePreset.VOICE -> R.id.chipVoice
+            EqCalculator.UsePreset.CINEMA -> R.id.chipCinema
+            EqCalculator.UsePreset.BASS_SAFE -> R.id.chipBassSafe
+            EqCalculator.UsePreset.FLAT_TARGET -> R.id.chipFlat
+        }
+        presetChipGroup.check(chipId)
+        isProgrammaticPresetUpdate = false
+    }
+
+    private fun restoreStateFromWidgetPrefs() {
+        val prefs = getSharedPreferences(OpenSpeakerWidgetProvider.WIDGET_PREFS, Context.MODE_PRIVATE)
+        if (!prefs.contains(OpenSpeakerWidgetProvider.KEY_BYPASSED)) return
+
+        isBypassed = prefs.getBoolean(OpenSpeakerWidgetProvider.KEY_BYPASSED, isBypassed)
+        val presetId = prefs.getString(OpenSpeakerWidgetProvider.KEY_PRESET_ID, selectedPreset.id)
+        if (presetId != null && presetId != selectedPreset.id) {
+            val matched = EqCalculator.UsePreset.entries.firstOrNull { it.id == presetId }
+            if (matched != null) {
+                selectedPreset = matched
+                selectPresetChip(matched)
+            }
+        }
+        val savedSpeakerId = prefs.getString(OpenSpeakerWidgetProvider.KEY_SPEAKER_ID, null)
+        if (savedSpeakerId != null && savedSpeakerId != activeSpeaker.id) {
+            val matchedSpeaker = allSpeakers.firstOrNull { it.id == savedSpeakerId }
+            if (matchedSpeaker != null) {
+                activeSpeaker = matchedSpeaker
+                adaptiveLoudnessController.updateSpeakerFMin(matchedSpeaker.specs.freqMinHz)
+                populateSpeakerSpinner()
+            }
+        }
+    }
+
+    private fun applyImportedDspState(state: BackupManager.DspBackupState) {
+        allSpeakers.firstOrNull { it.id == state.activeSpeakerId }?.let { matched ->
+            activeSpeaker = matched
+            adaptiveLoudnessController.updateSpeakerFMin(matched.specs.freqMinHz)
+        }
+        selectedPreset = EqCalculator.UsePreset.entries.firstOrNull { it.id == state.presetId }
+            ?: EqCalculator.UsePreset.FLAT_TARGET
+        selectPresetChip(selectedPreset)
+
+        for (i in 0 until 10) {
+            userBandOffsets[i] = state.userBandOffsets[i]
+            micBandOffsets[i] = state.micBandOffsets[i]
+        }
+        bassBoostPct = state.bassBoostPct
+        vocalClarityPct = state.vocalClarityPct
+        safeLoudnessPct = state.safeLoudnessPct
+        stereoWidthPct = state.stereoWidthPct
+        hpfEnabled = state.hpfEnabled
+        limiterEnabled = state.limiterEnabled
+        globalModeEnabled = state.globalModeEnabled
+
+        isProgrammaticSwitchUpdate = true
+        safeBassSlider.value = bassBoostPct.toFloat()
+        vocalClaritySlider.value = vocalClarityPct.toFloat()
+        safeLoudnessSlider.value = safeLoudnessPct.toFloat()
+        stereoWidthSlider.value = stereoWidthPct.toFloat()
+        hpfSwitch.isChecked = hpfEnabled
+        limiterSwitch.isChecked = limiterEnabled
+        globalModeSwitch.isChecked = globalModeEnabled
+        adaptiveLoudnessSwitch.isChecked = state.adaptiveLoudnessEnabled
+        isProgrammaticSwitchUpdate = false
+
+        adaptiveLoudnessController.setEnabled(state.adaptiveLoudnessEnabled)
+        adaptiveLoudnessMetaText.text = adaptiveLoudnessController.getStatusSummary()
+        populateSpeakerSpinner()
+    }
+
     private fun syncDspState() {
-        val dsp = EqCalculator.calculateDspProfile(
-            speaker = activeSpeaker,
-            preset = selectedPreset,
-            userOffsetsDb = userBandOffsets,
-            micOffsetsDb = micBandOffsets,
-            bassBoostPct = bassBoostPct,
-            vocalClarityPct = vocalClarityPct,
-            safeLoudnessPct = safeLoudnessPct
-        )
+        val dsp = computeCurrentDspProfile()
+        val adaptiveOffsets = adaptiveLoudnessController.getCurrentOffsets()
 
         val activeColor = ContextCompat.getColor(
             this,
@@ -562,6 +849,14 @@ class MainActivity : AppCompatActivity(), AudioGlobalService.ServiceListener {
         abToggleButton.backgroundTintList = ColorStateList.valueOf(activeColor)
         abToggleButton.setTextColor(inkColor)
 
+        OpenSpeakerWidgetProvider.saveRuntimeSnapshot(
+            context = this,
+            speakerId = activeSpeaker.id,
+            speakerName = activeSpeaker.modelName,
+            presetId = selectedPreset.id,
+            bypassed = isBypassed
+        )
+
         audioService?.updateState(
             speakerName = activeSpeaker.modelName,
             profile = dsp,
@@ -569,15 +864,19 @@ class MainActivity : AppCompatActivity(), AudioGlobalService.ServiceListener {
             hpfEnabled = hpfEnabled,
             limiterEnabled = limiterEnabled,
             stereoWidthPct = stereoWidthPct,
-            globalModeEnabled = globalModeEnabled
+            globalModeEnabled = globalModeEnabled,
+            adaptiveLoudnessOffsets = adaptiveOffsets
         )
 
-        testEngine?.let { eng ->
-            eng.setBypass(isBypassed)
-            eng.setHpfEnabled(hpfEnabled)
-            eng.setLimiterEnabled(limiterEnabled)
-            eng.setStereoWidth(stereoWidthPct)
-            eng.applyProfile(dsp)
+        if (toneGeneratorEngine.isRunning()) {
+            toneGeneratorEngine.updateDspState(
+                profile = dsp,
+                bypassed = isBypassed,
+                hpfEnabled = hpfEnabled,
+                limiterEnabled = limiterEnabled,
+                stereoWidthPct = stereoWidthPct,
+                adaptiveOffsetsDb = adaptiveOffsets
+            )
         }
 
         speakerDetailsText.text = buildString {
@@ -595,8 +894,9 @@ class MainActivity : AppCompatActivity(), AudioGlobalService.ServiceListener {
         vocalClarityMetaText.text = "Presencia 1–3 kHz: +${fx.vocalClarityBoostDb} dB · Limpieza 250 Hz: ${fx.vocalClarityCutDb} dB"
         safeLoudnessValueText.text = "${fx.safeLoudnessPct}%"
         safeLoudnessMetaText.text = "Compresión MBC + ganancia: +${fx.safeLoudnessGainDb} dB (máx. +6.0 dB)"
+        adaptiveLoudnessMetaText.text = adaptiveLoudnessController.getStatusSummary()
 
-        val virtSupported = audioService?.isVirtualizerSupported() ?: (testEngine?.isVirtualizerSupported() ?: true)
+        val virtSupported = audioService?.isVirtualizerSupported() ?: true
         stereoWidthSlider.isEnabled = virtSupported
         stereoWidthValueText.text = if (virtSupported) "$stereoWidthPct%" else "N/D"
         stereoWidthMetaText.text = when {
@@ -668,8 +968,16 @@ class MainActivity : AppCompatActivity(), AudioGlobalService.ServiceListener {
 
     private fun launchAndBindGlobalService() {
         val intent = Intent(this, AudioGlobalService::class.java)
-        ContextCompat.startForegroundService(this, intent)
-        bindService(intent, serviceConnection, Context.BIND_AUTO_CREATE)
+        try {
+            ContextCompat.startForegroundService(this, intent)
+            bindService(intent, serviceConnection, Context.BIND_AUTO_CREATE)
+        } catch (ex: Exception) {
+            Toast.makeText(
+                this,
+                "No se pudo iniciar el servicio de audio: ${ex.message}",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
     }
 
     override fun onRequestPermissionsResult(
@@ -728,86 +1036,6 @@ class MainActivity : AppCompatActivity(), AudioGlobalService.ServiceListener {
         }
     }
 
-    private fun startInternalPinkNoiseTest() {
-        val sampleRate = 44100
-        val minBuf = AudioTrack.getMinBufferSize(
-            sampleRate,
-            AudioFormat.CHANNEL_OUT_STEREO,
-            AudioFormat.ENCODING_PCM_16BIT
-        )
-
-        val track = AudioTrack.Builder()
-            .setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_MEDIA)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                    .build()
-            )
-            .setAudioFormat(
-                AudioFormat.Builder()
-                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                    .setSampleRate(sampleRate)
-                    .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
-                    .build()
-            )
-            .setBufferSizeInBytes(minBuf * 2)
-            .setTransferMode(AudioTrack.MODE_STREAM)
-            .build()
-
-        val engine = SpeakerEqEngine(track.audioSessionId)
-        engine.initialize()
-
-        testAudioTrack = track
-        testEngine = engine
-        isTestingNoise = true
-        testNoiseButton.text = "Detener Ruido Rosa"
-        syncDspState()
-
-        track.play()
-
-        thread(start = true, name = "PinkNoiseTestThread") {
-            val buffer = ShortArray(1024)
-            var b0 = 0.0; var b1 = 0.0; var b2 = 0.0
-            var b3 = 0.0; var b4 = 0.0; var b5 = 0.0; var b6 = 0.0
-
-            while (isTestingNoise) {
-                var i = 0
-                while (i < buffer.size) {
-                    val white = Random.nextDouble(-1.0, 1.0)
-                    b0 = 0.99886 * b0 + white * 0.0555179
-                    b1 = 0.99332 * b1 + white * 0.0750759
-                    b2 = 0.96900 * b2 + white * 0.1538520
-                    b3 = 0.86650 * b3 + white * 0.3104856
-                    b4 = 0.55000 * b4 + white * 0.5329522
-                    b5 = -0.7616 * b5 - white * 0.0168980
-                    val pink = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362) * 0.045
-                    b6 = white * 0.115926
-                    val sample = (pink.coerceIn(-1.0, 1.0) * Short.MAX_VALUE).toInt().toShort()
-                    buffer[i] = sample
-                    if (i + 1 < buffer.size) buffer[i + 1] = sample
-                    i += 2
-                }
-                track.write(buffer, 0, buffer.size)
-            }
-        }
-    }
-
-    private fun stopInternalPinkNoiseTest() {
-        isTestingNoise = false
-        try {
-            testAudioTrack?.pause()
-            testAudioTrack?.flush()
-            testAudioTrack?.release()
-        } catch (_: Exception) {
-        }
-        testAudioTrack = null
-        testEngine?.release()
-        testEngine = null
-        if (::testNoiseButton.isInitialized) {
-            testNoiseButton.text = "Probar Ruido Rosa"
-        }
-    }
-
     @SuppressLint("MissingPermission")
     private fun startRoomCalibration() {
         if (isCalibratingMic) return
@@ -828,13 +1056,16 @@ class MainActivity : AppCompatActivity(), AudioGlobalService.ServiceListener {
         isCalibratingMic = true
         micCalibrateButton.isEnabled = false
         micResultText.text = "Emitiendo Ruido Rosa y midiendo habitación (4 s)..."
-        if (!isTestingNoise) {
-            startInternalPinkNoiseTest()
+        if (!toneGeneratorEngine.isRunning() || toneGeneratorEngine.getCurrentMode() != ToneGeneratorEngine.ToneMode.PINK_NOISE) {
+            startDiagnosticTone(ToneGeneratorEngine.ToneMode.PINK_NOISE)
         }
 
         thread(start = true, name = "RoomMicCalThread") {
             val sampleRate = 44100
-            val bufSize = max(4096, AudioRecord.getMinBufferSize(sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT))
+            val bufSize = max(
+                4096,
+                AudioRecord.getMinBufferSize(sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
+            )
             var recorder: AudioRecord? = null
             try {
                 recorder = AudioRecord(
@@ -868,7 +1099,7 @@ class MainActivity : AppCompatActivity(), AudioGlobalService.ServiceListener {
                     val refDb = (dbLevels[4] + dbLevels[5] + dbLevels[6]) / 3.0
                     for (b in 0 until 10) {
                         micBandOffsets[b] = if (b < 2) {
-                            0.0 // Ignoramos 31 y 62 Hz por atenuación natural de micrófonos móviles
+                            0.0
                         } else {
                             val rawDiff = refDb - dbLevels[b]
                             val scaled = (rawDiff * 0.5).coerceIn(-4.5, 4.5)
@@ -878,7 +1109,7 @@ class MainActivity : AppCompatActivity(), AudioGlobalService.ServiceListener {
                 }
 
                 runOnUiThread {
-                    stopInternalPinkNoiseTest()
+                    toneGeneratorEngine.stop()
                     isCalibratingMic = false
                     micCalibrateButton.isEnabled = true
                     micResultText.text = "Calibración aplicada (31/62 Hz ignorados): ${micBandOffsets.joinToString(", ") { "${it}dB" }}"
@@ -886,7 +1117,7 @@ class MainActivity : AppCompatActivity(), AudioGlobalService.ServiceListener {
                 }
             } catch (ex: Exception) {
                 runOnUiThread {
-                    stopInternalPinkNoiseTest()
+                    toneGeneratorEngine.stop()
                     isCalibratingMic = false
                     micCalibrateButton.isEnabled = true
                     micResultText.text = "No se pudo completar la medición: ${ex.message}"

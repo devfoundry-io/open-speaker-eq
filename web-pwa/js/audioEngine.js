@@ -445,10 +445,13 @@
       this.vocalCutFilter.gain.setTargetAtTime(fx.vocalClarityCutDb || 0, now, tau);
       this.vocalBoostFilter.gain.setTargetAtTime(fx.vocalClarityBoostDb || 0, now, tau);
 
-      // Nivelador Seguro (ratio de 1.0 a 2.8 + makeup gain de 0 a +5.0 dB)
+      // Nivelador Seguro / Modo Noche (compresión dinámica suave + makeup gain)
+      const comp = dsp.compressor || null;
       const loudFrac = Math.max(0, Math.min(1, (fx.safeLoudnessPct || 0) / 100));
-      const loudRatio = 1.0 + loudFrac * 1.8;
+      const loudRatio = comp ? Number(comp.ratio || 1.0) : (1.0 + loudFrac * 1.8);
+      const compThreshold = comp ? Number(comp.thresholdDb ?? -22) : -22;
       const makeupLinear = Math.pow(10, (fx.safeLoudnessGainDb || 0) / 20);
+      this.loudnessCompressor.threshold.setTargetAtTime(compThreshold, now, tau);
       this.loudnessCompressor.ratio.setTargetAtTime(loudRatio, now, tau);
       this.loudnessMakeupGain.gain.setTargetAtTime(makeupLinear, now, tau);
 
@@ -727,11 +730,13 @@
     /**
      * Calcula la magnitud combinada (en dB) de toda la cadena de filtros para dibujarla en el <canvas>.
      */
-    computeCombinedResponseDb(freqArrayHz, dsp) {
+    computeCombinedResponseDb(freqArrayHz, dsp, options) {
+      const opts = options || {};
       const length = freqArrayHz.length;
       const totalDb = new Float32Array(length);
+      const hpfOn = typeof opts.hpfEnabled === 'boolean' ? opts.hpfEnabled : this.hpfEnabled;
 
-      if (this.isInitialized && this.ctx && this.eqFilters.length === 10) {
+      if (!opts.forceAnalytical && this.isInitialized && this.ctx && this.eqFilters.length === 10) {
         const mag = new Float32Array(length);
         const phase = new Float32Array(length);
 
@@ -743,7 +748,7 @@
           }
         };
 
-        if (this.hpfEnabled) {
+        if (hpfOn) {
           accumulateFilter(this.hpf1);
           accumulateFilter(this.hpf2);
         }
@@ -761,12 +766,14 @@
       const sampleRate = 48000;
       const bands = dsp.bandsHz;
       const fx = dsp.effects || {};
+      const bassShelfDb = opts.forceAnalytical ? (Number(opts.bassDb) || 0) : this.bassDb;
+      const trebleShelfDb = opts.forceAnalytical ? (Number(opts.trebleDb) || 0) : this.trebleDb;
 
       for (let i = 0; i < length; i += 1) {
         const f = freqArrayHz[i];
         let db = 0;
 
-        if (this.hpfEnabled && dsp.hpfHz > 10) {
+        if (hpfOn && dsp.hpfHz > 10) {
           const ratio = dsp.hpfHz / f;
           const magSq = 1 / (1 + Math.pow(ratio, 8));
           db += 10 * Math.log10(Math.max(1e-8, magSq));
@@ -789,11 +796,11 @@
           db += evalBiquadPeakingDb(f, 1750, 0.85, fx.vocalClarityBoostDb, sampleRate);
         }
 
-        if (Math.abs(this.bassDb) > 0.01) {
-          db += evalBiquadShelfDb(f, 140, 0.707, this.bassDb, 'low', sampleRate);
+        if (Math.abs(bassShelfDb) > 0.01) {
+          db += evalBiquadShelfDb(f, 140, 0.707, bassShelfDb, 'low', sampleRate);
         }
-        if (Math.abs(this.trebleDb) > 0.01) {
-          db += evalBiquadShelfDb(f, 6000, 0.707, this.trebleDb, 'high', sampleRate);
+        if (Math.abs(trebleShelfDb) > 0.01) {
+          db += evalBiquadShelfDb(f, 6000, 0.707, trebleShelfDb, 'high', sampleRate);
         }
 
         totalDb[i] = db;

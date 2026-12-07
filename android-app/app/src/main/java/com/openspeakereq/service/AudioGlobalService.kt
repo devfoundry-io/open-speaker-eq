@@ -1,5 +1,6 @@
 package com.openspeakereq.service
 
+import android.app.ForegroundServiceStartNotAllowedException
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -13,20 +14,21 @@ import android.graphics.BitmapFactory
 import android.os.Binder
 import android.os.Build
 import android.os.IBinder
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.openspeakereq.R
 import com.openspeakereq.dsp.EqCalculator
 import com.openspeakereq.ui.MainActivity
+import com.openspeakereq.widget.OpenSpeakerWidgetProvider
 
 /**
  * AudioGlobalService.kt
  * Servicio persistente en primer plano (FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
- * compatible con Android 9 a 16.
+ * endurecido para Android 9 a 17.
  *
- * Muestra una notificación persistente con botones rápidos:
- *  - [Pausar/Activar EQ (A/B)]
- *  - [Detener servicio]
- * e indica el perfil activo y el modo ('Sesión detectada' o 'Global').
+ * Maneja de forma segura excepciones de primer plano (ForegroundServiceStartNotAllowedException
+ * y SecurityException), libera sesiones de DynamicsProcessing al instante y sincroniza estado
+ * con la notificación y los widgets de pantalla de inicio (1x1 y 4x1).
  */
 class AudioGlobalService : Service() {
 
@@ -36,6 +38,7 @@ class AudioGlobalService : Service() {
 
     interface ServiceListener {
         fun onServiceStateChanged(isRunning: Boolean, isBypassed: Boolean)
+        fun onPresetAppliedFromWidget(presetId: String) {}
     }
 
     private val binder = LocalBinder()
@@ -43,8 +46,11 @@ class AudioGlobalService : Service() {
     private var listener: ServiceListener? = null
 
     private var activeSpeakerName: String = "Perfil base"
+    private var lastProfile: EqCalculator.DspProfile? = null
     private var isBypassed: Boolean = false
     private var isServiceRunning: Boolean = false
+    private var foregroundPromoted: Boolean = false
+
     private val largeLogoBitmap: Bitmap? by lazy {
         BitmapFactory.decodeResource(resources, R.drawable.app_logo_header)
     }
@@ -52,22 +58,44 @@ class AudioGlobalService : Service() {
     override fun onCreate() {
         super.onCreate()
         createNotificationChannel()
+        restoreSnapshotFromPrefs()
         sessionManager = SessionManager(this) {
             refreshNotificationIfRunning()
+            OpenSpeakerWidgetProvider.requestWidgetUpdate(this)
             listener?.onServiceStateChanged(isServiceRunning, isBypassed)
         }
         sessionManager.startListening()
         isServiceRunning = true
         startForegroundCompat()
+        OpenSpeakerWidgetProvider.requestWidgetUpdate(this)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_TOGGLE_AB -> {
                 isBypassed = !isBypassed
+                persistBypassState(isBypassed)
                 sessionManager.setBypass(isBypassed)
                 refreshNotificationIfRunning()
+                OpenSpeakerWidgetProvider.requestWidgetUpdate(this)
                 listener?.onServiceStateChanged(isServiceRunning, isBypassed)
+                return START_STICKY
+            }
+            ACTION_SET_BYPASS -> {
+                isBypassed = intent.getBooleanExtra(EXTRA_BYPASSED, false)
+                persistBypassState(isBypassed)
+                sessionManager.setBypass(isBypassed)
+                refreshNotificationIfRunning()
+                OpenSpeakerWidgetProvider.requestWidgetUpdate(this)
+                listener?.onServiceStateChanged(isServiceRunning, isBypassed)
+                return START_STICKY
+            }
+            ACTION_APPLY_PRESET -> {
+                val presetId = intent.getStringExtra(EXTRA_PRESET_ID) ?: EqCalculator.UsePreset.FLAT_TARGET.id
+                applyPresetFromWidget(presetId)
+                refreshNotificationIfRunning()
+                OpenSpeakerWidgetProvider.requestWidgetUpdate(this)
+                listener?.onPresetAppliedFromWidget(presetId)
                 return START_STICKY
             }
             ACTION_STOP_SERVICE -> {
@@ -76,7 +104,12 @@ class AudioGlobalService : Service() {
             }
         }
         isServiceRunning = true
-        startForegroundCompat()
+        if (!foregroundPromoted) {
+            startForegroundCompat()
+        } else {
+            refreshNotificationIfRunning()
+        }
+        OpenSpeakerWidgetProvider.requestWidgetUpdate(this)
         return START_STICKY
     }
 
@@ -84,7 +117,9 @@ class AudioGlobalService : Service() {
 
     override fun onDestroy() {
         isServiceRunning = false
+        foregroundPromoted = false
         sessionManager.stopListening()
+        OpenSpeakerWidgetProvider.requestWidgetUpdate(this)
         super.onDestroy()
     }
 
@@ -99,25 +134,32 @@ class AudioGlobalService : Service() {
         hpfEnabled: Boolean,
         limiterEnabled: Boolean,
         stereoWidthPct: Int,
-        globalModeEnabled: Boolean
+        globalModeEnabled: Boolean,
+        adaptiveLoudnessOffsets: DoubleArray = DoubleArray(10)
     ) {
         activeSpeakerName = speakerName
+        lastProfile = profile
         isBypassed = bypassed
+
         sessionManager.setBypass(bypassed)
         sessionManager.setHpfEnabled(hpfEnabled)
         sessionManager.setLimiterEnabled(limiterEnabled)
         sessionManager.setStereoWidth(stereoWidthPct)
+        sessionManager.setAdaptiveLoudnessOffsets(adaptiveLoudnessOffsets)
         sessionManager.updateProfile(profile)
         if (sessionManager.isGlobalModeRequested() != globalModeEnabled) {
             sessionManager.setGlobalModeEnabled(globalModeEnabled)
         }
         refreshNotificationIfRunning()
+        OpenSpeakerWidgetProvider.requestWidgetUpdate(this)
     }
 
     fun setBypass(bypassed: Boolean) {
         isBypassed = bypassed
+        persistBypassState(bypassed)
         sessionManager.setBypass(bypassed)
         refreshNotificationIfRunning()
+        OpenSpeakerWidgetProvider.requestWidgetUpdate(this)
     }
 
     fun isServiceRunning(): Boolean = isServiceRunning
@@ -127,31 +169,89 @@ class AudioGlobalService : Service() {
     fun getStatusSummary(): String = sessionManager.getDetailedStatus()
     fun isVirtualizerSupported(): Boolean = sessionManager.isVirtualizerSupported()
 
+    private fun restoreSnapshotFromPrefs() {
+        val prefs = getSharedPreferences(OpenSpeakerWidgetProvider.WIDGET_PREFS, Context.MODE_PRIVATE)
+        activeSpeakerName = prefs.getString(OpenSpeakerWidgetProvider.KEY_SPEAKER_NAME, "Perfil base") ?: "Perfil base"
+        isBypassed = prefs.getBoolean(OpenSpeakerWidgetProvider.KEY_BYPASSED, false)
+    }
+
+    private fun persistBypassState(bypassed: Boolean) {
+        getSharedPreferences(OpenSpeakerWidgetProvider.WIDGET_PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(OpenSpeakerWidgetProvider.KEY_BYPASSED, bypassed)
+            .apply()
+    }
+
+    private fun applyPresetFromWidget(presetId: String) {
+        val prefs = getSharedPreferences(OpenSpeakerWidgetProvider.WIDGET_PREFS, Context.MODE_PRIVATE)
+        val speakerId = prefs.getString(OpenSpeakerWidgetProvider.KEY_SPEAKER_ID, null)
+        val speakers = try {
+            EqCalculator.loadSpeakersFromAssets(this)
+        } catch (_: Exception) {
+            emptyList()
+        }
+        val speaker = speakers.firstOrNull { it.id == speakerId } ?: speakers.firstOrNull() ?: return
+        val preset = EqCalculator.UsePreset.entries.firstOrNull { it.id == presetId }
+            ?: EqCalculator.UsePreset.FLAT_TARGET
+        val dsp = EqCalculator.calculateDspProfile(speaker = speaker, preset = preset)
+        activeSpeakerName = speaker.modelName
+        lastProfile = dsp
+        sessionManager.updateProfile(dsp)
+    }
+
     private fun stopServiceGracefully() {
         isServiceRunning = false
+        foregroundPromoted = false
         listener?.onServiceStateChanged(false, isBypassed)
         sessionManager.stopListening()
-        stopForeground(STOP_FOREGROUND_REMOVE)
+        try {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+        } catch (_: Exception) {
+        }
+        OpenSpeakerWidgetProvider.requestWidgetUpdate(this)
         stopSelf()
     }
 
     private fun startForegroundCompat() {
         val notification = buildNotification()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(
-                NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
-            )
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+                )
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+            foregroundPromoted = true
+        } catch (ex: Exception) {
+            foregroundPromoted = false
+            when {
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && isFgsStartNotAllowed(ex) ->
+                    Log.w(TAG, "Sistema no permitió iniciar primer plano desde segundo plano: ${ex.message}")
+                ex is SecurityException ->
+                    Log.w(TAG, "Permiso denegado al promover servicio en primer plano: ${ex.message}")
+                else ->
+                    Log.w(TAG, "No se pudo promover servicio a primer plano: ${ex.message}")
+            }
         }
     }
 
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.S)
+    private fun isFgsStartNotAllowed(ex: Throwable): Boolean {
+        return ex is ForegroundServiceStartNotAllowedException
+    }
+
     private fun refreshNotificationIfRunning() {
-        if (!isServiceRunning) return
-        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        manager.notify(NOTIFICATION_ID, buildNotification())
+        if (!isServiceRunning || !foregroundPromoted) return
+        try {
+            val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            manager.notify(NOTIFICATION_ID, buildNotification())
+        } catch (ex: SecurityException) {
+            Log.w(TAG, "Sin permiso POST_NOTIFICATIONS al actualizar notificación: ${ex.message}")
+        } catch (_: Exception) {
+        }
     }
 
     private fun buildNotification(): Notification {
@@ -217,8 +317,13 @@ class AudioGlobalService : Service() {
     }
 
     companion object {
+        private const val TAG = "AudioGlobalService"
         const val ACTION_TOGGLE_AB = "com.openspeakereq.action.TOGGLE_AB"
+        const val ACTION_SET_BYPASS = "com.openspeakereq.action.SET_BYPASS"
+        const val ACTION_APPLY_PRESET = "com.openspeakereq.action.APPLY_PRESET"
         const val ACTION_STOP_SERVICE = "com.openspeakereq.action.STOP_SERVICE"
+        const val EXTRA_BYPASSED = "extra_bypassed"
+        const val EXTRA_PRESET_ID = "extra_preset_id"
         private const val CHANNEL_ID = "open_speaker_eq_global_channel"
         private const val NOTIFICATION_ID = 1042
     }

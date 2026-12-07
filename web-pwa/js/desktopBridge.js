@@ -159,16 +159,16 @@
         'compressor#0': {
           attack: 15.0,
           boost: 0.0,
-          bypass: bypassed || !(fx.safeLoudnessPct > 0),
+          bypass: bypassed || !((dsp && dsp.compressor && dsp.compressor.enabled) || fx.safeLoudnessPct > 0),
           'dry-wet': 1.0,
           'input-gain': 0.0,
           knee: -6.0,
           makeup: Number(fx.safeLoudnessGainDb || 0),
           mode: 'Downward',
           'output-gain': 0.0,
-          ratio: Number((1.0 + ((fx.safeLoudnessPct || 0) / 100) * 1.8).toFixed(2)),
+          ratio: Number((dsp && dsp.compressor ? dsp.compressor.ratio : (1.0 + ((fx.safeLoudnessPct || 0) / 100) * 1.8)).toFixed(2)),
           release: 220.0,
-          threshold: -22.0
+          threshold: Number(dsp && dsp.compressor ? dsp.compressor.thresholdDb : -22.0)
         },
         'stereo_tools#0': {
           balance: 0.0,

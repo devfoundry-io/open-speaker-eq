@@ -9,22 +9,25 @@ import android.util.Log
 import androidx.core.content.ContextCompat
 import com.openspeakereq.dsp.EqCalculator
 import com.openspeakereq.dsp.SpeakerEqEngine
+import java.util.ArrayDeque
 import java.util.concurrent.ConcurrentHashMap
 
 /**
  * SessionManager.kt
- * Motor híbrido de enlace de audio (Android 9 a 16):
- *  - Modo 1 (por defecto): BroadcastReceiver escuchando sesiones activas en ConcurrentHashMap.
+ * Motor híbrido de enlace de audio endurecido para Android 9 a 17:
+ *  - Modo 1 (por defecto): BroadcastReceiver escuchando sesiones activas con límite seguro
+ *    de sesiones simultáneas (reciclando la más antigua y llamando .release() al instante).
  *  - Modo 2 (experimental opcional): audioSessionId = 0 envuelto en try/catch estricto.
- *    Si el sistema operativo rechaza sessionId = 0, nunca cierra la app y mantiene el Modo 1.
  */
 class SessionManager(
     private val context: Context,
     private val onStatusChanged: () -> Unit
 ) {
 
+    private val sessionLock = Any()
     private val sessionEngines = ConcurrentHashMap<Int, SpeakerEqEngine>()
     private val sessionPackages = ConcurrentHashMap<Int, String>()
+    private val sessionOrder = ArrayDeque<Int>()
 
     private var globalEngine: SpeakerEqEngine? = null
     private var globalModeRequested: Boolean = false
@@ -32,6 +35,7 @@ class SessionManager(
     private var globalFallbackNotice: String? = null
 
     private var activeProfile: EqCalculator.DspProfile? = null
+    private var adaptiveLoudnessOffsets: DoubleArray = DoubleArray(10)
     private var bypassed: Boolean = false
     private var hpfEnabled: Boolean = true
     private var limiterEnabled: Boolean = true
@@ -48,13 +52,11 @@ class SessionManager(
                 AudioEffect.ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION -> {
                     val pkg = intent.getStringExtra(AudioEffect.EXTRA_PACKAGE_NAME) ?: "reproductor"
                     Log.i(TAG, "Sesión abierta ($sessionId) por: $pkg")
-                    sessionPackages[sessionId] = pkg
-                    attachSessionEngine(sessionId)
+                    attachSessionEngine(sessionId, pkg)
                     onStatusChanged()
                 }
                 AudioEffect.ACTION_CLOSE_AUDIO_EFFECT_CONTROL_SESSION -> {
                     Log.i(TAG, "Sesión cerrada ($sessionId)")
-                    sessionPackages.remove(sessionId)
                     releaseSessionEngine(sessionId)
                     onStatusChanged()
                 }
@@ -68,13 +70,17 @@ class SessionManager(
             addAction(AudioEffect.ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION)
             addAction(AudioEffect.ACTION_CLOSE_AUDIO_EFFECT_CONTROL_SESSION)
         }
-        ContextCompat.registerReceiver(
-            context,
-            sessionReceiver,
-            filter,
-            ContextCompat.RECEIVER_EXPORTED
-        )
-        receiverRegistered = true
+        try {
+            ContextCompat.registerReceiver(
+                context,
+                sessionReceiver,
+                filter,
+                ContextCompat.RECEIVER_EXPORTED
+            )
+            receiverRegistered = true
+        } catch (ex: Exception) {
+            Log.e(TAG, "No se pudo registrar receptor de sesiones de audio", ex)
+        }
     }
 
     fun stopListening() {
@@ -143,7 +149,7 @@ class SessionManager(
         return if (sessionEngines.isEmpty()) {
             "Detección por sesión lista (reproduce audio en otra app)"
         } else {
-            "Sesiones activas: ${sessionEngines.size} (${sessionPackages.values.distinct().joinToString(", ")})"
+            "Sesiones activas: ${sessionEngines.size}/$MAX_ACTIVE_SESSIONS (${sessionPackages.values.distinct().joinToString(", ")})"
         }
     }
 
@@ -159,6 +165,12 @@ class SessionManager(
         activeProfile = profile
         globalEngine?.applyProfile(profile)
         sessionEngines.values.forEach { it.applyProfile(profile) }
+    }
+
+    fun setAdaptiveLoudnessOffsets(offsetsDb: DoubleArray) {
+        adaptiveLoudnessOffsets = offsetsDb.copyOf()
+        globalEngine?.setAdaptiveLoudnessOffsets(adaptiveLoudnessOffsets)
+        sessionEngines.values.forEach { it.setAdaptiveLoudnessOffsets(adaptiveLoudnessOffsets) }
     }
 
     fun setBypass(isBypassed: Boolean) {
@@ -185,14 +197,43 @@ class SessionManager(
         sessionEngines.values.forEach { it.setStereoWidth(stereoWidthPct) }
     }
 
-    private fun attachSessionEngine(sessionId: Int) {
-        if (sessionEngines.containsKey(sessionId)) return
-        val engine = SpeakerEqEngine(sessionId)
-        if (engine.initialize()) {
-            applyCurrentSettingsToEngine(engine)
-            sessionEngines[sessionId] = engine
-        } else {
-            engine.release()
+    private fun attachSessionEngine(sessionId: Int, packageName: String) {
+        synchronized(sessionLock) {
+            sessionPackages[sessionId] = packageName
+            val existing = sessionEngines[sessionId]
+            if (existing != null) {
+                // Refrescar orden LRU y parámetros actuales
+                sessionOrder.remove(sessionId)
+                sessionOrder.addLast(sessionId)
+                applyCurrentSettingsToEngine(existing)
+                return
+            }
+
+            while (sessionEngines.size >= MAX_ACTIVE_SESSIONS) {
+                val oldestId = sessionOrder.pollFirst() ?: break
+                Log.w(TAG, "Límite de sesiones alcanzado; reciclando sesión antigua ($oldestId)")
+                releaseSessionEngineLocked(oldestId)
+            }
+
+            val engine = SpeakerEqEngine(sessionId)
+            val initialized = try {
+                engine.initialize()
+            } catch (ex: Exception) {
+                Log.w(TAG, "Fallo al crear motor DSP para sesión $sessionId: ${ex.message}")
+                false
+            }
+
+            if (initialized) {
+                applyCurrentSettingsToEngine(engine)
+                sessionEngines[sessionId] = engine
+                sessionOrder.addLast(sessionId)
+            } else {
+                try {
+                    engine.release()
+                } catch (_: Exception) {
+                }
+                sessionPackages.remove(sessionId)
+            }
         }
     }
 
@@ -201,11 +242,25 @@ class SessionManager(
         engine.setHpfEnabled(hpfEnabled)
         engine.setLimiterEnabled(limiterEnabled)
         engine.setStereoWidth(stereoWidthPct)
+        engine.setAdaptiveLoudnessOffsets(adaptiveLoudnessOffsets)
         activeProfile?.let { engine.applyProfile(it) }
     }
 
     private fun releaseSessionEngine(sessionId: Int) {
-        sessionEngines.remove(sessionId)?.release()
+        synchronized(sessionLock) {
+            releaseSessionEngineLocked(sessionId)
+        }
+    }
+
+    private fun releaseSessionEngineLocked(sessionId: Int) {
+        sessionOrder.remove(sessionId)
+        sessionPackages.remove(sessionId)
+        val removed = sessionEngines.remove(sessionId) ?: return
+        try {
+            removed.release()
+        } catch (ex: Exception) {
+            Log.w(TAG, "Error liberando sesión $sessionId: ${ex.message}")
+        }
     }
 
     private fun releaseGlobalEngine() {
@@ -219,13 +274,22 @@ class SessionManager(
     }
 
     private fun releaseAll() {
-        releaseGlobalEngine()
-        sessionEngines.values.forEach { it.release() }
-        sessionEngines.clear()
-        sessionPackages.clear()
+        synchronized(sessionLock) {
+            releaseGlobalEngine()
+            sessionEngines.values.forEach { engine ->
+                try {
+                    engine.release()
+                } catch (_: Exception) {
+                }
+            }
+            sessionEngines.clear()
+            sessionPackages.clear()
+            sessionOrder.clear()
+        }
     }
 
     companion object {
         private const val TAG = "SessionManager"
+        private const val MAX_ACTIVE_SESSIONS = 6
     }
 }

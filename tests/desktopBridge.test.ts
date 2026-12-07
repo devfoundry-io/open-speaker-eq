@@ -11,20 +11,23 @@ const DesktopBridge = require('../web-pwa/js/desktopBridge.js');
 
 test('Browser extension eqCalculator matches web-pwa eqCalculator DSP output identically', () => {
   for (const spk of WebEqCalc.EMBEDDED_SPEAKERS) {
-    const opts = {
-      presetId: 'music',
-      bassBoostPct: 60,
-      vocalClarityPct: 40,
-      safeLoudnessPct: 50
-    };
-    const webDsp = WebEqCalc.calculateDspProfile(spk, opts);
-    const extDsp = ExtEqCalc.calculateDspProfile(spk, opts);
+    for (const presetId of ['music', 'night-dialogue']) {
+      const opts = {
+        presetId,
+        bassBoostPct: 60,
+        vocalClarityPct: 40,
+        safeLoudnessPct: 50
+      };
+      const webDsp = WebEqCalc.calculateDspProfile(spk, opts);
+      const extDsp = ExtEqCalc.calculateDspProfile(spk, opts);
 
-    assert.equal(extDsp.hpfHz, webDsp.hpfHz);
-    assert.equal(extDsp.preGainDb, webDsp.preGainDb);
-    assert.deepEqual(extDsp.finalGains, webDsp.finalGains);
-    assert.deepEqual(extDsp.combinedGains, webDsp.combinedGains);
-    assert.deepEqual(extDsp.effects, webDsp.effects);
+      assert.equal(extDsp.hpfHz, webDsp.hpfHz);
+      assert.equal(extDsp.preGainDb, webDsp.preGainDb);
+      assert.equal(extDsp.limiter.thresholdDb, webDsp.limiter.thresholdDb);
+      assert.deepEqual(extDsp.finalGains, webDsp.finalGains);
+      assert.deepEqual(extDsp.combinedGains, webDsp.combinedGains);
+      assert.deepEqual(extDsp.effects, webDsp.effects);
+    }
   }
 });
 

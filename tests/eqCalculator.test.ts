@@ -224,9 +224,9 @@ test('PWA manifest and icons directory have valid PNG/ICO assets and no stale SV
   assert.ok(iconsDirFiles.includes('apple-touch-icon.png'));
 });
 
-test('Service Worker v8 precaches manifest, psychoBassWorklet, autoEqParser, desktopBridge, and speakers catalog and supports SKIP_WAITING', () => {
+test('Service Worker v9 precaches manifest, psychoBassWorklet, autoEqParser, desktopBridge, and speakers catalog and supports SKIP_WAITING', () => {
   const swContent = fs.readFileSync(path.resolve(process.cwd(), 'web-pwa/sw.js'), 'utf-8');
-  assert.match(swContent, /openspeaker-eq-v8/);
+  assert.match(swContent, /openspeaker-eq-v9/);
   assert.match(swContent, /\.\/js\/psychoBassWorklet\.js/);
   assert.match(swContent, /\.\/js\/autoEqParser\.js/);
   assert.match(swContent, /\.\/js\/desktopBridge\.js/);
@@ -320,13 +320,19 @@ test('web-pwa/index.html and root index.html stay synced with clean header statu
     'bindOutputSpeakerBtn',
     'outputBindingsList',
     'manualSuccess',
-    'saveProfileFeedback'
+    'saveProfileFeedback',
+    'compareSpeakerSelect',
+    'compareSummaryCard',
+    'compareHpfDiff',
+    'comparePreGainDiff',
+    'compareTonalDiff'
   ];
 
   for (const html of [pwaHtml, rootHtml]) {
     assert.match(html, /<title>Open Speaker EQ<\/title>/);
     assert.equal(html.includes('topStatusPill'), false, 'Legacy #topStatusPill must be removed');
     assert.equal(/icons\/[^"']+\.svg/i.test(html), false, 'Legacy SVG icon links must be removed');
+    assert.equal(html.includes('data-preset="night-dialogue"'), true, 'Missing night-dialogue preset button');
     assert.equal(fs.existsSync(path.resolve(process.cwd(), 'web-pwa/js/psychoBassWorklet.js')), true);
     assert.equal(fs.existsSync(path.resolve(process.cwd(), 'web-pwa/js/autoEqParser.js')), true);
     for (const id of requiredIds) {
@@ -334,3 +340,41 @@ test('web-pwa/index.html and root index.html stay synced with clean header statu
     }
   }
 });
+
+test('night-dialogue preset raises HPF +25% (min 110 Hz), applies vocal/night offsets, lowers limiter to -3.0 dBFS, enables soft compression, and keeps safe pre-gain', () => {
+  const echoShow = speakersDb.speakers.find((s: { id: string }) => s.id === 'amazon-echo-show-5-2021');
+  const tower = speakersDb.speakers.find((s: { id: string }) => s.id === 'cat-tower-subwoofer');
+  assert.ok(echoShow && tower);
+
+  // Echo Show fMin=100 => 100 * 1.25 = 125 Hz
+  const echoNight = EqCalc.calculateDspProfile(echoShow, { presetId: 'night-dialogue' });
+  assert.equal(echoNight.hpfHz, 125);
+  assert.equal(echoNight.nightMode, true);
+  assert.equal(echoNight.limiter.thresholdDb, -3.0);
+  assert.equal(echoNight.compressor.enabled, true);
+  assert.ok(echoNight.compressor.ratio >= 1.8);
+  assert.equal(echoNight.compressor.thresholdDb, -24.0);
+  // Base Echo [-5.0, -3.5, 1.5, -2.5, -1.0, -0.5, 0.0, 1.0, 2.0, 2.5] + [0, -4, -2.5, -2, 0, 0, 3, 2, 0, 0]
+  assert.deepEqual(echoNight.finalGains, [-5.0, -7.5, -1.0, -4.5, -1.0, -0.5, 3.0, 3.0, 2.0, 2.5]);
+  assert.equal(echoNight.preGainDb, -4.0);
+
+  // Tower fMin=65 => 65 * 1.25 = 81 -> raised to minimum 110 Hz; limiter lowered from -2.0 to -3.0 dBFS
+  const towerNight = EqCalc.calculateDspProfile(tower, { presetId: 'night-dialogue' });
+  assert.equal(towerNight.hpfHz, 110);
+  assert.equal(towerNight.limiter.thresholdDb, -3.0);
+  assert.ok(towerNight.preGainDb <= -3.0);
+});
+
+test('compareDspProfiles returns exact HPF diff (Hz), safe Pre-Gain diff (dB), and dominant tonal summary', () => {
+  const echoShow = speakersDb.speakers.find((s: { id: string }) => s.id === 'amazon-echo-show-5-2021');
+  const hm805 = speakersDb.speakers.find((s: { id: string }) => s.id === 'generic-hm-805');
+  assert.ok(echoShow && hm805);
+
+  const echoDsp = EqCalc.calculateDspProfile(echoShow, { presetId: 'flat_target' });
+  const cmp = EqCalc.compareDspProfiles(echoShow, echoDsp, hm805, { presetId: 'flat_target' });
+  assert.ok(cmp);
+  assert.equal(cmp.hpfDiffHz, 10);
+  assert.equal(cmp.preGainDiffDb, -0.5);
+  assert.match(cmp.tonalSummary, /10 Hz más arriba en graves/);
+});
+

@@ -1,11 +1,11 @@
 """
-Punto de entrada principal de OpenSpeaker EQ Desktop (Windows).
+Punto de entrada principal de OpenSpeaker EQ Desktop (Windows 10/11).
 
 Responsabilidades:
-  - Activa nitidez HiDPI nativa antes de instanciar Tkinter.
+  - Activa nitidez HiDPI nativa (SetProcessDpiAwareness(1)) antes de crear tk.Tk().
   - Procesa argumentos CLI (--link-apo, --unlink-apo, --uninstall-cleanup, --minimized).
-  - Garantiza instancia única en Windows mediante Mutex nominal.
-  - Registra errores no capturados en %APPDATA%\\OpenSpeakerEQ\\openspeaker_eq.log.
+  - Garantiza instancia única en Windows mediante Mutex nominal y restaura la ventana activa.
+  - Registra excepciones no controladas en %APPDATA%\\OpenSpeakerEQ\\openspeaker_eq.log.
 """
 
 from __future__ import annotations
@@ -24,6 +24,7 @@ if str(_SRC_DIR) not in sys.path:
 
 
 def enable_windows_dpi_awareness() -> None:
+    """Activa escalado DPI nítido antes de inicializar Tkinter en pantallas 1080p/HiDPI."""
     if sys.platform != "win32":
         return
     try:

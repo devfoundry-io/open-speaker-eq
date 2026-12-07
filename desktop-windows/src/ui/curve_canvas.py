@@ -1,6 +1,7 @@
 """
-Lienzo vectorial en tiempo real para visualizar la curva de respuesta de frecuencia
-(20 Hz – 20 kHz, -15 dB a +15 dB) con corte HPF, Pre-Ganancia y comparador dual.
+Monitor acústico vectorial en tiempo real (20 Hz – 20 kHz, -15 dB a +15 dB).
+Renderiza rejilla logarítmica sutil, relleno degradado en capas bajo la curva activa,
+caída del Filtro Paso Alto (24 dB/oct), Pre-Ganancia segura y comparador dual ámbar.
 """
 
 from __future__ import annotations
@@ -11,6 +12,7 @@ from typing import Any
 
 from core.eq_calculator import evaluate_combined_response_db
 from ui.theme import COLORS, FONTS
+from ui.widgets import draw_rounded_rect
 
 
 def _format_freq_short(hz: int) -> str:
@@ -25,19 +27,15 @@ def _truncate_label(text: str, max_len: int) -> str:
 
 
 class FrequencyCurveCanvas(tk.Frame):
-    """Canvas Tkinter ligero de alta nitidez para curvas DSP A/B."""
+    """Canvas HiDPI de alto rendimiento para respuesta de frecuencia en vivo."""
 
-    def __init__(self, master: tk.Misc, height: int = 220) -> None:
-        super().__init__(
-            master,
-            bg=COLORS["border_subtle"],
-            highlightthickness=1,
-            highlightbackground=COLORS["border_subtle"],
-        )
+    def __init__(self, master: tk.Misc, height: int = 260, parent_bg: str | None = None) -> None:
+        bg = parent_bg or COLORS["bg_card"]
+        super().__init__(master, bg=bg, bd=0, highlightthickness=0)
         self.canvas = tk.Canvas(
             self,
             height=height,
-            bg=COLORS["bg_canvas"],
+            bg=bg,
             highlightthickness=0,
             bd=0,
         )
@@ -53,7 +51,7 @@ class FrequencyCurveCanvas(tk.Frame):
                 self.after_cancel(self._resize_after_id)
             except tk.TclError:
                 pass
-        self._resize_after_id = self.after(30, self._redraw_cached)
+        self._resize_after_id = self.after(24, self._redraw_cached)
 
     def _redraw_cached(self) -> None:
         self._resize_after_id = None
@@ -81,16 +79,29 @@ class FrequencyCurveCanvas(tk.Frame):
         }
 
         c = self.canvas
-        width = max(320, c.winfo_width())
-        height = max(180, c.winfo_height())
+        width = max(360, c.winfo_width())
+        height = max(190, c.winfo_height())
         c.delete("all")
 
-        pad_left = 40
-        pad_right = 16
+        # Fondo redondeado interior del osciloscopio
+        draw_rounded_rect(
+            c,
+            0.5,
+            0.5,
+            width - 1.5,
+            height - 1.5,
+            radius=12,
+            fill=COLORS["bg_canvas"],
+            outline=COLORS["border_subtle"],
+            width=1.0,
+        )
+
+        pad_left = 44
+        pad_right = 18
         pad_top = 18
-        pad_bottom = 24
-        plot_w = max(80, width - pad_left - pad_right)
-        plot_h = max(60, height - pad_top - pad_bottom)
+        pad_bottom = 26
+        plot_w = max(120, width - pad_left - pad_right)
+        plot_h = max(80, height - pad_top - pad_bottom)
 
         min_hz = 20.0
         max_hz = 20000.0
@@ -108,7 +119,7 @@ class FrequencyCurveCanvas(tk.Frame):
             norm = (max_db - clamped) / (max_db - min_db)
             return pad_top + norm * plot_h
 
-        # Líneas horizontales de dB
+        # Rejilla horizontal (dB)
         for db in (-12, -6, 0, 6, 12):
             y = db_to_y(float(db))
             c.create_line(
@@ -116,12 +127,12 @@ class FrequencyCurveCanvas(tk.Frame):
                 y,
                 width - pad_right,
                 y,
-                fill="#334155" if db == 0 else "#162032",
-                width=1.4 if db == 0 else 1.0,
+                fill="#2B3950" if db == 0 else "#141D2F",
+                width=1.3 if db == 0 else 1.0,
             )
             label = f"+{db}" if db > 0 else str(db)
             c.create_text(
-                pad_left - 7,
+                pad_left - 8,
                 y,
                 text=label,
                 anchor=tk.E,
@@ -129,35 +140,35 @@ class FrequencyCurveCanvas(tk.Frame):
                 font=FONTS["mono_small"],
             )
 
-        # Marcadores verticales de frecuencia ISO
+        # Marcadores verticales ISO
         for freq_hz in (31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000):
             x = freq_to_x(float(freq_hz))
-            c.create_line(x, pad_top, x, pad_top + plot_h, fill="#162032", width=1.0)
+            c.create_line(x, pad_top, x, pad_top + plot_h, fill="#141D2F", width=1.0)
             c.create_text(
                 x,
-                pad_top + plot_h + 6,
+                pad_top + plot_h + 7,
                 text=_format_freq_short(freq_hz),
                 anchor=tk.N,
                 fill=COLORS["text_muted"],
                 font=FONTS["mono_small"],
             )
 
-        # Geometría de leyenda si hay comparación activa
-        is_narrow = width < 520
+        # Geometría de leyenda para comparación
+        is_narrow = width < 560
         legend_box: tuple[float, float, float, float] | None = None
         label_a = ""
         label_b = ""
         if comparison:
-            max_chars = 14 if is_narrow else 24
+            max_chars = 16 if is_narrow else 28
             label_a = f"A: {_truncate_label(active_name, max_chars)}"
             label_b = f"B: {_truncate_label(comparison['compare_speaker']['model_name'], max_chars)}"
-            box_w = min(plot_w * 0.48, max(len(label_a), len(label_b)) * 6.8 + 36)
-            box_h = 38.0
-            box_x = width - pad_right - box_w - 6
-            box_y = pad_top + 4
+            box_w = min(plot_w * 0.44, max(len(label_a), len(label_b)) * 6.8 + 42)
+            box_h = 42.0
+            box_x = width - pad_right - box_w - 8
+            box_y = pad_top + 6
             legend_box = (box_x, box_y, box_w, box_h)
 
-        # Líneas verticales HPF
+        # Marcadores HPF
         if hpf_enabled:
             x_hpf_a = freq_to_x(float(dsp.get("hpf_hz", 100)))
             c.create_line(
@@ -181,67 +192,51 @@ class FrequencyCurveCanvas(tk.Frame):
                     width=1.4,
                     dash=(4, 4),
                 )
-                right_limit = legend_box[0] - 8 if legend_box else width - pad_right - 4
+                right_limit = legend_box[0] - 10 if legend_box else width - pad_right - 6
                 txt_a = f"HPF A: {int(dsp['hpf_hz'])}Hz"
                 txt_b = f"HPF B: {int(cmp_hpf)}Hz"
-                if abs(x_hpf_a - x_hpf_b) < 88:
-                    c.create_text(
-                        min(right_limit, x_hpf_a + 5),
-                        pad_top + 4,
-                        text=txt_a,
-                        anchor=tk.NW,
-                        fill=COLORS["accent_rose_text"],
-                        font=FONTS["mono_small"],
-                    )
-                    c.create_text(
-                        min(right_limit, x_hpf_b + 5),
-                        pad_top + 18,
-                        text=txt_b,
-                        anchor=tk.NW,
-                        fill=COLORS["accent_amber_text"],
-                        font=FONTS["mono_small"],
-                    )
-                else:
-                    c.create_text(
-                        min(right_limit, x_hpf_a + 5),
-                        pad_top + 4,
-                        text=txt_a,
-                        anchor=tk.NW,
-                        fill=COLORS["accent_rose_text"],
-                        font=FONTS["mono_small"],
-                    )
-                    c.create_text(
-                        min(right_limit, x_hpf_b + 5),
-                        pad_top + 4,
-                        text=txt_b,
-                        anchor=tk.NW,
-                        fill=COLORS["accent_amber_text"],
-                        font=FONTS["mono_small"],
-                    )
+                y_b = pad_top + (20 if abs(x_hpf_a - x_hpf_b) < 96 else 5)
+                c.create_text(
+                    min(right_limit, x_hpf_a + 6),
+                    pad_top + 5,
+                    text=txt_a,
+                    anchor=tk.NW,
+                    fill=COLORS["accent_rose_text"],
+                    font=FONTS["mono_small"],
+                )
+                c.create_text(
+                    min(right_limit, x_hpf_b + 6),
+                    y_b,
+                    text=txt_b,
+                    anchor=tk.NW,
+                    fill=COLORS["accent_amber_text"],
+                    font=FONTS["mono_small"],
+                )
             else:
                 c.create_text(
-                    min(width - pad_right - 68, x_hpf_a + 5),
-                    pad_top + 4,
-                    text=f"HPF {int(dsp['hpf_hz'])}Hz",
+                    min(width - pad_right - 74, x_hpf_a + 6),
+                    pad_top + 5,
+                    text=f"HPF {int(dsp['hpf_hz'])} Hz",
                     anchor=tk.NW,
                     fill=COLORS["accent_rose_text"],
                     font=FONTS["mono_small"],
                 )
 
         # Línea horizontal Pre-Ganancia segura
-        y_pre = db_to_y(float(dsp.get("pre_gain_db", -3.0)))
+        pre_db = float(dsp.get("pre_gain_db", -3.0))
+        y_pre = db_to_y(pre_db)
         c.create_line(
             pad_left,
             y_pre,
             width - pad_right,
             y_pre,
             fill=COLORS["accent_green"],
-            width=1.2,
+            width=1.1,
             dash=(3, 4),
         )
 
-        # Muestreo logarítmico para curva suave
-        num_points = 128
+        # Muestreo logarítmico de alta resolución
+        num_points = 160
         freqs = [min_hz * ((max_hz / min_hz) ** (i / (num_points - 1))) for i in range(num_points)]
         resp_a = evaluate_combined_response_db(
             freqs,
@@ -251,19 +246,31 @@ class FrequencyCurveCanvas(tk.Frame):
             treble_db=treble_db,
         )
 
-        # Relleno suave bajo la curva activa
+        # Relleno degradado en capas suaves hacia la línea de 0 dB
         zero_y = db_to_y(0.0)
-        poly_coords: list[float] = []
-        line_coords_a: list[float] = []
-        for f, db_val in zip(freqs, resp_a):
-            px = freq_to_x(f)
-            py = db_to_y(db_val)
-            poly_coords.extend([px, py])
-            line_coords_a.extend([px, py])
+        xs = [freq_to_x(f) for f in freqs]
+        ys_a = [db_to_y(db_val) for db_val in resp_a]
 
-        poly_coords.extend([freq_to_x(freqs[-1]), zero_y, freq_to_x(freqs[0]), zero_y])
-        fill_color = "#131C2E" if bypassed else COLORS["accent_cyan_fill"]
-        c.create_polygon(*poly_coords, fill=fill_color, outline="")
+        if bypassed:
+            grad_layers = [(1.0, "#121A2B")]
+        else:
+            grad_layers = [
+                (1.00, "#0C2134"),
+                (0.66, "#0F2F49"),
+                (0.35, "#123C5D"),
+            ]
+
+        for factor, layer_color in grad_layers:
+            poly: list[float] = []
+            for px, py in zip(xs, ys_a):
+                blend_y = zero_y + (py - zero_y) * factor
+                poly.extend([px, blend_y])
+            poly.extend([xs[-1], zero_y, xs[0], zero_y])
+            c.create_polygon(*poly, fill=layer_color, outline="")
+
+        line_coords_a: list[float] = []
+        for px, py in zip(xs, ys_a):
+            line_coords_a.extend([px, py])
 
         # Curva comparada (B) discontinua ámbar
         if comparison:
@@ -273,12 +280,12 @@ class FrequencyCurveCanvas(tk.Frame):
                 hpf_enabled=hpf_enabled,
             )
             line_coords_b: list[float] = []
-            for f, db_val in zip(freqs, resp_b):
-                line_coords_b.extend([freq_to_x(f), db_to_y(db_val)])
+            for px, db_val in zip(xs, resp_b):
+                line_coords_b.extend([px, db_to_y(db_val)])
             c.create_line(
                 *line_coords_b,
                 fill=COLORS["accent_amber"],
-                width=2.1,
+                width=2.2,
                 dash=(6, 4),
                 smooth=True,
             )
@@ -287,41 +294,52 @@ class FrequencyCurveCanvas(tk.Frame):
         c.create_line(
             *line_coords_a,
             fill="#64748B" if bypassed else COLORS["accent_cyan"],
-            width=2.5,
+            width=2.6,
             smooth=True,
         )
 
-        # Puntos de control de las 10 bandas
-        dot_color = "#94A3B8" if bypassed else COLORS["accent_cyan_hover"]
+        # Puntos de control de las 10 bandas ISO
+        dot_fill = "#94A3B8" if bypassed else COLORS["text_primary"]
+        dot_ring = "#475569" if bypassed else COLORS["accent_cyan"]
         for band_hz, gain_db in zip(dsp.get("bands_hz", []), dsp.get("final_gains", [])):
             bx = freq_to_x(float(band_hz))
             by = db_to_y(float(gain_db))
-            c.create_oval(bx - 3.3, by - 3.3, bx + 3.3, by + 3.3, fill=dot_color, outline="")
+            c.create_oval(
+                bx - 3.8,
+                by - 3.8,
+                bx + 3.8,
+                by + 3.8,
+                fill=dot_fill,
+                outline=dot_ring,
+                width=1.6,
+            )
 
-        # Caja de leyenda en comparación
+        # Leyenda flotante redondeada si hay comparación activa
         if comparison and legend_box:
             bx, by, bw, bh = legend_box
-            c.create_rectangle(
+            draw_rounded_rect(
+                c,
                 bx,
                 by,
                 bx + bw,
                 by + bh,
+                radius=9,
                 fill=COLORS["bg_app"],
                 outline=COLORS["border_subtle"],
-                width=1,
+                width=1.0,
             )
-            row1_y = by + 11
-            row2_y = by + 26
+            row1_y = by + 13
+            row2_y = by + 29
             c.create_line(
-                bx + 8,
+                bx + 10,
                 row1_y,
-                bx + 22,
+                bx + 24,
                 row1_y,
                 fill="#64748B" if bypassed else COLORS["accent_cyan"],
-                width=2.2,
+                width=2.4,
             )
             c.create_text(
-                bx + 27,
+                bx + 30,
                 row1_y,
                 text=label_a,
                 anchor=tk.W,
@@ -329,16 +347,16 @@ class FrequencyCurveCanvas(tk.Frame):
                 font=FONTS["mono_small"],
             )
             c.create_line(
-                bx + 8,
+                bx + 10,
                 row2_y,
-                bx + 22,
+                bx + 24,
                 row2_y,
                 fill=COLORS["accent_amber"],
-                width=2.0,
+                width=2.1,
                 dash=(4, 3),
             )
             c.create_text(
-                bx + 27,
+                bx + 30,
                 row2_y,
                 text=label_b,
                 anchor=tk.W,

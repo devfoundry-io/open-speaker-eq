@@ -50,7 +50,7 @@ jobs:
 
       - name: Validar integridad de código Python
         run: |
-          python -m py_compile desktop-windows/src/main.py desktop-windows/src/core/__init__.py desktop-windows/src/core/eq_calculator.py desktop-windows/src/core/speaker_repository.py desktop-windows/src/bridge/__init__.py desktop-windows/src/bridge/apo_manager.py desktop-windows/src/ui/__init__.py desktop-windows/src/ui/theme.py desktop-windows/src/ui/curve_canvas.py desktop-windows/src/ui/main_window.py desktop-windows/src/ui/tray_icon.py desktop-windows/installer/build_icon.py
+          python -m py_compile desktop-windows/src/main.py desktop-windows/src/core/__init__.py desktop-windows/src/core/eq_calculator.py desktop-windows/src/core/speaker_repository.py desktop-windows/src/bridge/__init__.py desktop-windows/src/bridge/apo_manager.py desktop-windows/src/ui/__init__.py desktop-windows/src/ui/theme.py desktop-windows/src/ui/widgets.py desktop-windows/src/ui/curve_canvas.py desktop-windows/src/ui/main_window.py desktop-windows/src/ui/tray_icon.py desktop-windows/installer/build_icon.py
 
       - name: Generar icono multi-resolución (.ico)
         run: |

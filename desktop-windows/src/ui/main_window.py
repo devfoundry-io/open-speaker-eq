@@ -1,5 +1,13 @@
 """
-Ventana principal de OpenSpeaker EQ Desktop (Tkinter Dark OLED, HiDPI, 4 pestañas).
+Ventana principal de OpenSpeaker EQ Desktop (Windows 11 Fluent Dark, Bento Grid 1920x1080).
+
+Diseño panorámico responsivo:
+  - Barra superior redondeada fija con estado live de Equalizer APO, comparador rápido,
+    botón Pantalla Completa (F11) y Bypass A/B.
+  - Columna izquierda (33 %): Selección de bocina + ficha técnica, Presets rápidos 3x2
+    y Sistema/Diagnóstico APO.
+  - Columna derecha (67 %): Monitor acústico vectorial, Ecualizador de 10 bandas ISO
+    con faders ModernSlider y bloques de Protección y Efectos Acústicos.
 """
 
 from __future__ import annotations
@@ -36,8 +44,16 @@ from core.eq_calculator import (
 )
 from core.speaker_repository import SpeakerRepository, get_app_data_dir, resolve_resource_path
 from ui.curve_canvas import FrequencyCurveCanvas
-from ui.theme import COLORS, FONTS, apply_dark_theme
+from ui.theme import COLORS, FONTS, apply_dark_theme, apply_windows11_dwm_attributes
 from ui.tray_icon import TrayController
+from ui.widgets import (
+    ModernSlider,
+    RoundedButton,
+    RoundedCard,
+    RoundedEntryBox,
+    RoundedPillBadge,
+    RoundedToggle,
+)
 
 APO_DOWNLOAD_URL = "https://sourceforge.net/projects/equalizerapo/"
 
@@ -56,19 +72,25 @@ DRIVER_LABELS = {
 
 
 def _format_freq_short(hz: int) -> str:
+    return f"{hz // 1000} kHz" if hz >= 1000 else f"{hz} Hz"
+
+
+def _format_freq_compact(hz: int) -> str:
     return f"{hz // 1000}k" if hz >= 1000 else str(hz)
 
 
 class OpenSpeakerDesktopApp:
-    """Aplicación principal de escritorio para Windows 10/11."""
+    """Consola Fluent Dark para OpenSpeaker EQ en Windows 10/11."""
 
     def __init__(self, root: tk.Tk, start_minimized: bool = False) -> None:
         self.root = root
         self.root.title("OpenSpeaker EQ")
-        self.root.geometry("980x690")
-        self.root.minsize(840, 580)
+        self.root.minsize(1180, 720)
+
         apply_dark_theme(self.root)
         self._apply_window_icon()
+        self._configure_initial_window_geometry(start_minimized=start_minimized)
+        apply_windows11_dwm_attributes(self.root)
 
         self.repo = SpeakerRepository()
         self.settings: dict[str, Any] = self.repo.load_settings()
@@ -83,30 +105,20 @@ class OpenSpeakerDesktopApp:
         self._sync_after_id: str | None = None
         self._save_after_id: str | None = None
         self._updating_ui = False
-        self._active_tab = "inicio"
+        self._is_fullscreen = False
 
-        # Variables Tkinter vinculadas a UI
+        # Variables Tkinter
         self.search_var = tk.StringVar()
         self.compare_var = tk.StringVar(value="Sin comparación")
         self.profile_name_var = tk.StringVar()
-        self.hpf_enabled_var = tk.BooleanVar(value=bool(self.settings.get("hpf_enabled", True)))
-        self.limiter_enabled_var = tk.BooleanVar(value=bool(self.settings.get("limiter_enabled", True)))
-        self.minimize_tray_var = tk.BooleanVar(value=bool(self.settings.get("minimize_to_tray", True)))
-        self.autostart_var = tk.BooleanVar(value=is_autostart_enabled())
 
-        self.bass_boost_var = tk.DoubleVar(value=float(self.settings.get("bass_boost_pct", 0)))
-        self.vocal_clarity_var = tk.DoubleVar(value=float(self.settings.get("vocal_clarity_pct", 0)))
-        self.safe_loudness_var = tk.DoubleVar(value=float(self.settings.get("safe_loudness_pct", 0)))
-        self.bass_shelf_var = tk.DoubleVar(value=float(self.settings.get("bass_db", 0.0)))
-        self.treble_shelf_var = tk.DoubleVar(value=float(self.settings.get("treble_db", 0.0)))
-
-        self.band_scales: list[tk.Scale] = []
+        self.band_sliders: list[ModernSlider] = []
         self.band_db_labels: list[tk.Label] = []
-        self.preset_buttons: dict[str, tk.Button] = {}
-        self.tab_buttons: dict[str, tk.Button] = {}
-        self.tab_frames: dict[str, tk.Frame] = {}
+        self.preset_buttons: dict[str, RoundedButton] = {}
 
         self._build_layout()
+        self._bind_shortcuts()
+
         self._populate_speaker_list()
         self._populate_compare_combo()
         self._populate_saved_profiles()
@@ -130,6 +142,27 @@ class OpenSpeakerDesktopApp:
         if start_minimized and self.tray.is_supported:
             self.root.withdraw()
 
+    def _configure_initial_window_geometry(self, start_minimized: bool = False) -> None:
+        screen_w = self.root.winfo_screenwidth()
+        screen_h = self.root.winfo_screenheight()
+        if start_minimized:
+            self.root.geometry("1280x780")
+            return
+
+        if screen_w >= 1600:
+            self.root.geometry(f"{min(1680, screen_w - 40)}x{min(980, screen_h - 60)}+10+10")
+            try:
+                if sys.platform == "win32":
+                    self.root.state("zoomed")
+                else:
+                    self.root.attributes("-zoomed", True)
+            except Exception:
+                pass
+        else:
+            w = min(1320, max(1180, screen_w - 48))
+            h = min(820, max(720, screen_h - 72))
+            self.root.geometry(f"{w}x{h}")
+
     def _apply_window_icon(self) -> None:
         ico_path = resolve_resource_path("assets/app_icon.ico") or resolve_resource_path("installer/app_icon.ico")
         if ico_path and ico_path.is_file() and sys.platform == "win32":
@@ -147,197 +180,247 @@ class OpenSpeakerDesktopApp:
             except Exception:
                 pass
 
+    def _bind_shortcuts(self) -> None:
+        self.root.bind("<F11>", lambda _e: self.toggle_fullscreen())
+        self.root.bind("<Escape>", lambda _e: self.exit_fullscreen())
+
     # ------------------------------------------------------------------
-    # Construcción de UI
+    # Construcción Bento Grid 1920x1080
     # ------------------------------------------------------------------
     def _build_layout(self) -> None:
-        self._build_topbar()
-        self._build_tab_bar()
+        self.main_shell = tk.Frame(self.root, bg=COLORS["bg_app"])
+        self.main_shell.pack(fill=tk.BOTH, expand=True, padx=14, pady=12)
 
-        self.content_area = tk.Frame(self.root, bg=COLORS["bg_app"])
-        self.content_area.pack(fill=tk.BOTH, expand=True, padx=14, pady=(6, 14))
+        self._build_header(self.main_shell)
 
-        self.tab_frames["inicio"] = self._build_tab_inicio()
-        self.tab_frames["ecualizador"] = self._build_tab_ecualizador()
-        self.tab_frames["efectos"] = self._build_tab_efectos()
-        self.tab_frames["sistema"] = self._build_tab_sistema()
+        bento = tk.Frame(self.main_shell, bg=COLORS["bg_app"])
+        bento.pack(fill=tk.BOTH, expand=True, pady=(10, 0))
+        bento.columnconfigure(0, weight=33, uniform="bento_cols")
+        bento.columnconfigure(1, weight=67, uniform="bento_cols")
+        bento.rowconfigure(0, weight=1)
 
-        self.switch_tab("inicio")
+        left_col = tk.Frame(bento, bg=COLORS["bg_app"])
+        left_col.grid(row=0, column=0, sticky="nsew", padx=(0, 6))
+        left_col.columnconfigure(0, weight=1)
+        left_col.rowconfigure(0, weight=1)
 
-    def _build_topbar(self) -> None:
-        bar = tk.Frame(
-            self.root,
-            bg=COLORS["bg_surface"],
-            height=58,
-            highlightthickness=1,
-            highlightbackground=COLORS["border_subtle"],
+        right_col = tk.Frame(bento, bg=COLORS["bg_app"])
+        right_col.grid(row=0, column=1, sticky="nsew", padx=(6, 0))
+        right_col.columnconfigure(0, weight=1)
+        right_col.rowconfigure(0, weight=42)
+        right_col.rowconfigure(1, weight=40)
+
+        self._build_speaker_card(left_col)
+        self._build_presets_card(left_col)
+        self._build_system_card(left_col)
+
+        self._build_monitor_card(right_col)
+        self._build_eq_card(right_col)
+        self._build_effects_card(right_col)
+
+    def _build_header(self, parent: tk.Misc) -> None:
+        header_card = RoundedCard(
+            parent,
+            radius=14,
+            fill=COLORS["bg_surface"],
+            border_color=COLORS["border_subtle"],
+            parent_bg=COLORS["bg_app"],
+            padding=(16, 10),
+            auto_height=False,
+            height=68,
         )
-        bar.pack(fill=tk.X, side=tk.TOP)
-        bar.pack_propagate(False)
+        header_card.pack(fill=tk.X)
+        bar = header_card.body
 
+        # Izquierda: Identidad
         left = tk.Frame(bar, bg=COLORS["bg_surface"])
-        left.pack(side=tk.LEFT, padx=14, pady=8)
+        left.pack(side=tk.LEFT, fill=tk.Y)
 
-        badge = tk.Label(
+        logo_pill = RoundedPillBadge(
             left,
             text="EQ",
-            bg=COLORS["accent_cyan"],
-            fg=COLORS["bg_app"],
-            font=("Consolas", 10, "bold"),
-            padx=7,
-            pady=3,
+            bg_pill=COLORS["accent_cyan"],
+            fg_pill=COLORS["bg_app"],
+            border_color=COLORS["accent_cyan"],
+            radius=10,
+            height=34,
+            min_width=44,
+            font=("Consolas", 11, "bold"),
+            parent_bg=COLORS["bg_surface"],
         )
-        badge.pack(side=tk.LEFT, padx=(0, 9))
+        logo_pill.pack(side=tk.LEFT, padx=(0, 12), pady=5)
 
+        title_stack = tk.Frame(left, bg=COLORS["bg_surface"])
+        title_stack.pack(side=tk.LEFT, pady=2)
         tk.Label(
-            left,
+            title_stack,
             text="OpenSpeaker EQ",
             bg=COLORS["bg_surface"],
             fg=COLORS["text_primary"],
             font=FONTS["brand"],
-        ).pack(side=tk.LEFT)
-
+            anchor="w",
+        ).pack(anchor="w")
         tk.Label(
-            left,
-            text="Windows DSP",
+            title_stack,
+            text="Consola DSP para Windows 11",
             bg=COLORS["bg_surface"],
             fg=COLORS["text_muted"],
             font=FONTS["small"],
-            padx=8,
-        ).pack(side=tk.LEFT)
-
-        right = tk.Frame(bar, bg=COLORS["bg_surface"])
-        right.pack(side=tk.RIGHT, padx=14, pady=8)
-
-        self.apo_pill_label = tk.Label(
-            right,
-            text="VERIFICANDO EQUALIZER APO...",
-            bg=COLORS["bg_elevated"],
-            fg=COLORS["text_secondary"],
-            font=FONTS["mono_small"],
-            padx=10,
-            pady=5,
-        )
-        self.apo_pill_label.pack(side=tk.LEFT, padx=(0, 8))
-
-        self.apo_action_btn = tk.Button(
-            right,
-            text="Vincular APO",
-            bg=COLORS["bg_elevated"],
-            fg=COLORS["accent_cyan"],
-            activebackground=COLORS["border_strong"],
-            activeforeground=COLORS["text_primary"],
-            relief=tk.FLAT,
-            bd=0,
-            font=FONTS["body_bold"],
-            padx=10,
-            pady=5,
-            cursor="hand2",
-            command=self._handle_apo_topbar_action,
-        )
-        self.apo_action_btn.pack(side=tk.LEFT, padx=(0, 10))
-
-        self.bypass_btn = tk.Button(
-            right,
-            text="EQ: ON",
-            bg=COLORS["accent_cyan"],
-            fg=COLORS["bg_app"],
-            activebackground=COLORS["accent_cyan_hover"],
-            activeforeground=COLORS["bg_app"],
-            relief=tk.FLAT,
-            bd=0,
-            font=FONTS["mono_bold"],
-            width=12,
-            pady=6,
-            cursor="hand2",
-            command=self.toggle_bypass,
-        )
-        self.bypass_btn.pack(side=tk.LEFT)
-
-    def _build_tab_bar(self) -> None:
-        nav = tk.Frame(self.root, bg=COLORS["bg_app"])
-        nav.pack(fill=tk.X, padx=14, pady=(10, 2))
-
-        tabs = [
-            ("inicio", "Inicio y Bocina"),
-            ("ecualizador", "Ecualizador 10 Bandas"),
-            ("efectos", "Efectos y Protección"),
-            ("sistema", "Diagnóstico y Sistema"),
-        ]
-        for tid, label in tabs:
-            btn = tk.Button(
-                nav,
-                text=label,
-                bg=COLORS["bg_surface"],
-                fg=COLORS["text_secondary"],
-                activebackground=COLORS["bg_elevated"],
-                activeforeground=COLORS["text_primary"],
-                relief=tk.FLAT,
-                bd=0,
-                font=FONTS["body_bold"],
-                padx=14,
-                pady=7,
-                cursor="hand2",
-                command=lambda t=tid: self.switch_tab(t),
-            )
-            btn.pack(side=tk.LEFT, padx=(0, 6))
-            self.tab_buttons[tid] = btn
-
-    def _make_card(self, parent: tk.Misc) -> tk.Frame:
-        return tk.Frame(
-            parent,
-            bg=COLORS["bg_card"],
-            highlightthickness=1,
-            highlightbackground=COLORS["border_subtle"],
-            padx=14,
-            pady=12,
-        )
-
-    def _build_tab_inicio(self) -> tk.Frame:
-        frame = tk.Frame(self.content_area, bg=COLORS["bg_app"])
-        frame.columnconfigure(0, weight=5)
-        frame.columnconfigure(1, weight=4)
-        frame.rowconfigure(0, weight=1)
-
-        # Columna izquierda: buscador, selector, ficha y comparador
-        left_col = tk.Frame(frame, bg=COLORS["bg_app"])
-        left_col.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
-
-        select_card = self._make_card(left_col)
-        select_card.pack(fill=tk.BOTH, expand=True, pady=(0, 8))
-
-        tk.Label(
-            select_card,
-            text="Seleccionar Bocina o Categoría Base",
-            bg=COLORS["bg_card"],
-            fg=COLORS["text_primary"],
-            font=FONTS["h2"],
+            anchor="w",
         ).pack(anchor="w")
 
-        search_row = tk.Frame(select_card, bg=COLORS["bg_card"])
-        search_row.pack(fill=tk.X, pady=(8, 6))
+        # Derecha: Bypass, Pantalla Completa, Comparador y Estado APO
+        right = tk.Frame(bar, bg=COLORS["bg_surface"])
+        right.pack(side=tk.RIGHT, fill=tk.Y)
+
+        self.bypass_btn = RoundedButton(
+            right,
+            text="EQ ACTIVO",
+            command=self.toggle_bypass,
+            radius=10,
+            height=38,
+            width=142,
+            font=FONTS["mono_bold"],
+            bg_normal=COLORS["accent_cyan"],
+            bg_hover=COLORS["accent_cyan_hover"],
+            bg_active=COLORS["accent_cyan"],
+            fg_normal=COLORS["bg_app"],
+            fg_active=COLORS["bg_app"],
+            border_color=COLORS["accent_cyan"],
+            parent_bg=COLORS["bg_surface"],
+        )
+        self.bypass_btn.pack(side=tk.RIGHT, padx=(10, 0), pady=4)
+
+        self.fullscreen_btn = RoundedButton(
+            right,
+            text="Pantalla Completa (F11)",
+            command=self.toggle_fullscreen,
+            radius=10,
+            height=36,
+            width=182,
+            font=FONTS["body_bold"],
+            bg_normal=COLORS["bg_control"],
+            bg_hover=COLORS["bg_control_hover"],
+            border_color=COLORS["border_subtle"],
+            parent_bg=COLORS["bg_surface"],
+        )
+        self.fullscreen_btn.pack(side=tk.RIGHT, padx=(10, 0), pady=5)
+
+        cmp_wrap = tk.Frame(right, bg=COLORS["bg_surface"])
+        cmp_wrap.pack(side=tk.RIGHT, padx=(12, 0), pady=6)
         tk.Label(
-            search_row,
-            text="Buscar:",
-            bg=COLORS["bg_card"],
+            cmp_wrap,
+            text="Comparar:",
+            bg=COLORS["bg_surface"],
             fg=COLORS["text_muted"],
             font=FONTS["small"],
         ).pack(side=tk.LEFT, padx=(0, 6))
 
-        search_entry = ttk.Entry(search_row, textvariable=self.search_var, style="Dark.TEntry")
-        search_entry.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        cmp_shell = RoundedCard(
+            cmp_wrap,
+            radius=10,
+            fill=COLORS["bg_input"],
+            border_color=COLORS["border_subtle"],
+            parent_bg=COLORS["bg_surface"],
+            padding=(4, 2),
+            auto_height=False,
+            height=34,
+        )
+        cmp_shell.configure(width=230)
+        cmp_shell.pack(side=tk.LEFT)
+        self.compare_combo = ttk.Combobox(
+            cmp_shell.body,
+            textvariable=self.compare_var,
+            state="readonly",
+            style="Dark.TCombobox",
+            width=26,
+        )
+        self.compare_combo.pack(fill=tk.BOTH, expand=True)
+        self.compare_combo.bind("<<ComboboxSelected>>", self._on_compare_changed)
+
+        self.apo_pill = RoundedPillBadge(
+            right,
+            text="VERIFICANDO APO...",
+            bg_pill=COLORS["bg_control"],
+            fg_pill=COLORS["text_secondary"],
+            border_color=COLORS["border_subtle"],
+            dot_color=COLORS["accent_amber"],
+            radius=12,
+            height=30,
+            min_width=210,
+            parent_bg=COLORS["bg_surface"],
+        )
+        self.apo_pill.pack(side=tk.RIGHT, padx=(0, 4), pady=8)
+
+    # ------------------------------------------------------------------
+    # Columna Izquierda (33 %)
+    # ------------------------------------------------------------------
+    def _build_speaker_card(self, parent: tk.Misc) -> None:
+        card = RoundedCard(
+            parent,
+            radius=16,
+            fill=COLORS["bg_card"],
+            border_color=COLORS["border_subtle"],
+            parent_bg=COLORS["bg_app"],
+            padding=(14, 12),
+            auto_height=False,
+            height=320,
+        )
+        card.grid(row=0, column=0, sticky="nsew", pady=(0, 10))
+        body = card.body
+
+        hdr = tk.Frame(body, bg=COLORS["bg_card"])
+        hdr.pack(fill=tk.X, pady=(0, 8))
+        tk.Label(
+            hdr,
+            text="Selección de Bocina",
+            bg=COLORS["bg_card"],
+            fg=COLORS["text_primary"],
+            font=FONTS["h2"],
+        ).pack(side=tk.LEFT)
+
+        self.conf_badge = RoundedPillBadge(
+            hdr,
+            text="ESTIMADO",
+            bg_pill=COLORS["accent_amber_bg"],
+            fg_pill=COLORS["accent_amber_text"],
+            border_color="#4B3410",
+            dot_color=COLORS["accent_amber"],
+            radius=11,
+            height=24,
+            min_width=92,
+            parent_bg=COLORS["bg_card"],
+        )
+        self.conf_badge.pack(side=tk.RIGHT)
+
+        search_row = tk.Frame(body, bg=COLORS["bg_card"])
+        search_row.pack(fill=tk.X, pady=(0, 8))
+        self.search_box = RoundedEntryBox(
+            search_row,
+            textvariable=self.search_var,
+            radius=10,
+            height=34,
+            bg_input=COLORS["bg_input"],
+            border_color=COLORS["border_subtle"],
+            parent_bg=COLORS["bg_card"],
+        )
+        self.search_box.pack(fill=tk.X)
         self.search_var.trace_add("write", lambda *_: self._populate_speaker_list())
 
-        list_wrap = tk.Frame(
-            select_card,
-            bg=COLORS["bg_input"],
-            highlightthickness=1,
-            highlightbackground=COLORS["border_strong"],
+        list_card = RoundedCard(
+            body,
+            radius=12,
+            fill=COLORS["bg_input"],
+            border_color=COLORS["border_subtle"],
+            parent_bg=COLORS["bg_card"],
+            padding=(6, 6),
+            auto_height=False,
+            height=135,
         )
-        list_wrap.pack(fill=tk.BOTH, expand=True, pady=(0, 8))
+        list_card.pack(fill=tk.BOTH, expand=True, pady=(0, 8))
 
         self.speaker_listbox = tk.Listbox(
-            list_wrap,
+            list_card.body,
             bg=COLORS["bg_input"],
             fg=COLORS["text_primary"],
             selectbackground=COLORS["accent_cyan"],
@@ -346,655 +429,744 @@ class OpenSpeakerDesktopApp:
             highlightthickness=0,
             bd=0,
             font=FONTS["body"],
-            height=7,
+            height=5,
             exportselection=False,
         )
-        sb = ttk.Scrollbar(list_wrap, orient=tk.VERTICAL, command=self.speaker_listbox.yview, style="Dark.Vertical.TScrollbar")
+        sb = ttk.Scrollbar(
+            list_card.body,
+            orient=tk.VERTICAL,
+            command=self.speaker_listbox.yview,
+            style="Dark.Vertical.TScrollbar",
+        )
         self.speaker_listbox.configure(yscrollcommand=sb.set)
-        self.speaker_listbox.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=4, pady=4)
+        self.speaker_listbox.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(2, 4))
         sb.pack(side=tk.RIGHT, fill=tk.Y)
         self.speaker_listbox.bind("<<ListboxSelect>>", self._on_speaker_selected)
 
-        # Tarjeta de ficha acústica y confianza
-        info_card = self._make_card(left_col)
-        info_card.pack(fill=tk.X)
+        # Ficha técnica acústica dentro de bloque secundario redondeado
+        info_box = RoundedCard(
+            body,
+            radius=12,
+            fill=COLORS["bg_control"],
+            border_color=COLORS["border_subtle"],
+            parent_bg=COLORS["bg_card"],
+            padding=(12, 9),
+            auto_height=True,
+        )
+        info_box.pack(fill=tk.X)
 
-        info_hdr = tk.Frame(info_card, bg=COLORS["bg_card"])
-        info_hdr.pack(fill=tk.X)
         self.info_name_lbl = tk.Label(
-            info_hdr,
+            info_box.body,
             text="",
-            bg=COLORS["bg_card"],
+            bg=COLORS["bg_control"],
             fg=COLORS["text_primary"],
-            font=FONTS["h2"],
+            font=FONTS["body_bold"],
             anchor="w",
-            wraplength=400,
             justify="left",
+            wraplength=480,
         )
-        self.info_name_lbl.pack(side=tk.LEFT, fill=tk.X, expand=True)
-
-        self.info_conf_badge = tk.Label(
-            info_hdr,
-            text="ESTIMADO",
-            bg=COLORS["accent_amber_bg"],
-            fg=COLORS["accent_amber_text"],
-            font=FONTS["mono_small"],
-            padx=7,
-            pady=2,
-        )
-        self.info_conf_badge.pack(side=tk.RIGHT, padx=(8, 0))
+        self.info_name_lbl.pack(fill=tk.X)
 
         self.info_specs_lbl = tk.Label(
-            info_card,
+            info_box.body,
             text="",
-            bg=COLORS["bg_card"],
+            bg=COLORS["bg_control"],
             fg=COLORS["accent_cyan"],
             font=FONTS["mono_small"],
             anchor="w",
-        )
-        self.info_specs_lbl.pack(fill=tk.X, pady=(6, 4))
-
-        self.info_source_lbl = tk.Label(
-            info_card,
-            text="",
-            bg=COLORS["bg_card"],
-            fg=COLORS["text_secondary"],
-            font=FONTS["small"],
-            anchor="w",
-            wraplength=460,
             justify="left",
+            wraplength=480,
         )
-        self.info_source_lbl.pack(fill=tk.X)
+        self.info_specs_lbl.pack(fill=tk.X, pady=(3, 2))
 
         self.info_pmpo_lbl = tk.Label(
-            info_card,
+            info_box.body,
             text="",
-            bg=COLORS["bg_card"],
+            bg=COLORS["bg_control"],
             fg=COLORS["accent_amber_text"],
             font=FONTS["small"],
             anchor="w",
-            wraplength=460,
             justify="left",
+            wraplength=480,
         )
-        self.info_pmpo_lbl.pack(fill=tk.X, pady=(3, 3))
+        self.info_pmpo_lbl.pack(fill=tk.X)
 
         self.info_notes_lbl = tk.Label(
-            info_card,
+            info_box.body,
             text="",
-            bg=COLORS["bg_card"],
+            bg=COLORS["bg_control"],
             fg=COLORS["text_muted"],
             font=FONTS["small"],
             anchor="w",
-            wraplength=460,
             justify="left",
+            wraplength=320,
         )
-        self.info_notes_lbl.pack(fill=tk.X)
+        self.info_notes_lbl.pack(fill=tk.X, pady=(2, 0))
 
-        # Columna derecha: Presets rápidos y comparador
-        right_col = tk.Frame(frame, bg=COLORS["bg_app"])
-        right_col.grid(row=0, column=1, sticky="nsew", padx=(8, 0))
+        def _sync_info_wrap(event: tk.Event) -> None:
+            wrap = max(240, int(event.width) - 6)
+            for lbl in (
+                self.info_name_lbl,
+                self.info_specs_lbl,
+                self.info_pmpo_lbl,
+                self.info_notes_lbl,
+            ):
+                lbl.configure(wraplength=wrap)
 
-        preset_card = self._make_card(right_col)
-        preset_card.pack(fill=tk.X, pady=(0, 8))
+        info_box.body.bind("<Configure>", _sync_info_wrap)
 
+    def _build_presets_card(self, parent: tk.Misc) -> None:
+        card = RoundedCard(
+            parent,
+            radius=16,
+            fill=COLORS["bg_card"],
+            border_color=COLORS["border_subtle"],
+            parent_bg=COLORS["bg_app"],
+            padding=(14, 12),
+            auto_height=True,
+        )
+        card.grid(row=1, column=0, sticky="ew", pady=(0, 10))
+        body = card.body
+
+        hdr = tk.Frame(body, bg=COLORS["bg_card"])
+        hdr.pack(fill=tk.X, pady=(0, 8))
         tk.Label(
-            preset_card,
-            text="Presets Rápidos de Escucha",
+            hdr,
+            text="Presets Rápidos",
             bg=COLORS["bg_card"],
             fg=COLORS["text_primary"],
             font=FONTS["h2"],
-        ).pack(anchor="w")
+        ).pack(side=tk.LEFT)
         tk.Label(
-            preset_card,
-            text="Se suman con seguridad sobre la curva física del altavoz.",
-            bg=COLORS["bg_card"],
-            fg=COLORS["text_muted"],
-            font=FONTS["small"],
-        ).pack(anchor="w", pady=(2, 8))
-
-        preset_grid = tk.Frame(preset_card, bg=COLORS["bg_card"])
-        preset_grid.pack(fill=tk.X)
-        preset_grid.columnconfigure(0, weight=1)
-        preset_grid.columnconfigure(1, weight=1)
-
-        for idx, pid in enumerate(PRESET_ORDER):
-            info = USE_PRESETS[pid]
-            btn = tk.Button(
-                preset_grid,
-                text=info["label"],
-                bg=COLORS["bg_elevated"],
-                fg=COLORS["text_primary"],
-                activebackground=COLORS["accent_cyan"],
-                activeforeground=COLORS["bg_app"],
-                relief=tk.FLAT,
-                bd=0,
-                font=FONTS["body_bold"],
-                pady=9,
-                cursor="hand2",
-                command=lambda p=pid: self.select_preset(p),
-            )
-            btn.grid(row=idx // 2, column=idx % 2, sticky="ew", padx=3, pady=3)
-            self.preset_buttons[pid] = btn
-
-        # Comparador de curva
-        cmp_card = self._make_card(right_col)
-        cmp_card.pack(fill=tk.BOTH, expand=True)
-
-        tk.Label(
-            cmp_card,
-            text="Comparador Dual en Tiempo Real",
-            bg=COLORS["bg_card"],
-            fg=COLORS["text_primary"],
-            font=FONTS["h2"],
-        ).pack(anchor="w")
-        tk.Label(
-            cmp_card,
-            text="Superpone un segundo perfil (ámbar) sobre el gráfico de la pestaña Ecualizador.",
-            bg=COLORS["bg_card"],
-            fg=COLORS["text_muted"],
-            font=FONTS["small"],
-            wraplength=360,
-            justify="left",
-        ).pack(anchor="w", pady=(2, 8))
-
-        self.compare_combo = ttk.Combobox(
-            cmp_card,
-            textvariable=self.compare_var,
-            state="readonly",
-            style="Dark.TCombobox",
-        )
-        self.compare_combo.pack(fill=tk.X, pady=(0, 8))
-        self.compare_combo.bind("<<ComboboxSelected>>", self._on_compare_changed)
-
-        self.compare_summary_lbl = tk.Label(
-            cmp_card,
-            text="Selecciona otra bocina para ver diferencias exactas de HPF, Pre-Ganancia y tono.",
-            bg=COLORS["bg_input"],
-            fg=COLORS["text_secondary"],
-            font=FONTS["small"],
-            padx=10,
-            pady=10,
-            anchor="nw",
-            justify="left",
-            wraplength=340,
-        )
-        self.compare_summary_lbl.pack(fill=tk.BOTH, expand=True)
-
-        return frame
-
-    def _build_tab_ecualizador(self) -> tk.Frame:
-        frame = tk.Frame(self.content_area, bg=COLORS["bg_app"])
-
-        # Barra de telemetría rápida
-        tele = self._make_card(frame)
-        tele.pack(fill=tk.X, pady=(0, 8))
-
-        self.tele_pregain_lbl = tk.Label(
-            tele,
-            text="Pre-Ganancia Segura: -3.0 dB",
-            bg=COLORS["bg_card"],
-            fg=COLORS["accent_green_text"],
-            font=FONTS["mono_bold"],
-        )
-        self.tele_pregain_lbl.pack(side=tk.LEFT, padx=(0, 18))
-
-        self.tele_hpf_lbl = tk.Label(
-            tele,
-            text="HPF 24 dB/oct: 100 Hz",
-            bg=COLORS["bg_card"],
-            fg=COLORS["accent_rose_text"],
-            font=FONTS["mono_bold"],
-        )
-        self.tele_hpf_lbl.pack(side=tk.LEFT, padx=(0, 18))
-
-        self.tele_limiter_lbl = tk.Label(
-            tele,
-            text="Limitador Ref: -3.0 dBFS",
-            bg=COLORS["bg_card"],
-            fg=COLORS["accent_cyan"],
-            font=FONTS["mono_bold"],
-        )
-        self.tele_limiter_lbl.pack(side=tk.LEFT)
-
-        tk.Label(
-            tele,
-            text="Rueda: ±0.5 dB · Doble clic: 0",
+            hdr,
+            text="Suma segura sobre curva física",
             bg=COLORS["bg_card"],
             fg=COLORS["text_muted"],
             font=FONTS["small"],
         ).pack(side=tk.RIGHT)
 
-        # Gráfico vectorial
-        self.curve_canvas = FrequencyCurveCanvas(frame, height=205)
-        self.curve_canvas.pack(fill=tk.X, pady=(0, 8))
+        grid = tk.Frame(body, bg=COLORS["bg_card"])
+        grid.pack(fill=tk.X)
+        for col in range(3):
+            grid.columnconfigure(col, weight=1, uniform="preset_cols")
 
-        # 10 faders verticales
-        sliders_card = self._make_card(frame)
-        sliders_card.pack(fill=tk.BOTH, expand=True, pady=(0, 8))
-
-        grid = tk.Frame(sliders_card, bg=COLORS["bg_card"])
-        grid.pack(fill=tk.BOTH, expand=True)
-
-        for idx, hz in enumerate(ISO_BANDS_HZ):
-            grid.columnconfigure(idx, weight=1)
-            col = tk.Frame(grid, bg=COLORS["bg_card"])
-            col.grid(row=0, column=idx, sticky="nsew", padx=2)
-
-            db_lbl = tk.Label(
-                col,
-                text="0.0",
-                bg=COLORS["bg_card"],
-                fg=COLORS["accent_cyan"],
-                font=FONTS["mono_small"],
+        for idx, pid in enumerate(PRESET_ORDER):
+            info = USE_PRESETS[pid]
+            btn = RoundedButton(
+                grid,
+                text=info["label"],
+                command=lambda p=pid: self.select_preset(p),
+                radius=10,
+                height=34,
+                width=110,
+                font=FONTS["body_bold"],
+                bg_normal=COLORS["bg_control"],
+                bg_hover=COLORS["bg_control_hover"],
+                bg_active=COLORS["accent_cyan"],
+                fg_normal=COLORS["text_primary"],
+                fg_active=COLORS["bg_app"],
+                border_color=COLORS["border_subtle"],
+                parent_bg=COLORS["bg_card"],
             )
-            db_lbl.pack(pady=(0, 2))
+            btn.grid(row=idx // 3, column=idx % 3, sticky="ew", padx=3, pady=3)
+            self.preset_buttons[pid] = btn
 
-            scale = tk.Scale(
-                col,
-                from_=12.0,
-                to=-12.0,
-                resolution=0.5,
-                orient=tk.VERTICAL,
-                showvalue=False,
-                bg=COLORS["bg_card"],
-                fg=COLORS["text_primary"],
-                troughcolor=COLORS["bg_input"],
-                activebackground=COLORS["accent_cyan_hover"],
-                highlightthickness=0,
-                bd=0,
-                sliderlength=18,
-                width=12,
-                length=145,
-                command=lambda val, i=idx: self._on_band_slider_moved(i, val),
-            )
-            scale.pack(fill=tk.Y, expand=True)
-            scale.bind("<MouseWheel>", lambda ev, i=idx: self._on_band_wheel(i, ev))
-            scale.bind("<Button-4>", lambda ev, i=idx: self._on_band_wheel(i, ev, delta=1))
-            scale.bind("<Button-5>", lambda ev, i=idx: self._on_band_wheel(i, ev, delta=-1))
-            scale.bind("<Double-Button-1>", lambda _ev, i=idx: self._reset_single_band(i))
+    def _build_system_card(self, parent: tk.Misc) -> None:
+        card = RoundedCard(
+            parent,
+            radius=16,
+            fill=COLORS["bg_card"],
+            border_color=COLORS["border_subtle"],
+            parent_bg=COLORS["bg_app"],
+            padding=(14, 12),
+            auto_height=True,
+        )
+        card.grid(row=2, column=0, sticky="ew")
+        body = card.body
 
-            hz_lbl = tk.Label(
-                col,
-                text=_format_freq_short(hz),
-                bg=COLORS["bg_card"],
-                fg=COLORS["text_muted"],
-                font=FONTS["mono_small"],
-            )
-            hz_lbl.pack(pady=(2, 0))
-
-            self.band_scales.append(scale)
-            self.band_db_labels.append(db_lbl)
-
-        # Barra de acciones (AutoEQ, guardar perfil, restablecer)
-        actions = self._make_card(frame)
-        actions.pack(fill=tk.X)
-
+        hdr = tk.Frame(body, bg=COLORS["bg_card"])
+        hdr.pack(fill=tk.X, pady=(0, 6))
         tk.Label(
-            actions,
-            text="Perfil:",
-            bg=COLORS["bg_card"],
-            fg=COLORS["text_muted"],
-            font=FONTS["small"],
-        ).pack(side=tk.LEFT, padx=(0, 6))
-
-        ttk.Entry(actions, textvariable=self.profile_name_var, style="Dark.TEntry", width=18).pack(
-            side=tk.LEFT, padx=(0, 6)
-        )
-
-        self._make_action_btn(actions, "Guardar perfil", self._save_custom_profile, primary=True).pack(
-            side=tk.LEFT, padx=(0, 8)
-        )
-
-        self.saved_profiles_combo = ttk.Combobox(actions, state="readonly", style="Dark.TCombobox", width=22)
-        self.saved_profiles_combo.pack(side=tk.LEFT, padx=(0, 6))
-
-        self._make_action_btn(actions, "Cargar", self._load_selected_profile).pack(side=tk.LEFT, padx=(0, 4))
-        self._make_action_btn(actions, "Borrar", self._delete_selected_profile).pack(side=tk.LEFT, padx=(0, 10))
-
-        self._make_action_btn(actions, "Restablecer", self._reset_eq_and_effects).pack(side=tk.RIGHT)
-        self._make_action_btn(actions, "Importar AutoEQ/REW (.txt)", self._import_autoeq_file).pack(
-            side=tk.RIGHT, padx=(0, 6)
-        )
-
-        return frame
-
-    def _build_tab_efectos(self) -> tk.Frame:
-        frame = tk.Frame(self.content_area, bg=COLORS["bg_app"])
-        frame.columnconfigure(0, weight=1)
-        frame.columnconfigure(1, weight=1)
-
-        # Columna izquierda: Efectos psicoacústicos y dinámica
-        fx_card = self._make_card(frame)
-        fx_card.grid(row=0, column=0, sticky="nsew", padx=(0, 8), pady=(0, 8))
-
-        tk.Label(
-            fx_card,
-            text="Efectos DSP Seguros",
+            hdr,
+            text="Sistema y Diagnóstico APO",
             bg=COLORS["bg_card"],
             fg=COLORS["text_primary"],
             font=FONTS["h2"],
-        ).pack(anchor="w", pady=(0, 10))
-
-        self.bass_boost_val_lbl, self.bass_boost_sub_lbl = self._add_hslider(
-            fx_card,
-            "Refuerzo de Bajos Seguro",
-            self.bass_boost_var,
-            0,
-            100,
-            5,
-            self._on_effect_changed,
-        )
-        self.vocal_clarity_val_lbl, self.vocal_clarity_sub_lbl = self._add_hslider(
-            fx_card,
-            "Claridad Vocal",
-            self.vocal_clarity_var,
-            0,
-            100,
-            5,
-            self._on_effect_changed,
-        )
-        self.safe_loudness_val_lbl, self.safe_loudness_sub_lbl = self._add_hslider(
-            fx_card,
-            "Nivelador Inteligente (Referencia)",
-            self.safe_loudness_var,
-            0,
-            100,
-            5,
-            self._on_effect_changed,
-        )
-
-        # Columna derecha: Protección física y tono fino
-        prot_card = self._make_card(frame)
-        prot_card.grid(row=0, column=1, sticky="nsew", padx=(8, 0), pady=(0, 8))
-
-        tk.Label(
-            prot_card,
-            text="Protección Física del Transductor",
-            bg=COLORS["bg_card"],
-            fg=COLORS["text_primary"],
-            font=FONTS["h2"],
-        ).pack(anchor="w", pady=(0, 10))
-
-        ttk.Checkbutton(
-            prot_card,
-            text="Filtro Paso Alto Protector (HPF 24 dB/oct)",
-            variable=self.hpf_enabled_var,
-            style="Dark.TCheckbutton",
-            command=self._on_effect_changed,
-        ).pack(anchor="w")
-
-        self.hpf_desc_lbl = tk.Label(
-            prot_card,
-            text="Corte actual: 100 Hz",
-            bg=COLORS["bg_card"],
-            fg=COLORS["accent_rose_text"],
-            font=FONTS["mono_small"],
-        )
-        self.hpf_desc_lbl.pack(anchor="w", padx=24, pady=(2, 12))
-
-        ttk.Checkbutton(
-            prot_card,
-            text="Limitador de Seguridad Anti-Clipping",
-            variable=self.limiter_enabled_var,
-            style="Dark.TCheckbutton",
-            command=self._on_effect_changed,
-        ).pack(anchor="w")
-
-        self.limiter_desc_lbl = tk.Label(
-            prot_card,
-            text="Pre-ganancia negativa automática activada",
-            bg=COLORS["bg_card"],
-            fg=COLORS["accent_green_text"],
-            font=FONTS["mono_small"],
-        )
-        self.limiter_desc_lbl.pack(anchor="w", padx=24, pady=(2, 16))
-
-        tk.Label(
-            prot_card,
-            text="Tono Fino (Shelves APO)",
-            bg=COLORS["bg_card"],
-            fg=COLORS["text_primary"],
-            font=FONTS["h2"],
-        ).pack(anchor="w", pady=(4, 8))
-
-        self.bass_shelf_val_lbl, _ = self._add_hslider(
-            prot_card,
-            "Graves Shelf (140 Hz)",
-            self.bass_shelf_var,
-            -6.0,
-            6.0,
-            0.5,
-            self._on_effect_changed,
-        )
-        self.treble_shelf_val_lbl, _ = self._add_hslider(
-            prot_card,
-            "Agudos Shelf (6 kHz)",
-            self.treble_shelf_var,
-            -6.0,
-            6.0,
-            0.5,
-            self._on_effect_changed,
-        )
-
-        # Vista previa de archivo Equalizer APO generado
-        preview_card = self._make_card(frame)
-        preview_card.grid(row=1, column=0, columnspan=2, sticky="nsew")
-        frame.rowconfigure(1, weight=1)
-
-        tk.Label(
-            preview_card,
-            text="Configuración generada en vivo (%APPDATA%\\OpenSpeakerEQ\\openspeaker_eq.txt)",
-            bg=COLORS["bg_card"],
-            fg=COLORS["text_muted"],
-            font=FONTS["small"],
-        ).pack(anchor="w", pady=(0, 6))
-
-        self.apo_preview_text = tk.Text(
-            preview_card,
-            height=7,
-            bg=COLORS["bg_input"],
-            fg=COLORS["text_secondary"],
-            font=FONTS["mono_small"],
-            relief=tk.FLAT,
-            highlightthickness=1,
-            highlightbackground=COLORS["border_subtle"],
-            padx=8,
-            pady=6,
-            state=tk.DISABLED,
-        )
-        self.apo_preview_text.pack(fill=tk.BOTH, expand=True)
-
-        return frame
-
-    def _build_tab_sistema(self) -> tk.Frame:
-        frame = tk.Frame(self.content_area, bg=COLORS["bg_app"])
-        frame.columnconfigure(0, weight=1)
-        frame.columnconfigure(1, weight=1)
-
-        apo_card = self._make_card(frame)
-        apo_card.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
-
-        tk.Label(
-            apo_card,
-            text="Estado de Equalizer APO en Windows",
-            bg=COLORS["bg_card"],
-            fg=COLORS["text_primary"],
-            font=FONTS["h2"],
-        ).pack(anchor="w", pady=(0, 8))
+        ).pack(side=tk.LEFT)
 
         self.diag_status_lbl = tk.Label(
-            apo_card,
+            body,
             text="",
-            bg=COLORS["bg_input"],
+            bg=COLORS["bg_card"],
             fg=COLORS["text_secondary"],
             font=FONTS["mono_small"],
+            anchor="w",
             justify="left",
-            anchor="nw",
-            padx=10,
-            pady=10,
-            wraplength=420,
+            wraplength=490,
         )
-        self.diag_status_lbl.pack(fill=tk.X, pady=(0, 10))
+        self.diag_status_lbl.pack(fill=tk.X, pady=(0, 8))
 
-        btn_row1 = tk.Frame(apo_card, bg=COLORS["bg_card"])
-        btn_row1.pack(fill=tk.X, pady=(0, 6))
-        self._make_action_btn(btn_row1, "Re-detectar APO", self._refresh_apo_status).pack(side=tk.LEFT, padx=(0, 6))
-        self._make_action_btn(btn_row1, "Vincular config.txt", self._link_apo_now, primary=True).pack(
-            side=tk.LEFT, padx=(0, 6)
+        btn_grid = tk.Frame(body, bg=COLORS["bg_card"])
+        btn_grid.pack(fill=tk.X)
+        btn_grid.columnconfigure(0, weight=1, uniform="sys_btns")
+        btn_grid.columnconfigure(1, weight=1, uniform="sys_btns")
+
+        self.link_apo_btn = RoundedButton(
+            btn_grid,
+            text="Vincular / Reparar APO",
+            command=self._handle_apo_primary_action,
+            radius=10,
+            height=33,
+            font=FONTS["body_bold"],
+            bg_normal=COLORS["accent_cyan"],
+            bg_hover=COLORS["accent_cyan_hover"],
+            bg_active=COLORS["accent_cyan_active"],
+            fg_normal=COLORS["bg_app"],
+            fg_active=COLORS["bg_app"],
+            border_color=COLORS["accent_cyan"],
+            parent_bg=COLORS["bg_card"],
         )
-        self._make_action_btn(btn_row1, "Abrir Configurator.exe", self._open_configurator).pack(side=tk.LEFT)
+        self.link_apo_btn.grid(row=0, column=0, sticky="ew", padx=(0, 4), pady=(0, 6))
 
-        btn_row2 = tk.Frame(apo_card, bg=COLORS["bg_card"])
-        btn_row2.pack(fill=tk.X, pady=(4, 0))
-        self._make_action_btn(btn_row2, "Abrir carpeta AppData", self._open_appdata_folder).pack(
-            side=tk.LEFT, padx=(0, 6)
-        )
-        self._make_action_btn(btn_row2, "Descargar Equalizer APO", lambda: webbrowser.open(APO_DOWNLOAD_URL)).pack(
-            side=tk.LEFT
-        )
+        RoundedButton(
+            btn_grid,
+            text="Importar AutoEQ/REW (.txt)",
+            command=self._import_autoeq_file,
+            radius=10,
+            height=33,
+            font=FONTS["body_bold"],
+            parent_bg=COLORS["bg_card"],
+        ).grid(row=0, column=1, sticky="ew", padx=(4, 0), pady=(0, 6))
 
-        sys_card = self._make_card(frame)
-        sys_card.grid(row=0, column=1, sticky="nsew", padx=(8, 0))
+        RoundedButton(
+            btn_grid,
+            text="Exportar Respaldo JSON",
+            command=self._export_backup_json,
+            radius=10,
+            height=32,
+            font=FONTS["small"],
+            parent_bg=COLORS["bg_card"],
+        ).grid(row=1, column=0, sticky="ew", padx=(0, 4))
 
-        tk.Label(
-            sys_card,
-            text="Comportamiento y Respaldos",
-            bg=COLORS["bg_card"],
-            fg=COLORS["text_primary"],
-            font=FONTS["h2"],
-        ).pack(anchor="w", pady=(0, 10))
+        RoundedButton(
+            btn_grid,
+            text="Restaurar Respaldo JSON",
+            command=self._import_backup_json,
+            radius=10,
+            height=32,
+            font=FONTS["small"],
+            parent_bg=COLORS["bg_card"],
+        ).grid(row=1, column=1, sticky="ew", padx=(4, 0))
 
-        ttk.Checkbutton(
-            sys_card,
-            text="Iniciar minimizado automáticamente con Windows",
-            variable=self.autostart_var,
-            style="Dark.TCheckbutton",
+        # Fila compacta de preferencias + Configurator.exe
+        prefs = tk.Frame(body, bg=COLORS["bg_card"])
+        prefs.pack(fill=tk.X, pady=(8, 0))
+
+        self.autostart_toggle = RoundedToggle(
+            prefs,
+            value=is_autostart_enabled(),
+            on_color=COLORS["accent_cyan"],
             command=self._on_autostart_toggled,
-        ).pack(anchor="w", pady=(0, 8))
-
-        ttk.Checkbutton(
-            sys_card,
-            text="Al cerrar ventana (X), minimizar en la bandeja del sistema",
-            variable=self.minimize_tray_var,
-            style="Dark.TCheckbutton",
-            command=self._on_minimize_tray_toggled,
-        ).pack(anchor="w", pady=(0, 16))
-
-        tk.Label(
-            sys_card,
-            text="Copias de Seguridad Locales (.json)",
-            bg=COLORS["bg_card"],
-            fg=COLORS["text_primary"],
-            font=FONTS["h2"],
-        ).pack(anchor="w", pady=(0, 8))
-
-        backup_row = tk.Frame(sys_card, bg=COLORS["bg_card"])
-        backup_row.pack(fill=tk.X)
-        self._make_action_btn(backup_row, "Exportar respaldo (.json)", self._export_backup_json, primary=True).pack(
-            side=tk.LEFT, padx=(0, 8)
+            parent_bg=COLORS["bg_card"],
         )
-        self._make_action_btn(backup_row, "Restaurar respaldo (.json)", self._import_backup_json).pack(side=tk.LEFT)
+        self.autostart_toggle.pack(side=tk.LEFT)
+        tk.Label(
+            prefs,
+            text="Inicio automático",
+            bg=COLORS["bg_card"],
+            fg=COLORS["text_muted"],
+            font=FONTS["small"],
+        ).pack(side=tk.LEFT, padx=(6, 12))
+
+        self.tray_toggle = RoundedToggle(
+            prefs,
+            value=bool(self.settings.get("minimize_to_tray", True)),
+            on_color=COLORS["accent_cyan"],
+            command=self._on_minimize_tray_toggled,
+            parent_bg=COLORS["bg_card"],
+        )
+        self.tray_toggle.pack(side=tk.LEFT)
+        tk.Label(
+            prefs,
+            text="Bandeja al cerrar",
+            bg=COLORS["bg_card"],
+            fg=COLORS["text_muted"],
+            font=FONTS["small"],
+        ).pack(side=tk.LEFT, padx=(6, 0))
+
+        RoundedButton(
+            prefs,
+            text="Configurator",
+            command=self._open_configurator,
+            radius=8,
+            height=26,
+            width=92,
+            font=FONTS["small"],
+            parent_bg=COLORS["bg_card"],
+        ).pack(side=tk.RIGHT)
 
         self.diag_feedback_lbl = tk.Label(
-            sys_card,
+            body,
             text="",
             bg=COLORS["bg_card"],
             fg=COLORS["accent_cyan"],
             font=FONTS["small"],
-            wraplength=400,
-            justify="left",
             anchor="w",
+            justify="left",
+            wraplength=490,
         )
-        self.diag_feedback_lbl.pack(fill=tk.X, pady=(12, 0))
+        self.diag_feedback_lbl.pack(fill=tk.X, pady=(4, 0))
 
-        return frame
-
-    def _add_hslider(
-        self,
-        parent: tk.Misc,
-        title: str,
-        variable: tk.DoubleVar,
-        min_val: float,
-        max_val: float,
-        step: float,
-        command,
-    ) -> tuple[tk.Label, tk.Label]:
-        box = tk.Frame(parent, bg=COLORS["bg_card"])
-        box.pack(fill=tk.X, pady=(0, 10))
-
-        hdr = tk.Frame(box, bg=COLORS["bg_card"])
-        hdr.pack(fill=tk.X)
-        tk.Label(hdr, text=title, bg=COLORS["bg_card"], fg=COLORS["text_primary"], font=FONTS["body_bold"]).pack(
-            side=tk.LEFT
+    # ------------------------------------------------------------------
+    # Columna Derecha (67 %)
+    # ------------------------------------------------------------------
+    def _build_monitor_card(self, parent: tk.Misc) -> None:
+        card = RoundedCard(
+            parent,
+            radius=16,
+            fill=COLORS["bg_card"],
+            border_color=COLORS["border_subtle"],
+            parent_bg=COLORS["bg_app"],
+            padding=(14, 12),
+            auto_height=False,
+            height=260,
         )
-        val_lbl = tk.Label(hdr, text="0", bg=COLORS["bg_card"], fg=COLORS["accent_cyan"], font=FONTS["mono_bold"])
-        val_lbl.pack(side=tk.RIGHT)
+        card.grid(row=0, column=0, sticky="nsew", pady=(0, 10))
+        body = card.body
 
-        scale = tk.Scale(
-            box,
-            from_=min_val,
-            to=max_val,
-            resolution=step,
-            orient=tk.HORIZONTAL,
-            showvalue=False,
-            variable=variable,
+        hdr = tk.Frame(body, bg=COLORS["bg_card"])
+        hdr.pack(fill=tk.X, pady=(0, 8))
+
+        tk.Label(
+            hdr,
+            text="Monitor Acústico en Tiempo Real",
             bg=COLORS["bg_card"],
             fg=COLORS["text_primary"],
-            troughcolor=COLORS["bg_input"],
-            activebackground=COLORS["accent_cyan_hover"],
-            highlightthickness=0,
-            bd=0,
-            sliderlength=18,
-            width=12,
-            command=lambda _v: command(),
+            font=FONTS["h2"],
+        ).pack(side=tk.LEFT)
+
+        metrics = tk.Frame(hdr, bg=COLORS["bg_card"])
+        metrics.pack(side=tk.RIGHT)
+
+        self.metric_peak_badge = RoundedPillBadge(
+            metrics,
+            text="Pico Máx: +0.0 dB",
+            bg_pill=COLORS["accent_cyan_bg"],
+            fg_pill=COLORS["accent_cyan"],
+            border_color="#1A4463",
+            radius=11,
+            height=26,
+            min_width=136,
+            parent_bg=COLORS["bg_card"],
         )
-        scale.pack(fill=tk.X, pady=(2, 1))
-        scale.bind("<MouseWheel>", lambda ev, var=variable, lo=min_val, hi=max_val, st=step: self._nudge_var(var, lo, hi, st, ev.delta, command))
+        self.metric_peak_badge.pack(side=tk.RIGHT, padx=(6, 0))
 
-        sub_lbl = tk.Label(box, text="", bg=COLORS["bg_card"], fg=COLORS["text_muted"], font=FONTS["small"])
-        sub_lbl.pack(anchor="w")
-        return val_lbl, sub_lbl
+        self.metric_hpf_badge = RoundedPillBadge(
+            metrics,
+            text="Corte HPF: 100 Hz",
+            bg_pill=COLORS["accent_rose_bg"],
+            fg_pill=COLORS["accent_rose_text"],
+            border_color="#531C34",
+            radius=11,
+            height=26,
+            min_width=138,
+            parent_bg=COLORS["bg_card"],
+        )
+        self.metric_hpf_badge.pack(side=tk.RIGHT, padx=(6, 0))
 
-    def _make_action_btn(self, parent: tk.Misc, text: str, command, primary: bool = False) -> tk.Button:
-        return tk.Button(
+        self.metric_pregain_badge = RoundedPillBadge(
+            metrics,
+            text="Pre-Ganancia: -3.0 dB",
+            bg_pill=COLORS["accent_green_bg"],
+            fg_pill=COLORS["accent_green_text"],
+            border_color="#14492E",
+            radius=11,
+            height=26,
+            min_width=158,
+            parent_bg=COLORS["bg_card"],
+        )
+        self.metric_pregain_badge.pack(side=tk.RIGHT)
+
+        self.compare_banner_lbl = tk.Label(
+            body,
+            text="",
+            bg=COLORS["bg_card"],
+            fg=COLORS["accent_amber_text"],
+            font=FONTS["small"],
+            anchor="w",
+        )
+        # Se muestra dinámicamente solo cuando hay comparación activa
+
+        self.curve_canvas = FrequencyCurveCanvas(body, height=210, parent_bg=COLORS["bg_card"])
+        self.curve_canvas.pack(fill=tk.BOTH, expand=True)
+
+    def _build_eq_card(self, parent: tk.Misc) -> None:
+        card = RoundedCard(
             parent,
-            text=text,
-            bg=COLORS["accent_cyan"] if primary else COLORS["bg_elevated"],
-            fg=COLORS["bg_app"] if primary else COLORS["text_primary"],
-            activebackground=COLORS["accent_cyan_hover"] if primary else COLORS["border_strong"],
-            activeforeground=COLORS["bg_app"] if primary else COLORS["text_primary"],
-            relief=tk.FLAT,
-            bd=0,
-            font=FONTS["body_bold"],
-            padx=11,
-            pady=6,
-            cursor="hand2",
-            command=command,
+            radius=16,
+            fill=COLORS["bg_card"],
+            border_color=COLORS["border_subtle"],
+            parent_bg=COLORS["bg_app"],
+            padding=(14, 12),
+            auto_height=False,
+            height=250,
         )
+        card.grid(row=1, column=0, sticky="nsew", pady=(0, 10))
+        body = card.body
 
-    # ------------------------------------------------------------------
-    # Navegación y actualizaciones de estado
-    # ------------------------------------------------------------------
-    def switch_tab(self, tab_id: str) -> None:
-        if tab_id not in self.tab_frames:
-            return
-        self._active_tab = tab_id
-        for key, frame in self.tab_frames.items():
-            if key == tab_id:
-                frame.pack(fill=tk.BOTH, expand=True)
-            else:
-                frame.pack_forget()
+        hdr = tk.Frame(body, bg=COLORS["bg_card"])
+        hdr.pack(fill=tk.X, pady=(0, 8))
 
-        for key, btn in self.tab_buttons.items():
-            active = key == tab_id
-            btn.configure(
-                bg=COLORS["accent_cyan"] if active else COLORS["bg_surface"],
-                fg=COLORS["bg_app"] if active else COLORS["text_secondary"],
+        tk.Label(
+            hdr,
+            text="Ecualizador Paramétrico de 10 Bandas",
+            bg=COLORS["bg_card"],
+            fg=COLORS["text_primary"],
+            font=FONTS["h2"],
+        ).pack(side=tk.LEFT)
+
+        tk.Label(
+            hdr,
+            text="Rueda: ±0.5 dB · Doble clic: 0.0 dB",
+            bg=COLORS["bg_card"],
+            fg=COLORS["text_muted"],
+            font=FONTS["small"],
+        ).pack(side=tk.LEFT, padx=(12, 0))
+
+        actions = tk.Frame(hdr, bg=COLORS["bg_card"])
+        actions.pack(side=tk.RIGHT)
+
+        RoundedButton(
+            actions,
+            text="Restablecer plano",
+            command=self._reset_eq_and_effects,
+            radius=9,
+            height=28,
+            width=130,
+            font=FONTS["small"],
+            bg_normal=COLORS["bg_control"],
+            bg_hover=COLORS["bg_control_hover"],
+            parent_bg=COLORS["bg_card"],
+        ).pack(side=tk.RIGHT)
+
+        # Gestión rápida de perfiles guardados
+        self.saved_profiles_combo = ttk.Combobox(
+            actions,
+            state="readonly",
+            style="Dark.TCombobox",
+            width=15,
+        )
+        self.saved_profiles_combo.pack(side=tk.RIGHT, padx=(6, 8))
+
+        RoundedButton(
+            actions,
+            text="Cargar",
+            command=self._load_selected_profile,
+            radius=8,
+            height=28,
+            width=64,
+            font=FONTS["small"],
+            parent_bg=COLORS["bg_card"],
+        ).pack(side=tk.RIGHT, padx=(4, 0))
+
+        RoundedButton(
+            actions,
+            text="Guardar",
+            command=self._save_custom_profile,
+            radius=8,
+            height=28,
+            width=70,
+            font=FONTS["small"],
+            parent_bg=COLORS["bg_card"],
+        ).pack(side=tk.RIGHT, padx=(6, 0))
+
+        self.profile_name_box = RoundedEntryBox(
+            actions,
+            textvariable=self.profile_name_var,
+            radius=8,
+            height=28,
+            width=124,
+            bg_input=COLORS["bg_input"],
+            border_color=COLORS["border_subtle"],
+            parent_bg=COLORS["bg_card"],
+        )
+        self.profile_name_box.pack(side=tk.RIGHT)
+
+        # 10 Faders distribuidos uniformemente
+        grid = tk.Frame(body, bg=COLORS["bg_card"])
+        grid.pack(fill=tk.BOTH, expand=True)
+        grid.rowconfigure(0, weight=1)
+
+        for idx, hz in enumerate(ISO_BANDS_HZ):
+            grid.columnconfigure(idx, weight=1, uniform="eq_bands")
+            col = tk.Frame(grid, bg=COLORS["bg_card"])
+            col.grid(row=0, column=idx, sticky="nsew", padx=3)
+
+            db_lbl = tk.Label(
+                col,
+                text="+0.0 dB",
+                bg=COLORS["bg_card"],
+                fg=COLORS["accent_cyan"],
+                font=FONTS["mono_bold"],
             )
+            db_lbl.pack(pady=(0, 4))
 
-        if tab_id == "ecualizador" and self.current_dsp:
-            self.root.after(20, self._redraw_curve)
+            slider = ModernSlider(
+                col,
+                orient="vertical",
+                min_val=-12.0,
+                max_val=12.0,
+                step=0.5,
+                wheel_step=0.5,
+                value=0.0,
+                bipolar=True,
+                width=40,
+                height=165,
+                command=lambda val, i=idx: self._on_band_slider_moved(i, val),
+                on_double_click=lambda i=idx: self._reset_single_band(i),
+                parent_bg=COLORS["bg_card"],
+            )
+            slider.pack(fill=tk.Y, expand=True)
 
+            hz_lbl = tk.Label(
+                col,
+                text=_format_freq_compact(hz),
+                bg=COLORS["bg_card"],
+                fg=COLORS["text_muted"],
+                font=FONTS["mono_small"],
+            )
+            hz_lbl.pack(pady=(4, 0))
+
+            self.band_sliders.append(slider)
+            self.band_db_labels.append(db_lbl)
+
+    def _build_effects_card(self, parent: tk.Misc) -> None:
+        card = RoundedCard(
+            parent,
+            radius=16,
+            fill=COLORS["bg_card"],
+            border_color=COLORS["border_subtle"],
+            parent_bg=COLORS["bg_app"],
+            padding=(14, 12),
+            auto_height=True,
+        )
+        card.grid(row=2, column=0, sticky="ew")
+        body = card.body
+
+        cols = tk.Frame(body, bg=COLORS["bg_card"])
+        cols.pack(fill=tk.X)
+        for c_idx in range(3):
+            cols.columnconfigure(c_idx, weight=1, uniform="fx_blocks")
+
+        # Bloque 1: Refuerzo de Bajos Seguro (%)
+        b1_card = RoundedCard(
+            cols,
+            radius=12,
+            fill=COLORS["bg_control"],
+            border_color=COLORS["border_subtle"],
+            parent_bg=COLORS["bg_card"],
+            padding=(12, 10),
+            auto_height=True,
+        )
+        b1_card.grid(row=0, column=0, sticky="nsew", padx=(0, 6))
+        b1_hdr = tk.Frame(b1_card.body, bg=COLORS["bg_control"])
+        b1_hdr.pack(fill=tk.X)
+        tk.Label(
+            b1_hdr,
+            text="Refuerzo de Bajos Seguro",
+            bg=COLORS["bg_control"],
+            fg=COLORS["text_primary"],
+            font=FONTS["body_bold"],
+        ).pack(side=tk.LEFT)
+        self.bass_val_lbl = tk.Label(
+            b1_hdr,
+            text="0%",
+            bg=COLORS["bg_control"],
+            fg=COLORS["accent_cyan"],
+            font=FONTS["mono_val"],
+        )
+        self.bass_val_lbl.pack(side=tk.RIGHT)
+
+        self.bass_slider = ModernSlider(
+            b1_card.body,
+            orient="horizontal",
+            min_val=0.0,
+            max_val=100.0,
+            step=5.0,
+            wheel_step=5.0,
+            value=float(self.settings.get("bass_boost_pct", 0)),
+            bipolar=False,
+            height=28,
+            command=self._on_bass_boost_changed,
+            on_double_click=lambda: self.bass_slider.set(0.0, trigger=True),
+            parent_bg=COLORS["bg_control"],
+        )
+        self.bass_slider.pack(fill=tk.X, pady=(4, 2))
+        self.bass_sub_lbl = tk.Label(
+            b1_card.body,
+            text="",
+            bg=COLORS["bg_control"],
+            fg=COLORS["text_muted"],
+            font=FONTS["small"],
+            anchor="w",
+        )
+        self.bass_sub_lbl.pack(fill=tk.X)
+
+        # Bloque 2: Claridad Vocal (%)
+        b2_card = RoundedCard(
+            cols,
+            radius=12,
+            fill=COLORS["bg_control"],
+            border_color=COLORS["border_subtle"],
+            parent_bg=COLORS["bg_card"],
+            padding=(12, 10),
+            auto_height=True,
+        )
+        b2_card.grid(row=0, column=1, sticky="nsew", padx=3)
+        b2_hdr = tk.Frame(b2_card.body, bg=COLORS["bg_control"])
+        b2_hdr.pack(fill=tk.X)
+        tk.Label(
+            b2_hdr,
+            text="Claridad Vocal",
+            bg=COLORS["bg_control"],
+            fg=COLORS["text_primary"],
+            font=FONTS["body_bold"],
+        ).pack(side=tk.LEFT)
+        self.vocal_val_lbl = tk.Label(
+            b2_hdr,
+            text="0%",
+            bg=COLORS["bg_control"],
+            fg=COLORS["accent_cyan"],
+            font=FONTS["mono_val"],
+        )
+        self.vocal_val_lbl.pack(side=tk.RIGHT)
+
+        self.vocal_slider = ModernSlider(
+            b2_card.body,
+            orient="horizontal",
+            min_val=0.0,
+            max_val=100.0,
+            step=5.0,
+            wheel_step=5.0,
+            value=float(self.settings.get("vocal_clarity_pct", 0)),
+            bipolar=False,
+            height=28,
+            command=self._on_vocal_clarity_changed,
+            on_double_click=lambda: self.vocal_slider.set(0.0, trigger=True),
+            parent_bg=COLORS["bg_control"],
+        )
+        self.vocal_slider.pack(fill=tk.X, pady=(4, 2))
+        self.vocal_sub_lbl = tk.Label(
+            b2_card.body,
+            text="",
+            bg=COLORS["bg_control"],
+            fg=COLORS["text_muted"],
+            font=FONTS["small"],
+            anchor="w",
+        )
+        self.vocal_sub_lbl.pack(fill=tk.X)
+
+        # Bloque 3: Interruptores de Filtro Paso Alto (HPF) + Limitador Anti-Clipping
+        b3_card = RoundedCard(
+            cols,
+            radius=12,
+            fill=COLORS["bg_control"],
+            border_color=COLORS["border_subtle"],
+            parent_bg=COLORS["bg_card"],
+            padding=(12, 10),
+            auto_height=True,
+        )
+        b3_card.grid(row=0, column=2, sticky="nsew", padx=(6, 0))
+
+        row_hpf = tk.Frame(b3_card.body, bg=COLORS["bg_control"])
+        row_hpf.pack(fill=tk.X, pady=(2, 8))
+        hpf_txt = tk.Frame(row_hpf, bg=COLORS["bg_control"])
+        hpf_txt.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        tk.Label(
+            hpf_txt,
+            text="Filtro Paso Alto (HPF 24 dB/oct)",
+            bg=COLORS["bg_control"],
+            fg=COLORS["text_primary"],
+            font=FONTS["body_bold"],
+            anchor="w",
+        ).pack(anchor="w")
+        self.hpf_sub_lbl = tk.Label(
+            hpf_txt,
+            text="Corte protector en 100 Hz",
+            bg=COLORS["bg_control"],
+            fg=COLORS["accent_rose_text"],
+            font=FONTS["mono_small"],
+            anchor="w",
+        )
+        self.hpf_sub_lbl.pack(anchor="w")
+        self.hpf_toggle = RoundedToggle(
+            row_hpf,
+            value=bool(self.settings.get("hpf_enabled", True)),
+            on_color=COLORS["accent_cyan"],
+            command=self._on_hpf_toggled,
+            parent_bg=COLORS["bg_control"],
+        )
+        self.hpf_toggle.pack(side=tk.RIGHT, padx=(8, 0))
+
+        row_lim = tk.Frame(b3_card.body, bg=COLORS["bg_control"])
+        row_lim.pack(fill=tk.X)
+        lim_txt = tk.Frame(row_lim, bg=COLORS["bg_control"])
+        lim_txt.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        tk.Label(
+            lim_txt,
+            text="Limitador Anti-Clipping",
+            bg=COLORS["bg_control"],
+            fg=COLORS["text_primary"],
+            font=FONTS["body_bold"],
+            anchor="w",
+        ).pack(anchor="w")
+        self.lim_sub_lbl = tk.Label(
+            lim_txt,
+            text="Umbral ref. -3.0 dBFS",
+            bg=COLORS["bg_control"],
+            fg=COLORS["accent_green_text"],
+            font=FONTS["mono_small"],
+            anchor="w",
+        )
+        self.lim_sub_lbl.pack(anchor="w")
+        self.limiter_toggle = RoundedToggle(
+            row_lim,
+            value=bool(self.settings.get("limiter_enabled", True)),
+            on_color=COLORS["accent_green"],
+            command=self._on_limiter_toggled,
+            parent_bg=COLORS["bg_control"],
+        )
+        self.limiter_toggle.pack(side=tk.RIGHT, padx=(8, 0))
+
+    # ------------------------------------------------------------------
+    # Modos de pantalla (Maximizado / F11 / Esc)
+    # ------------------------------------------------------------------
+    def toggle_fullscreen(self) -> None:
+        self._is_fullscreen = not self._is_fullscreen
+        try:
+            self.root.attributes("-fullscreen", self._is_fullscreen)
+        except Exception:
+            self._is_fullscreen = False
+        self.fullscreen_btn.set_text(
+            "Salir Completa (Esc)" if self._is_fullscreen else "Pantalla Completa (F11)"
+        )
+        self.fullscreen_btn.set_selected(self._is_fullscreen)
+        self.root.after(40, self._redraw_curve)
+
+    def exit_fullscreen(self) -> None:
+        if self._is_fullscreen:
+            self._is_fullscreen = False
+            try:
+                self.root.attributes("-fullscreen", False)
+            except Exception:
+                pass
+            self.fullscreen_btn.set_text("Pantalla Completa (F11)")
+            self.fullscreen_btn.set_selected(False)
+            self.root.after(40, self._redraw_curve)
+
+    # ------------------------------------------------------------------
+    # Poblado de listas y eventos de control
+    # ------------------------------------------------------------------
     def _populate_speaker_list(self) -> None:
         query = self.search_var.get()
         self.filtered_speakers = self.repo.search_speakers(query, self.settings.get("custom_speakers"))
@@ -1025,10 +1197,7 @@ class OpenSpeakerDesktopApp:
         profiles = self.settings.get("saved_profiles") or []
         names = [str(p.get("name") or "Perfil") for p in profiles]
         self.saved_profiles_combo.configure(values=names)
-        if names:
-            self.saved_profiles_combo.set(names[0])
-        else:
-            self.saved_profiles_combo.set("")
+        self.saved_profiles_combo.set(names[0] if names else "")
 
     def _on_speaker_selected(self, _event: tk.Event) -> None:
         sel = self.speaker_listbox.curselection()
@@ -1065,24 +1234,10 @@ class OpenSpeakerDesktopApp:
         self.settings["bypassed"] = not bool(self.settings.get("bypassed", False))
         self._recalculate_dsp()
 
-    def _nudge_var(self, var: tk.DoubleVar, lo: float, hi: float, step: float, delta: int, cb) -> None:
-        direction = 1 if delta > 0 else -1
-        next_val = max(lo, min(hi, round((var.get() + direction * step) / step) * step))
-        var.set(next_val)
-        cb()
-
-    def _on_band_wheel(self, band_idx: int, event: tk.Event, delta: int | None = None) -> str:
-        direction = delta if delta is not None else (1 if getattr(event, "delta", 0) > 0 else -1)
-        cur = float(self.band_scales[band_idx].get())
-        next_val = max(-12.0, min(12.0, round_to_half_db(cur + direction * 0.5)))
-        self.band_scales[band_idx].set(next_val)
-        self._on_band_slider_moved(band_idx, str(next_val))
-        return "break"
-
-    def _on_band_slider_moved(self, band_idx: int, raw_val: str) -> None:
+    def _on_band_slider_moved(self, band_idx: int, val: float) -> None:
         if self._updating_ui:
             return
-        desired = round_to_half_db(float(raw_val))
+        desired = round_to_half_db(val)
         baseline = calculate_dsp_profile(
             self.active_speaker,
             preset_id=str(self.settings.get("preset_id", "flat_target")),
@@ -1098,16 +1253,28 @@ class OpenSpeakerDesktopApp:
         self.settings["user_offsets_db"] = offsets
         self._recalculate_dsp()
 
-    def _on_effect_changed(self) -> None:
+    def _on_bass_boost_changed(self, val: float) -> None:
         if self._updating_ui:
             return
-        self.settings["bass_boost_pct"] = int(round(self.bass_boost_var.get()))
-        self.settings["vocal_clarity_pct"] = int(round(self.vocal_clarity_var.get()))
-        self.settings["safe_loudness_pct"] = int(round(self.safe_loudness_var.get()))
-        self.settings["bass_db"] = round_to_half_db(self.bass_shelf_var.get())
-        self.settings["treble_db"] = round_to_half_db(self.treble_shelf_var.get())
-        self.settings["hpf_enabled"] = bool(self.hpf_enabled_var.get())
-        self.settings["limiter_enabled"] = bool(self.limiter_enabled_var.get())
+        self.settings["bass_boost_pct"] = int(round(val))
+        self._recalculate_dsp()
+
+    def _on_vocal_clarity_changed(self, val: float) -> None:
+        if self._updating_ui:
+            return
+        self.settings["vocal_clarity_pct"] = int(round(val))
+        self._recalculate_dsp()
+
+    def _on_hpf_toggled(self, val: bool) -> None:
+        if self._updating_ui:
+            return
+        self.settings["hpf_enabled"] = bool(val)
+        self._recalculate_dsp()
+
+    def _on_limiter_toggled(self, val: bool) -> None:
+        if self._updating_ui:
+            return
+        self.settings["limiter_enabled"] = bool(val)
         self._recalculate_dsp()
 
     def _reset_eq_and_effects(self) -> None:
@@ -1120,17 +1287,14 @@ class OpenSpeakerDesktopApp:
             self.settings["safe_loudness_pct"] = 0
             self.settings["bass_db"] = 0.0
             self.settings["treble_db"] = 0.0
-            self.bass_boost_var.set(0.0)
-            self.vocal_clarity_var.set(0.0)
-            self.safe_loudness_var.set(0.0)
-            self.bass_shelf_var.set(0.0)
-            self.treble_shelf_var.set(0.0)
+            self.bass_slider.set(0.0)
+            self.vocal_slider.set(0.0)
         finally:
             self._updating_ui = False
         self._recalculate_dsp()
 
     # ------------------------------------------------------------------
-    # Cálculo DSP, escritura atómica y refresco UI
+    # Cálculo DSP, escritura atómica y refresco visual
     # ------------------------------------------------------------------
     def _recalculate_dsp(self, write_immediately: bool = False) -> None:
         dsp = calculate_dsp_profile(
@@ -1173,118 +1337,111 @@ class OpenSpeakerDesktopApp:
 
         # Botón Bypass A/B
         if bypassed:
-            self.bypass_btn.configure(text="BYPASS (A/B)", bg=COLORS["accent_amber"], fg=COLORS["bg_app"])
+            self.bypass_btn.set_text("BYPASS (A/B)")
+            self.bypass_btn.set_palette(
+                bg_normal=COLORS["accent_amber"],
+                bg_hover="#FBBF24",
+                bg_active=COLORS["accent_amber"],
+                fg_normal=COLORS["bg_app"],
+                fg_active=COLORS["bg_app"],
+                border_color=COLORS["accent_amber"],
+            )
         else:
-            self.bypass_btn.configure(text="EQ: ON", bg=COLORS["accent_cyan"], fg=COLORS["bg_app"])
+            self.bypass_btn.set_text("EQ ACTIVO")
+            self.bypass_btn.set_palette(
+                bg_normal=COLORS["accent_cyan"],
+                bg_hover=COLORS["accent_cyan_hover"],
+                bg_active=COLORS["accent_cyan"],
+                fg_normal=COLORS["bg_app"],
+                fg_active=COLORS["bg_app"],
+                border_color=COLORS["accent_cyan"],
+            )
 
         # Ficha bocina
         spk = self.active_speaker
         specs = spk.get("specs", {})
         self.info_name_lbl.configure(text=spk.get("model_name", ""))
-        conf = str(spk.get("confidence_level", "estimado")).upper()
-        self.info_conf_badge.configure(text=conf)
+        self.conf_badge.set_badge(str(spk.get("confidence_level", "estimado")).upper())
         cat_lbl = CATEGORY_LABELS.get(spk.get("category", ""), "Altavoz")
         drv_lbl = DRIVER_LABELS.get(specs.get("driver_type", ""), "Rango completo")
-        mono_tag = " · MONO" if spk.get("channel_mode") == "mono" else ""
+        mono_tag = " · MONO" if spk.get("channel_mode") == "mono" else " · Estéreo"
         self.info_specs_lbl.configure(
             text=(
                 f"{int(specs.get('power_rms_watts', 6))} W RMS · "
-                f"{int(specs.get('freq_min_hz', 100))}–{int(specs.get('freq_max_hz', 14000))} Hz · "
+                f"fMin {int(specs.get('freq_min_hz', 100))} Hz · HPF {dsp['hpf_hz']} Hz · "
                 f"{cat_lbl}{mono_tag} · {drv_lbl}"
             )
         )
-        self.info_source_lbl.configure(text=f"Fuente: {spk.get('data_source', '')}")
         pmpo = spk.get("claimed_pmpo_label")
         self.info_pmpo_lbl.configure(
-            text=f"Etiqueta comercial: {pmpo}" if pmpo else "Cifras PMPO ignoradas en el cálculo DSP."
+            text=f"Etiqueta comercial: {pmpo}" if pmpo else "Cifras PMPO ignoradas en todo cálculo DSP."
         )
         self.info_notes_lbl.configure(text=spk.get("notes", ""))
 
-        # Botones Preset
+        # Botones Preset 3x2
         active_pid = str(self.settings.get("preset_id", "flat_target"))
         for pid, btn in self.preset_buttons.items():
-            selected = pid == active_pid
-            btn.configure(
-                bg=COLORS["accent_cyan"] if selected else COLORS["bg_elevated"],
-                fg=COLORS["bg_app"] if selected else COLORS["text_primary"],
-            )
+            btn.set_selected(pid == active_pid)
 
-        # Comparador resumen
+        # Métricas superiores del Monitor Acústico
+        self.metric_pregain_badge.set_badge(f"Pre-Ganancia: {format_db(dsp['pre_gain_db'], signed=True)} dB")
+        self.metric_hpf_badge.set_badge(
+            f"Corte HPF: {dsp['hpf_hz']} Hz" if hpf_on else "Corte HPF: OFF"
+        )
+        peak_val = max(dsp.get("combined_gains") or dsp["final_gains"])
+        self.metric_peak_badge.set_badge(f"Pico Máx: {format_db(peak_val, signed=True)} dB")
+
         comparison = self._get_active_comparison(dsp)
         if comparison:
-            self.compare_summary_lbl.configure(
+            self.compare_banner_lbl.configure(
                 text=(
-                    f"A: {spk['model_name']}\n"
-                    f"B: {comparison['compare_speaker']['model_name']}\n\n"
-                    f"• HPF: {comparison['hpf_text']}\n"
-                    f"• Pre-Ganancia: {comparison['pre_gain_text']}\n"
-                    f"• {comparison['tonal_summary']}"
+                    f"Comparando contra {comparison['compare_speaker']['model_name']} · "
+                    f"HPF: {comparison['hpf_text']} · {comparison['tonal_summary']}"
                 )
             )
+            if not self.compare_banner_lbl.winfo_manager():
+                self.compare_banner_lbl.pack(fill=tk.X, pady=(0, 6), before=self.curve_canvas)
         else:
-            self.compare_summary_lbl.configure(
-                text="Selecciona otra bocina para ver diferencias exactas de HPF, Pre-Ganancia y tono."
-            )
+            if self.compare_banner_lbl.winfo_manager():
+                self.compare_banner_lbl.pack_forget()
 
-        # Telemetría EQ
-        self.tele_pregain_lbl.configure(text=f"Pre-Ganancia Segura: {format_db(dsp['pre_gain_db'], signed=True)} dB")
-        self.tele_hpf_lbl.configure(
-            text=f"HPF 24 dB/oct: {dsp['hpf_hz']} Hz" if hpf_on else "HPF 24 dB/oct: Desactivado"
-        )
-        lim_db = dsp["limiter"]["threshold_db"]
-        self.tele_limiter_lbl.configure(
-            text=f"Limitador Ref: {lim_db:.1f} dBFS" if limiter_on else "Limitador Ref: Desactivado"
-        )
-
-        # 10 faders
+        # 10 faders verticales
         self._updating_ui = True
         try:
             for idx, gain_db in enumerate(dsp["final_gains"]):
-                if idx < len(self.band_scales):
-                    self.band_scales[idx].set(gain_db)
+                if idx < len(self.band_sliders):
+                    self.band_sliders[idx].set(gain_db)
+                    self.band_sliders[idx].set_muted(bypassed)
                 if idx < len(self.band_db_labels):
-                    self.band_db_labels[idx].configure(text=format_db(gain_db, signed=True))
+                    self.band_db_labels[idx].configure(
+                        text=f"{format_db(gain_db, signed=True)}",
+                        fg=COLORS["text_muted"] if bypassed else COLORS["accent_cyan"],
+                    )
         finally:
             self._updating_ui = False
 
         # Efectos y protección
         fx = dsp["effects"]
-        self.bass_boost_val_lbl.configure(text=f"{fx['bass_boost_pct']}%")
-        self.bass_boost_sub_lbl.configure(
-            text=f"Centrado en {fx['safe_bass_hz']} Hz · +{fx['safe_bass_gain_db']:.1f} dB (sin sobrecargar subgraves)"
+        self.bass_val_lbl.configure(text=f"{fx['bass_boost_pct']}%")
+        self.bass_sub_lbl.configure(
+            text=f"Centro dinámico {fx['safe_bass_hz']} Hz · +{fx['safe_bass_gain_db']:.1f} dB"
         )
-        self.vocal_clarity_val_lbl.configure(text=f"{fx['vocal_clarity_pct']}%")
-        self.vocal_clarity_sub_lbl.configure(
-            text=f"Presencia 1–3 kHz: +{fx['vocal_clarity_boost_db']:.1f} dB · Limpieza 250 Hz: {fx['vocal_clarity_cut_db']:.1f} dB"
+        self.vocal_val_lbl.configure(text=f"{fx['vocal_clarity_pct']}%")
+        self.vocal_sub_lbl.configure(
+            text=f"1–3 kHz: +{fx['vocal_clarity_boost_db']:.1f} dB · 250 Hz: {fx['vocal_clarity_cut_db']:.1f} dB"
         )
-        self.safe_loudness_val_lbl.configure(text=f"{fx['safe_loudness_pct']}%")
-        self.safe_loudness_sub_lbl.configure(
-            text=f"Ganancia objetivo: +{fx['safe_loudness_gain_db']:.1f} dB"
+        self.bass_slider.set_muted(bypassed)
+        self.vocal_slider.set_muted(bypassed)
+
+        self.hpf_sub_lbl.configure(
+            text=f"Corte protector en {dsp['hpf_hz']} Hz" if hpf_on else "Desactivado (sin corte)"
         )
-        self.bass_shelf_val_lbl.configure(text=f"{format_db(self.bass_shelf_var.get(), signed=True)} dB")
-        self.treble_shelf_val_lbl.configure(text=f"{format_db(self.treble_shelf_var.get(), signed=True)} dB")
-        self.hpf_desc_lbl.configure(
-            text=f"Corte actual: {dsp['hpf_hz']} Hz (protege excursión del cono)" if hpf_on else "HPF desactivado"
-        )
-        self.limiter_desc_lbl.configure(
-            text=f"Pre-Ganancia {format_db(dsp['pre_gain_db'])} dB · Umbral ref. {lim_db:.1f} dBFS"
+        lim_db = dsp["limiter"]["threshold_db"]
+        self.lim_sub_lbl.configure(
+            text=f"Pre-Gain {format_db(dsp['pre_gain_db'])} dB · Umbral {lim_db:.1f} dBFS"
             if limiter_on
             else "Limitador de referencia desactivado"
         )
-
-        # Vista previa texto Equalizer APO
-        apo_txt = generate_equalizer_apo_config(
-            self.active_speaker,
-            dsp,
-            bypassed=bypassed,
-            hpf_enabled=hpf_on,
-            bass_db=float(self.settings.get("bass_db", 0.0)),
-            treble_db=float(self.settings.get("treble_db", 0.0)),
-        )
-        self.apo_preview_text.configure(state=tk.NORMAL)
-        self.apo_preview_text.delete("1.0", tk.END)
-        self.apo_preview_text.insert("1.0", apo_txt)
-        self.apo_preview_text.configure(state=tk.DISABLED)
 
         self._redraw_curve(comparison)
 
@@ -1336,7 +1493,7 @@ class OpenSpeakerDesktopApp:
         self._save_after_id = self.root.after(350, lambda: self.repo.save_settings(self.settings))
 
     # ------------------------------------------------------------------
-    # Equalizer APO y Sistema
+    # Equalizer APO y Diagnóstico
     # ------------------------------------------------------------------
     def _update_apo_status_ui(self) -> None:
         self.apo_status = detect_equalizer_apo()
@@ -1344,69 +1501,69 @@ class OpenSpeakerDesktopApp:
         linked = bool(self.apo_status.get("linked"))
 
         if installed and linked:
-            self.apo_pill_label.configure(
-                text="CONECTADO A EQUALIZER APO",
-                bg=COLORS["accent_green_bg"],
-                fg=COLORS["accent_green_text"],
+            self.apo_pill.set_badge(
+                "CONECTADO A EQUALIZER APO",
+                bg_pill=COLORS["accent_green_bg"],
+                fg_pill=COLORS["accent_green_text"],
+                border_color="#14492E",
+                dot_color=COLORS["accent_green"],
             )
-            self.apo_action_btn.configure(text="Re-vincular", fg=COLORS["accent_cyan"])
+            self.link_apo_btn.set_text("Reparar / Re-vincular APO")
         elif installed:
-            self.apo_pill_label.configure(
-                text="APO DETECTADO — FALTA VINCULAR",
-                bg=COLORS["accent_amber_bg"],
-                fg=COLORS["accent_amber_text"],
+            self.apo_pill.set_badge(
+                "APO DETECTADO — FALTA VINCULAR",
+                bg_pill=COLORS["accent_amber_bg"],
+                fg_pill=COLORS["accent_amber_text"],
+                border_color="#4B3410",
+                dot_color=COLORS["accent_amber"],
             )
-            self.apo_action_btn.configure(text="Vincular ahora", fg=COLORS["accent_amber_text"])
+            self.link_apo_btn.set_text("Vincular Equalizer APO")
         else:
-            self.apo_pill_label.configure(
-                text="APO NO DETECTADO — MODO VISTA PREVIA",
-                bg=COLORS["accent_amber_bg"],
-                fg=COLORS["accent_amber_text"],
+            self.apo_pill.set_badge(
+                "APO NO DETECTADO — VISTA PREVIA",
+                bg_pill=COLORS["accent_amber_bg"],
+                fg_pill=COLORS["accent_amber_text"],
+                border_color="#4B3410",
+                dot_color=COLORS["accent_amber"],
             )
-            self.apo_action_btn.configure(text="Instalar Equalizer APO", fg=COLORS["accent_amber_text"])
+            self.link_apo_btn.set_text("Descargar Equalizer APO")
 
-        diag_lines = [
-            f"Equalizer APO instalado: {'Sí' if installed else 'No detectado'}",
-            f"Vínculo en config.txt:   {'Activo' if linked else 'Pendiente'}",
-            f"Carpeta config APO:      {self.apo_status.get('config_dir') or 'No detectada'}",
-            f"Archivo DSP en vivo:     {self.apo_status.get('live_file')}",
-            f"Configurator.exe:        {self.apo_status.get('configurator_exe') or 'No detectado'}",
-        ]
-        self.diag_status_lbl.configure(text="\n".join(diag_lines))
+        live_file = self.apo_status.get("live_file") or str(get_live_config_path())
+        cfg_state = "Vinculado" if linked else ("Pendiente" if installed else "No instalado")
+        self.diag_status_lbl.configure(
+            text=f"Estado APO: {cfg_state}\nArchivo vivo: {live_file}"
+        )
 
-    def _handle_apo_topbar_action(self) -> None:
+    def _handle_apo_primary_action(self) -> None:
         if not self.apo_status.get("installed"):
             webbrowser.open(APO_DOWNLOAD_URL)
+            self._update_apo_status_ui()
             return
         self._link_apo_now()
-
-    def _refresh_apo_status(self) -> None:
-        self._update_apo_status_ui()
-        self.diag_feedback_lbl.configure(text="Estado de Equalizer APO actualizado.")
 
     def _link_apo_now(self) -> None:
         self._write_live_apo_now()
         try:
             self.apo_status = link_equalizer_apo()
             self._update_apo_status_ui()
-            self.diag_feedback_lbl.configure(text="config.txt vinculado correctamente y respaldo creado.")
+            self.diag_feedback_lbl.configure(text="config.txt vinculado y respaldo config.txt.bak creado.")
             return
         except FileNotFoundError:
             self.diag_feedback_lbl.configure(
-                text="No se encontró Equalizer APO. Instálalo primero y pulsa Re-detectar APO."
+                text="No se encontró Equalizer APO. Instálalo primero en Windows."
             )
             return
         except PermissionError:
             launched = request_elevated_link()
             if launched:
                 self.diag_feedback_lbl.configure(
-                    text="Acepta el aviso de Administrador (UAC) para finalizar el vínculo único..."
+                    text="Acepta el aviso de Administrador (UAC) para vincular Equalizer APO..."
                 )
                 self.root.after(1800, self._update_apo_status_ui)
                 self.root.after(4000, self._update_apo_status_ui)
             else:
                 self.diag_feedback_lbl.configure(
-                    text="Se requieren permisos de Administrador sobre Program Files\\EqualizerAPO\\config."
+                    text="Permisos requeridos para escribir en Program Files\\EqualizerAPO\\config."
                 )
 
     def _open_configurator(self) -> None:
@@ -1414,30 +1571,21 @@ class OpenSpeakerDesktopApp:
         if not ok:
             messagebox.showinfo(
                 "Configurator.exe no encontrado",
-                "No se detectó Equalizer APO Configurator en el equipo.",
+                "No se detectó Equalizer APO Configurator en el sistema.",
                 parent=self.root,
             )
 
-    def _open_appdata_folder(self) -> None:
-        folder = str(get_app_data_dir())
-        if sys.platform == "win32":
-            os.startfile(folder)  # type: ignore[attr-defined]
-        else:
-            subprocess.Popen(["xdg-open", folder])
-
-    def _on_autostart_toggled(self) -> None:
-        ok = set_autostart_with_windows(bool(self.autostart_var.get()), minimized=True)
+    def _on_autostart_toggled(self, enabled: bool) -> None:
+        ok = set_autostart_with_windows(bool(enabled), minimized=True)
         if not ok and sys.platform == "win32":
-            self.diag_feedback_lbl.configure(text="No se pudo actualizar el inicio automático en el Registro.")
+            self.diag_feedback_lbl.configure(text="No se pudo actualizar el Registro de Windows.")
         else:
             self.diag_feedback_lbl.configure(
-                text="Inicio automático minimizado actualizado."
-                if self.autostart_var.get()
-                else "Inicio automático desactivado."
+                text="Inicio automático minimizado activado." if enabled else "Inicio automático desactivado."
             )
 
-    def _on_minimize_tray_toggled(self) -> None:
-        self.settings["minimize_to_tray"] = bool(self.minimize_tray_var.get())
+    def _on_minimize_tray_toggled(self, enabled: bool) -> None:
+        self.settings["minimize_to_tray"] = bool(enabled)
         self.repo.save_settings(self.settings)
 
     # ------------------------------------------------------------------
@@ -1494,27 +1642,15 @@ class OpenSpeakerDesktopApp:
             self.settings["hpf_enabled"] = bool(prof.get("hpf_enabled", True))
             self.settings["limiter_enabled"] = bool(prof.get("limiter_enabled", True))
 
-            self.bass_boost_var.set(float(self.settings["bass_boost_pct"]))
-            self.vocal_clarity_var.set(float(self.settings["vocal_clarity_pct"]))
-            self.safe_loudness_var.set(float(self.settings["safe_loudness_pct"]))
-            self.bass_shelf_var.set(float(self.settings["bass_db"]))
-            self.treble_shelf_var.set(float(self.settings["treble_db"]))
-            self.hpf_enabled_var.set(self.settings["hpf_enabled"])
-            self.limiter_enabled_var.set(self.settings["limiter_enabled"])
+            self.bass_slider.set(float(self.settings["bass_boost_pct"]))
+            self.vocal_slider.set(float(self.settings["vocal_clarity_pct"]))
+            self.hpf_toggle.set(self.settings["hpf_enabled"])
+            self.limiter_toggle.set(self.settings["limiter_enabled"])
         finally:
             self._updating_ui = False
 
         self._populate_speaker_list()
         self._recalculate_dsp(write_immediately=True)
-
-    def _delete_selected_profile(self) -> None:
-        selected = self.saved_profiles_combo.get()
-        if not selected:
-            return
-        profiles = [p for p in (self.settings.get("saved_profiles") or []) if p.get("name") != selected]
-        self.settings["saved_profiles"] = profiles
-        self._populate_saved_profiles()
-        self.repo.save_settings(self.settings)
 
     def _import_autoeq_file(self) -> None:
         file_path = filedialog.askopenfilename(
@@ -1574,14 +1710,11 @@ class OpenSpeakerDesktopApp:
                     str(self.settings.get("speaker_id", "")),
                     self.settings.get("custom_speakers"),
                 )
-                self.bass_boost_var.set(float(self.settings.get("bass_boost_pct", 0)))
-                self.vocal_clarity_var.set(float(self.settings.get("vocal_clarity_pct", 0)))
-                self.safe_loudness_var.set(float(self.settings.get("safe_loudness_pct", 0)))
-                self.bass_shelf_var.set(float(self.settings.get("bass_db", 0.0)))
-                self.treble_shelf_var.set(float(self.settings.get("treble_db", 0.0)))
-                self.hpf_enabled_var.set(bool(self.settings.get("hpf_enabled", True)))
-                self.limiter_enabled_var.set(bool(self.settings.get("limiter_enabled", True)))
-                self.minimize_tray_var.set(bool(self.settings.get("minimize_to_tray", True)))
+                self.bass_slider.set(float(self.settings.get("bass_boost_pct", 0)))
+                self.vocal_slider.set(float(self.settings.get("vocal_clarity_pct", 0)))
+                self.hpf_toggle.set(bool(self.settings.get("hpf_enabled", True)))
+                self.limiter_toggle.set(bool(self.settings.get("limiter_enabled", True)))
+                self.tray_toggle.set(bool(self.settings.get("minimize_to_tray", True)))
             finally:
                 self._updating_ui = False
 
@@ -1597,7 +1730,7 @@ class OpenSpeakerDesktopApp:
     # Ciclo de ventana y bandeja
     # ------------------------------------------------------------------
     def _on_close_requested(self) -> None:
-        if self.minimize_tray_var.get() and self.tray.is_supported:
+        if self.tray_toggle.get() and self.tray.is_supported:
             self.root.withdraw()
             self._write_live_apo_now()
             self.repo.save_settings(self.settings)
@@ -1606,7 +1739,14 @@ class OpenSpeakerDesktopApp:
 
     def show_window(self) -> None:
         self.root.deiconify()
-        self.root.state("normal")
+        if self.root.winfo_screenwidth() >= 1600 and not self._is_fullscreen and sys.platform == "win32":
+            try:
+                self.root.state("zoomed")
+            except Exception:
+                self.root.state("normal")
+        else:
+            self.root.state("normal")
+        apply_windows11_dwm_attributes(self.root)
         self.root.lift()
         self.root.focus_force()
         self.root.after(40, self._redraw_curve)

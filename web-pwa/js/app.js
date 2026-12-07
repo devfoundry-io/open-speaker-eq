@@ -10,8 +10,11 @@
   'use strict';
 
   const STORAGE_KEY_PROFILES = 'open_speaker_eq_custom_profiles_v1';
+  const STORAGE_KEY_LIGHT_MODE = 'open_speaker_eq_light_mode_v1';
+  const STORAGE_KEY_OUTPUT_BINDINGS = 'open_speaker_eq_output_bindings_v1';
 
   const EqCalc = window.OpenSpeakerEqCalculator;
+  const AutoEqParser = window.OpenSpeakerAutoEqParser;
   const DesktopBridge = window.OpenSpeakerDesktopBridge;
   const audioEngine = new window.SpeakerAudioEngine();
   const micCalibrator = new window.MicCalibrator(audioEngine);
@@ -26,6 +29,7 @@
     userBandOffsets: new Array(10).fill(0),
     micBandOffsets: new Array(10).fill(0),
     bassBoostPct: 0,
+    psychoBassPct: 0,
     vocalClarityPct: 0,
     safeLoudnessPct: 0,
     bassDb: 0,
@@ -39,7 +43,21 @@
     cloudUser: null,
     cloudProfiles: [],
     cloudBridgeInitialized: false,
-    meterRafId: null
+    meterRafId: null,
+    lightMode: false,
+    jankAlertShown: false,
+    jankSlowFrames: 0,
+    lastFrameTs: 0,
+    lastPerfUiTs: 0,
+    pendingResetConfirmAt: 0,
+    shortcutBannerTimer: null,
+    playlist: [],
+    currentTrackIndex: -1,
+    repeatMode: false,
+    shuffleMode: false,
+    outputDevices: [],
+    selectedOutputId: 'default',
+    outputBindings: {}
   };
 
   const dom = {
@@ -47,6 +65,7 @@
     installPwaBtn: document.getElementById('installPwaBtn'),
     abToggleBtn: document.getElementById('abToggleBtn'),
     offlineBanner: document.getElementById('offlineBanner'),
+    shortcutFeedbackBanner: document.getElementById('shortcutFeedbackBanner'),
 
     tabButtons: document.querySelectorAll('.tab-btn[data-tab]'),
     tabPanels: {
@@ -70,7 +89,9 @@
     infoPmpo: document.getElementById('infoPmpo'),
     infoNotes: document.getElementById('infoNotes'),
 
+    playlistDropZone: document.getElementById('playlistDropZone'),
     audioFileInput: document.getElementById('audioFileInput'),
+    audioFolderInput: document.getElementById('audioFolderInput'),
     audioFileNameLabel: document.getElementById('audioFileNameLabel'),
     playerErrorBox: document.getElementById('playerErrorBox'),
     localAudioElement: document.getElementById('localAudioElement'),
@@ -79,6 +100,14 @@
     trackTitle: document.getElementById('trackTitle'),
     trackTime: document.getElementById('trackTime'),
     trackSeekSlider: document.getElementById('trackSeekSlider'),
+    prevTrackBtn: document.getElementById('prevTrackBtn'),
+    nextTrackBtn: document.getElementById('nextTrackBtn'),
+    repeatPlaylistBtn: document.getElementById('repeatPlaylistBtn'),
+    shufflePlaylistBtn: document.getElementById('shufflePlaylistBtn'),
+    clearPlaylistBtn: document.getElementById('clearPlaylistBtn'),
+    playlistQueueSection: document.getElementById('playlistQueueSection'),
+    playlistCountLabel: document.getElementById('playlistCountLabel'),
+    playlistQueueList: document.getElementById('playlistQueueList'),
     pinkNoiseBtn: document.getElementById('pinkNoiseBtn'),
     sineSweepBtn: document.getElementById('sineSweepBtn'),
     sweepFreqValue: document.getElementById('sweepFreqValue'),
@@ -96,6 +125,9 @@
     hpfProtectionDesc: document.getElementById('hpfProtectionDesc'),
     limiterProtectionDesc: document.getElementById('limiterProtectionDesc'),
     exportJsonBtn: document.getElementById('exportJsonBtn'),
+    autoEqFileInput: document.getElementById('autoEqFileInput'),
+    autoEqImportBtn: document.getElementById('autoEqImportBtn'),
+    autoEqFeedback: document.getElementById('autoEqFeedback'),
 
     presetButtonsRow: document.getElementById('presetButtonsRow'),
     resetBandsBtn: document.getElementById('resetBandsBtn'),
@@ -113,6 +145,9 @@
     safeBassBoostSlider: document.getElementById('safeBassBoostSlider'),
     safeBassBoostValue: document.getElementById('safeBassBoostValue'),
     safeBassMeta: document.getElementById('safeBassMeta'),
+    psychoBassSlider: document.getElementById('psychoBassSlider'),
+    psychoBassValue: document.getElementById('psychoBassValue'),
+    psychoBassMeta: document.getElementById('psychoBassMeta'),
     vocalClaritySlider: document.getElementById('vocalClaritySlider'),
     vocalClarityValue: document.getElementById('vocalClarityValue'),
     vocalClarityMeta: document.getElementById('vocalClarityMeta'),
@@ -134,6 +169,21 @@
     micProgressFill: document.getElementById('micProgressFill'),
     micStatusText: document.getElementById('micStatusText'),
     micResultBox: document.getElementById('micResultBox'),
+
+    perfContextState: document.getElementById('perfContextState'),
+    perfSampleRate: document.getElementById('perfSampleRate'),
+    perfBaseLatency: document.getElementById('perfBaseLatency'),
+    perfWorkletState: document.getElementById('perfWorkletState'),
+    lightModeToggle: document.getElementById('lightModeToggle'),
+    perfJankAlert: document.getElementById('perfJankAlert'),
+    enableLightModeNowBtn: document.getElementById('enableLightModeNowBtn'),
+
+    detectedOutputLabel: document.getElementById('detectedOutputLabel'),
+    audioOutputSelect: document.getElementById('audioOutputSelect'),
+    refreshAudioDevicesBtn: document.getElementById('refreshAudioDevicesBtn'),
+    bindOutputSpeakerBtn: document.getElementById('bindOutputSpeakerBtn'),
+    outputBindFeedback: document.getElementById('outputBindFeedback'),
+    outputBindingsList: document.getElementById('outputBindingsList'),
 
     exportJsonModal: document.getElementById('exportJsonModal'),
     closeExportModalBtn: document.getElementById('closeExportModalBtn'),
@@ -157,16 +207,27 @@
   const bandValueRefs = [];
 
   async function bootstrap() {
+    loadPreferencesFromStorage();
     setupConnectivityIndicator();
     buildEqBandSliders();
     initDesktopBridgeUi();
     bindEvents();
+    setupMediaSessionHandlers();
     setupPwaInstallAndServiceWorker();
+
+    audioEngine.onWorkletStatusChange(() => {
+      updatePsychoBassReadout();
+      updatePerformanceMonitorUi();
+    });
+
     await loadSpeakersDatabase();
     renderSpeakerOptions();
     renderSpeakerInfo();
     renderSavedProfiles();
+    renderOutputBindingsList();
+    setupAudioOutputDetection();
     recalculateAndApplyDsp();
+    updatePerformanceMonitorUi();
     startMeterLoop();
     setupCloudBridge();
   }
@@ -212,6 +273,9 @@
     if (tabName === 'ecualizador' && state.currentDsp) {
       requestAnimationFrame(() => drawEqCurve(state.currentDsp));
     }
+    if (tabName === 'ajustes') {
+      updatePerformanceMonitorUi();
+    }
   }
 
   /* ------------------------------------------------------------------------
@@ -242,7 +306,7 @@
       slider.value = '0';
       slider.setAttribute('aria-label', `Banda ${formatFreqShort(freq)} Hz`);
 
-      slider.addEventListener('input', () => {
+      const applySliderValue = () => {
         const desiredFinal = Number(slider.value);
         const basePlusPreset = EqCalc.calculateDspProfile(state.activeSpeaker, {
           presetId: state.presetId,
@@ -252,7 +316,10 @@
 
         state.userBandOffsets[idx] = EqCalc.roundToHalfDb(desiredFinal - basePlusPreset);
         recalculateAndApplyDsp();
-      });
+      };
+
+      slider.addEventListener('input', applySliderValue);
+      attachWheelFineTune(slider, applySliderValue);
 
       const resetSingleBand = () => {
         state.userBandOffsets[idx] = 0;
@@ -352,6 +419,7 @@
       userOffsetsDb: state.userBandOffsets,
       micOffsetsDb: state.micBandOffsets,
       bassBoostPct: state.bassBoostPct,
+      psychoBassPct: state.psychoBassPct,
       vocalClarityPct: state.vocalClarityPct,
       safeLoudnessPct: state.safeLoudnessPct,
       bassDb: state.bassDb,
@@ -383,6 +451,7 @@
     const fx = dsp.effects;
     dom.safeBassBoostValue.textContent = `${state.bassBoostPct}%`;
     dom.safeBassMeta.textContent = `Centrado en ${fx.safeBassHz} Hz · +${fx.safeBassGainDb.toFixed(1)} dB (protege 20–40 Hz)`;
+    updatePsychoBassReadout();
     dom.vocalClarityValue.textContent = `${state.vocalClarityPct}%`;
     dom.vocalClarityMeta.textContent = `Presencia 1–3 kHz: +${fx.vocalClarityBoostDb.toFixed(1)} dB · Limpieza 250 Hz: ${fx.vocalClarityCutDb.toFixed(1)} dB`;
     dom.safeLoudnessValue.textContent = `${state.safeLoudnessPct}%`;
@@ -433,6 +502,7 @@
     audioEngine.setLimiterEnabled(state.limiterEnabled);
     audioEngine.setToneShelves(state.bassDb, state.trebleDb);
     audioEngine.setStereoWidth(state.stereoWidthPct);
+    audioEngine.setPsychoBass(state.psychoBassPct, dsp.psychoBass ? dsp.psychoBass.fMinHz : 100);
     audioEngine.setBypass(state.bypassed);
     audioEngine.applyDspProfile(dsp);
 
@@ -451,14 +521,65 @@
       );
     }
 
+    updateMediaSessionMetadata();
     drawEqCurve(dsp);
+  }
+
+  function updatePsychoBassReadout() {
+    if (!dom.psychoBassValue || !dom.psychoBassMeta) return;
+    dom.psychoBassValue.textContent = `${state.psychoBassPct}%`;
+
+    const pb = state.currentDsp && state.currentDsp.psychoBass
+      ? state.currentDsp.psychoBass
+      : { lowHz: 56, highHz: 115 };
+    const statusMap = {
+      idle: 'Listo (AudioWorklet al reproducir)',
+      loading: 'Cargando AudioWorklet...',
+      active: 'AudioWorklet activo (fuera del hilo principal)',
+      'fallback-file': 'Bypass transparente (modo archivo local)',
+      unsupported: 'Bypass transparente (AudioWorklet no disponible)'
+    };
+    const statusText = statusMap[audioEngine.psychoWorkletStatus] || statusMap.idle;
+    dom.psychoBassMeta.textContent = `Armónicos 110–280 Hz (sub ${pb.lowHz}–${pb.highHz} Hz) · ${statusText}`;
   }
 
   function startMeterLoop() {
     if (state.meterRafId) {
       cancelAnimationFrame(state.meterRafId);
+      state.meterRafId = null;
     }
-    const tick = () => {
+    if (state.lightMode) {
+      if (dom.vuMeterFill) dom.vuMeterFill.style.width = '0%';
+      if (dom.vuMeterDb) dom.vuMeterDb.textContent = 'Modo Ligero';
+      if (dom.limiterActiveBadge) {
+        dom.limiterActiveBadge.textContent = 'Animación pausada';
+        dom.limiterActiveBadge.classList.remove('is-limiting');
+      }
+      return;
+    }
+
+    state.lastFrameTs = performance.now();
+    const tick = (nowTs) => {
+      if (state.lightMode) {
+        state.meterRafId = null;
+        return;
+      }
+
+      // Detector ligero de retrasos sostenidos en el hilo principal (> 50 ms)
+      if (document.visibilityState === 'visible' && state.lastFrameTs > 0) {
+        const dt = nowTs - state.lastFrameTs;
+        if (dt > 55 && dt < 1000) {
+          state.jankSlowFrames += 1;
+          if (state.jankSlowFrames >= 10 && !state.jankAlertShown) {
+            state.jankAlertShown = true;
+            if (dom.perfJankAlert) dom.perfJankAlert.hidden = false;
+          }
+        } else if (dt <= 35 && state.jankSlowFrames > 0) {
+          state.jankSlowFrames = Math.max(0, state.jankSlowFrames - 1);
+        }
+      }
+      state.lastFrameTs = nowTs;
+
       if (state.activeTab === 'ecualizador') {
         const stats = audioEngine.getOutputMeterStats();
         const pct = Math.round(stats.levelNorm * 100);
@@ -483,6 +604,12 @@
           }
         }
       }
+
+      if (state.activeTab === 'ajustes' && nowTs - state.lastPerfUiTs > 500) {
+        state.lastPerfUiTs = nowTs;
+        updatePerformanceMonitorUi();
+      }
+
       state.meterRafId = requestAnimationFrame(tick);
     };
     state.meterRafId = requestAnimationFrame(tick);
@@ -796,64 +923,110 @@
     });
 
     dom.resetBandsBtn.addEventListener('click', () => {
-      state.userBandOffsets = new Array(10).fill(0);
-      state.micBandOffsets = new Array(10).fill(0);
-      state.bassBoostPct = 0;
-      state.vocalClarityPct = 0;
-      state.safeLoudnessPct = 0;
-      state.bassDb = 0;
-      state.trebleDb = 0;
-      state.stereoWidthPct = 100;
-
-      dom.safeBassBoostSlider.value = '0';
-      dom.vocalClaritySlider.value = '0';
-      dom.safeLoudnessSlider.value = '0';
-      dom.bassShelfSlider.value = '0';
-      dom.trebleShelfSlider.value = '0';
-      dom.stereoWidthSlider.value = '100';
-      dom.bassShelfValue.textContent = '0.0 dB';
-      dom.trebleShelfValue.textContent = '0.0 dB';
-      dom.stereoWidthValue.textContent = '100%';
-      dom.clearMicOffsetsBtn.hidden = true;
-      dom.micResultBox.hidden = true;
-      recalculateAndApplyDsp();
+      resetAllEqAndEffects();
     });
 
-    // Nuevos Efectos DSP Seguros
-    dom.safeBassBoostSlider.addEventListener('input', () => {
+    // Efectos DSP Seguros + ajuste fino con rueda del ratón
+    const updateSafeBass = () => {
       state.bassBoostPct = Number(dom.safeBassBoostSlider.value);
       recalculateAndApplyDsp();
-    });
+    };
+    dom.safeBassBoostSlider.addEventListener('input', updateSafeBass);
+    attachWheelFineTune(dom.safeBassBoostSlider, updateSafeBass);
 
-    dom.vocalClaritySlider.addEventListener('input', () => {
+    if (dom.psychoBassSlider) {
+      const updatePsychoBass = () => {
+        state.psychoBassPct = Number(dom.psychoBassSlider.value);
+        recalculateAndApplyDsp();
+      };
+      dom.psychoBassSlider.addEventListener('input', updatePsychoBass);
+      attachWheelFineTune(dom.psychoBassSlider, updatePsychoBass);
+    }
+
+    const updateVocalClarity = () => {
       state.vocalClarityPct = Number(dom.vocalClaritySlider.value);
       recalculateAndApplyDsp();
-    });
+    };
+    dom.vocalClaritySlider.addEventListener('input', updateVocalClarity);
+    attachWheelFineTune(dom.vocalClaritySlider, updateVocalClarity);
 
-    dom.safeLoudnessSlider.addEventListener('input', () => {
+    const updateSafeLoudness = () => {
       state.safeLoudnessPct = Number(dom.safeLoudnessSlider.value);
       recalculateAndApplyDsp();
-    });
+    };
+    dom.safeLoudnessSlider.addEventListener('input', updateSafeLoudness);
+    attachWheelFineTune(dom.safeLoudnessSlider, updateSafeLoudness);
 
-    dom.stereoWidthSlider.addEventListener('input', () => {
+    const updateStereoWidth = () => {
       state.stereoWidthPct = Number(dom.stereoWidthSlider.value);
       dom.stereoWidthValue.textContent = `${state.stereoWidthPct}%`;
       recalculateAndApplyDsp();
-    });
+    };
+    dom.stereoWidthSlider.addEventListener('input', updateStereoWidth);
+    attachWheelFineTune(dom.stereoWidthSlider, updateStereoWidth);
 
-    dom.bassShelfSlider.addEventListener('input', () => {
+    const updateBassShelf = () => {
       state.bassDb = Number(dom.bassShelfSlider.value);
       const sign = state.bassDb > 0 ? '+' : '';
       dom.bassShelfValue.textContent = `${sign}${state.bassDb.toFixed(1)} dB`;
       recalculateAndApplyDsp();
-    });
+    };
+    dom.bassShelfSlider.addEventListener('input', updateBassShelf);
+    attachWheelFineTune(dom.bassShelfSlider, updateBassShelf);
 
-    dom.trebleShelfSlider.addEventListener('input', () => {
+    const updateTrebleShelf = () => {
       state.trebleDb = Number(dom.trebleShelfSlider.value);
       const sign = state.trebleDb > 0 ? '+' : '';
       dom.trebleShelfValue.textContent = `${sign}${state.trebleDb.toFixed(1)} dB`;
       recalculateAndApplyDsp();
-    });
+    };
+    dom.trebleShelfSlider.addEventListener('input', updateTrebleShelf);
+    attachWheelFineTune(dom.trebleShelfSlider, updateTrebleShelf);
+
+    // Importador AutoEQ / REW (.txt)
+    if (dom.autoEqImportBtn && dom.autoEqFileInput) {
+      dom.autoEqImportBtn.addEventListener('click', () => {
+        dom.autoEqFileInput.value = '';
+        dom.autoEqFileInput.click();
+      });
+
+      dom.autoEqFileInput.addEventListener('change', async () => {
+        const file = dom.autoEqFileInput.files && dom.autoEqFileInput.files[0];
+        if (!file) return;
+        await handleAutoEqImportFile(file);
+      });
+    }
+
+    // Monitor de rendimiento DSP y Modo Ligero
+    if (dom.lightModeToggle) {
+      dom.lightModeToggle.addEventListener('change', () => {
+        setLightMode(dom.lightModeToggle.checked);
+      });
+    }
+    if (dom.enableLightModeNowBtn) {
+      dom.enableLightModeNowBtn.addEventListener('click', () => {
+        setLightMode(true);
+      });
+    }
+
+    // Detección y vinculación de salida de audio
+    if (dom.refreshAudioDevicesBtn) {
+      dom.refreshAudioDevicesBtn.addEventListener('click', () => {
+        detectAudioOutputDevices(true);
+      });
+    }
+    if (dom.audioOutputSelect) {
+      dom.audioOutputSelect.addEventListener('change', async () => {
+        state.selectedOutputId = dom.audioOutputSelect.value || 'default';
+        await applyAudioOutputSink(state.selectedOutputId);
+        applyBoundSpeakerForOutput(state.selectedOutputId, false);
+      });
+    }
+    if (dom.bindOutputSpeakerBtn) {
+      dom.bindOutputSpeakerBtn.addEventListener('click', () => {
+        bindCurrentOutputToActiveSpeaker();
+      });
+    }
 
     // Perfiles personalizados
     dom.customProfileName.addEventListener('input', () => {
@@ -885,6 +1058,7 @@
         userBandOffsets: state.userBandOffsets.slice(),
         micBandOffsets: state.micBandOffsets.slice(),
         bassBoostPct: state.bassBoostPct,
+        psychoBassPct: state.psychoBassPct,
         vocalClarityPct: state.vocalClarityPct,
         safeLoudnessPct: state.safeLoudnessPct,
         bassDb: state.bassDb,
@@ -917,82 +1091,99 @@
       renderSavedProfiles();
     });
 
-    // Reproductor local
-    const fileLabelEl = document.querySelector('.file-picker-btn');
-    if (fileLabelEl) {
-      fileLabelEl.addEventListener('keydown', (e) => {
+    // Reproductor local, múltiples archivos, carpeta y Drag & Drop
+    document.querySelectorAll('.file-picker-btn').forEach((labelEl) => {
+      labelEl.addEventListener('keydown', (e) => {
         if (e.key === 'Enter' || e.key === ' ') {
           e.preventDefault();
-          dom.audioFileInput.click();
+          const targetId = labelEl.getAttribute('for');
+          const targetInput = targetId ? document.getElementById(targetId) : null;
+          if (targetInput) targetInput.click();
+        }
+      });
+    });
+
+    dom.audioFileInput.addEventListener('change', () => {
+      if (dom.audioFileInput.files && dom.audioFileInput.files.length > 0) {
+        enqueueAudioFiles(dom.audioFileInput.files, { autoPlayFirst: false });
+      }
+    });
+
+    if (dom.audioFolderInput) {
+      dom.audioFolderInput.addEventListener('change', () => {
+        if (dom.audioFolderInput.files && dom.audioFolderInput.files.length > 0) {
+          enqueueAudioFiles(dom.audioFolderInput.files, { sortFolder: true, autoPlayFirst: false });
         }
       });
     }
 
-    dom.audioFileInput.addEventListener('change', () => {
-      const file = dom.audioFileInput.files && dom.audioFileInput.files[0];
-      if (!file) return;
-
-      if (dom.playerErrorBox) {
-        dom.playerErrorBox.hidden = true;
-        dom.playerErrorBox.textContent = '';
-      }
-
-      const isLikelyAudio =
-        (file.type && file.type.startsWith('audio/')) ||
-        /\.(mp3|wav|flac|ogg|m4a|aac|opus|webm)$/i.test(file.name);
-
-      if (!isLikelyAudio) {
-        if (dom.playerErrorBox) {
-          dom.playerErrorBox.textContent = 'Formato no compatible. Elige un archivo de audio MP3, WAV o FLAC.';
-          dom.playerErrorBox.hidden = false;
+    if (dom.playlistDropZone) {
+      const setDragState = (active) => {
+        dom.playlistDropZone.classList.toggle('is-dragover', active);
+      };
+      dom.playlistDropZone.addEventListener('dragenter', (e) => {
+        e.preventDefault();
+        setDragState(true);
+      });
+      dom.playlistDropZone.addEventListener('dragover', (e) => {
+        e.preventDefault();
+        setDragState(true);
+      });
+      dom.playlistDropZone.addEventListener('dragleave', (e) => {
+        if (e.target === dom.playlistDropZone) {
+          setDragState(false);
         }
-        dom.audioFileNameLabel.textContent = 'Archivo no compatible';
-        dom.playPauseBtn.disabled = true;
-        dom.trackSeekSlider.disabled = true;
-        return;
-      }
+      });
+      dom.playlistDropZone.addEventListener('drop', (e) => {
+        e.preventDefault();
+        setDragState(false);
+        if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+          enqueueAudioFiles(e.dataTransfer.files, { autoPlayFirst: false });
+        }
+      });
+    }
 
-      stopAllGeneratorsUi();
-      audioEngine.loadLocalFile(file, dom.localAudioElement);
-      dom.audioFileNameLabel.textContent = file.name;
-      dom.trackTitle.textContent = file.name;
-      dom.playPauseBtn.disabled = false;
-      dom.trackSeekSlider.disabled = false;
-      setPlayButtonLabel('Reproducir');
+    dom.playPauseBtn.addEventListener('click', () => {
+      togglePlayPause();
     });
 
-    dom.playPauseBtn.addEventListener('click', async () => {
-      if (dom.playerErrorBox) {
-        dom.playerErrorBox.hidden = true;
-      }
-      await audioEngine.ensureRunning();
-      audioEngine.attachAudioElement(dom.localAudioElement);
-      stopAllGeneratorsUi();
-      if (dom.localAudioElement.paused) {
-        try {
-          await dom.localAudioElement.play();
-          setPlayButtonLabel('Pausar');
-        } catch (_) {
-          if (dom.playerErrorBox) {
-            dom.playerErrorBox.textContent = 'No se pudo reproducir este archivo de audio en el navegador.';
-            dom.playerErrorBox.hidden = false;
-          }
-          setPlayButtonLabel('Reproducir');
-        }
-      } else {
-        dom.localAudioElement.pause();
-        setPlayButtonLabel('Reproducir');
-      }
-    });
+    if (dom.prevTrackBtn) {
+      dom.prevTrackBtn.addEventListener('click', () => {
+        playPreviousTrack(true);
+      });
+    }
+    if (dom.nextTrackBtn) {
+      dom.nextTrackBtn.addEventListener('click', () => {
+        playNextTrack(true);
+      });
+    }
+    if (dom.repeatPlaylistBtn) {
+      dom.repeatPlaylistBtn.addEventListener('click', () => {
+        state.repeatMode = !state.repeatMode;
+        dom.repeatPlaylistBtn.setAttribute('aria-pressed', String(state.repeatMode));
+        dom.repeatPlaylistBtn.classList.toggle('is-active', state.repeatMode);
+      });
+    }
+    if (dom.shufflePlaylistBtn) {
+      dom.shufflePlaylistBtn.addEventListener('click', () => {
+        state.shuffleMode = !state.shuffleMode;
+        dom.shufflePlaylistBtn.setAttribute('aria-pressed', String(state.shuffleMode));
+        dom.shufflePlaylistBtn.classList.toggle('is-active', state.shuffleMode);
+      });
+    }
+    if (dom.clearPlaylistBtn) {
+      dom.clearPlaylistBtn.addEventListener('click', () => {
+        clearPlaylist();
+      });
+    }
 
     dom.localAudioElement.addEventListener('error', () => {
       if (dom.playerErrorBox) {
         dom.playerErrorBox.textContent = 'El archivo de audio está dañado o su códec no es compatible.';
         dom.playerErrorBox.hidden = false;
       }
-      dom.playPauseBtn.disabled = true;
-      dom.trackSeekSlider.disabled = true;
       setPlayButtonLabel('Reproducir');
+      updateMediaSessionPlaybackState('paused');
     });
 
     dom.localAudioElement.addEventListener('timeupdate', () => {
@@ -1001,17 +1192,33 @@
       dom.trackTime.textContent = `${formatTime(cur)} / ${formatTime(dur)}`;
       if (dur > 0) {
         dom.trackSeekSlider.value = String((cur / dur) * 100);
+        updateMediaSessionPositionState();
       }
     });
 
-    dom.localAudioElement.addEventListener('ended', () => {
+    dom.localAudioElement.addEventListener('play', () => {
+      setPlayButtonLabel('Pausar');
+      updateMediaSessionPlaybackState('playing');
+    });
+
+    dom.localAudioElement.addEventListener('pause', () => {
       setPlayButtonLabel('Reproducir');
+      updateMediaSessionPlaybackState('paused');
+    });
+
+    dom.localAudioElement.addEventListener('ended', () => {
+      const advanced = playNextTrack(true, { autoAdvance: true });
+      if (!advanced) {
+        setPlayButtonLabel('Reproducir');
+        updateMediaSessionPlaybackState('paused');
+      }
     });
 
     dom.trackSeekSlider.addEventListener('input', () => {
       const dur = dom.localAudioElement.duration || 0;
       if (dur > 0) {
         dom.localAudioElement.currentTime = (Number(dom.trackSeekSlider.value) / 100) * dur;
+        updateMediaSessionPositionState();
       }
     });
 
@@ -1136,6 +1343,61 @@
         }
         if (dom.iosInstallModal && dom.iosInstallModal.hasAttribute('open')) {
           closeModalDialog(dom.iosInstallModal);
+        }
+        return;
+      }
+
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (isModalOpen() || isEditableTarget(e.target)) return;
+
+      if (e.code === 'Space') {
+        if (e.target && e.target.tagName === 'BUTTON') return;
+        e.preventDefault();
+        if (state.playlist.length > 0 && state.currentTrackIndex >= 0) {
+          togglePlayPause();
+        } else if (dom.pinkNoiseBtn) {
+          dom.pinkNoiseBtn.click();
+        }
+        return;
+      }
+
+      const lowerKey = (e.key || '').toLowerCase();
+      if (lowerKey === 'b') {
+        e.preventDefault();
+        audioEngine.init();
+        state.bypassed = !state.bypassed;
+        recalculateAndApplyDsp();
+        showShortcutBanner(state.bypassed ? 'Bypass A/B activado (audio directo)' : 'Ecualizador DSP activo (EQ: ON)');
+        return;
+      }
+
+      if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+        if (e.target && e.target.tagName === 'INPUT' && e.target.type === 'range') {
+          return;
+        }
+        if (dom.localAudioElement && Number.isFinite(dom.localAudioElement.duration) && dom.localAudioElement.duration > 0) {
+          e.preventDefault();
+          const deltaSec = e.key === 'ArrowRight' ? 5 : -5;
+          const nextPos = Math.max(0, Math.min(dom.localAudioElement.duration, (dom.localAudioElement.currentTime || 0) + deltaSec));
+          dom.localAudioElement.currentTime = nextPos;
+          updateMediaSessionPositionState();
+          showShortcutBanner(`Posición: ${formatTime(nextPos)} / ${formatTime(dom.localAudioElement.duration)}`);
+        }
+        return;
+      }
+
+      if (lowerKey === 'r') {
+        e.preventDefault();
+        const now = Date.now();
+        if (now - state.pendingResetConfirmAt < 3500) {
+          state.pendingResetConfirmAt = 0;
+          state.userBandOffsets = new Array(10).fill(0);
+          if (dom.autoEqFeedback) dom.autoEqFeedback.hidden = true;
+          recalculateAndApplyDsp();
+          showShortcutBanner('Bandas EQ restablecidas al perfil base de la bocina.');
+        } else {
+          state.pendingResetConfirmAt = now;
+          showShortcutBanner('Presiona R otra vez en 3 s para restablecer las 10 bandas EQ al perfil base.', { warn: true, durationMs: 3500 });
         }
       }
     });
@@ -1277,6 +1539,7 @@
       userBandOffsets: payload.userBandOffsets.slice(),
       micBandOffsets: payload.micBandOffsets.slice(),
       bassBoostPct: Number(payload.bassBoostPct) || 0,
+      psychoBassPct: Number(payload.psychoBassPct) || 0,
       vocalClarityPct: Number(payload.vocalClarityPct) || 0,
       safeLoudnessPct: Number(payload.safeLoudnessPct) || 0,
       bassDb: payload.bassDb,
@@ -1431,6 +1694,7 @@
           userBandOffsets: p.userBandOffsets,
           micBandOffsets: p.micBandOffsets,
           bassBoostPct: p.bassBoostPct || 0,
+          psychoBassPct: p.psychoBassPct || 0,
           vocalClarityPct: p.vocalClarityPct || 0,
           safeLoudnessPct: p.safeLoudnessPct || 0,
           bassDb: p.bassDb,
@@ -1491,6 +1755,7 @@
         state.userBandOffsets = Array.isArray(prof.userBandOffsets) ? prof.userBandOffsets.slice() : new Array(10).fill(0);
         state.micBandOffsets = Array.isArray(prof.micBandOffsets) ? prof.micBandOffsets.slice() : new Array(10).fill(0);
         state.bassBoostPct = Number(prof.bassBoostPct) || 0;
+        state.psychoBassPct = Number(prof.psychoBassPct) || 0;
         state.vocalClarityPct = Number(prof.vocalClarityPct) || 0;
         state.safeLoudnessPct = Number(prof.safeLoudnessPct) || 0;
         state.bassDb = Number(prof.bassDb) || 0;
@@ -1500,6 +1765,7 @@
         state.limiterEnabled = prof.limiterEnabled !== false;
 
         dom.safeBassBoostSlider.value = String(state.bassBoostPct);
+        if (dom.psychoBassSlider) dom.psychoBassSlider.value = String(state.psychoBassPct);
         dom.vocalClaritySlider.value = String(state.vocalClarityPct);
         dom.safeLoudnessSlider.value = String(state.safeLoudnessPct);
         dom.bassShelfSlider.value = String(state.bassDb);
@@ -1700,6 +1966,705 @@
       .replace(/</g, '&lt;')
       .replace(/>/g, '&gt;')
       .replace(/"/g, '&quot;');
+  }
+
+  /* ------------------------------------------------------------------------
+     Mejoras Desktop: Rueda, Atajos, Media Session, Playlist, AutoEQ, Monitor, Salidas
+     ------------------------------------------------------------------------ */
+  function loadPreferencesFromStorage() {
+    try {
+      state.lightMode = localStorage.getItem(STORAGE_KEY_LIGHT_MODE) === '1';
+      if (dom.lightModeToggle) {
+        dom.lightModeToggle.checked = state.lightMode;
+      }
+    } catch (_) {
+      state.lightMode = false;
+    }
+
+    try {
+      const rawBindings = localStorage.getItem(STORAGE_KEY_OUTPUT_BINDINGS);
+      const parsed = rawBindings ? JSON.parse(rawBindings) : {};
+      state.outputBindings = parsed && typeof parsed === 'object' ? parsed : {};
+    } catch (_) {
+      state.outputBindings = {};
+    }
+  }
+
+  function resetAllEqAndEffects() {
+    state.userBandOffsets = new Array(10).fill(0);
+    state.micBandOffsets = new Array(10).fill(0);
+    state.bassBoostPct = 0;
+    state.psychoBassPct = 0;
+    state.vocalClarityPct = 0;
+    state.safeLoudnessPct = 0;
+    state.bassDb = 0;
+    state.trebleDb = 0;
+    state.stereoWidthPct = 100;
+
+    dom.safeBassBoostSlider.value = '0';
+    if (dom.psychoBassSlider) dom.psychoBassSlider.value = '0';
+    dom.vocalClaritySlider.value = '0';
+    dom.safeLoudnessSlider.value = '0';
+    dom.bassShelfSlider.value = '0';
+    dom.trebleShelfSlider.value = '0';
+    dom.stereoWidthSlider.value = '100';
+    dom.bassShelfValue.textContent = '0.0 dB';
+    dom.trebleShelfValue.textContent = '0.0 dB';
+    dom.stereoWidthValue.textContent = '100%';
+    dom.clearMicOffsetsBtn.hidden = true;
+    dom.micResultBox.hidden = true;
+    if (dom.autoEqFeedback) dom.autoEqFeedback.hidden = true;
+    recalculateAndApplyDsp();
+  }
+
+  function attachWheelFineTune(sliderEl, onChange) {
+    if (!sliderEl) return;
+    sliderEl.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      const step = Number(sliderEl.step) || 1;
+      const min = Number(sliderEl.min);
+      const max = Number(sliderEl.max);
+      const current = Number(sliderEl.value) || 0;
+      const direction = e.deltaY < 0 ? 1 : -1;
+      const next = Math.max(min, Math.min(max, Math.round((current + direction * step) * 100) / 100));
+      if (next !== current) {
+        sliderEl.value = String(next);
+        if (typeof onChange === 'function') {
+          onChange();
+        }
+      }
+    }, { passive: false });
+  }
+
+  function isEditableTarget(target) {
+    if (!target) return false;
+    const tag = (target.tagName || '').toLowerCase();
+    if (tag === 'textarea' || tag === 'select') return true;
+    if (tag === 'input') {
+      const type = (target.type || 'text').toLowerCase();
+      return type !== 'range' && type !== 'checkbox' && type !== 'radio' && type !== 'button';
+    }
+    return Boolean(target.isContentEditable);
+  }
+
+  function isModalOpen() {
+    return Boolean(
+      (dom.exportJsonModal && dom.exportJsonModal.hasAttribute('open')) ||
+      (dom.iosInstallModal && dom.iosInstallModal.hasAttribute('open'))
+    );
+  }
+
+  function showShortcutBanner(message, options) {
+    if (!dom.shortcutFeedbackBanner) return;
+    const opts = options || {};
+    if (state.shortcutBannerTimer) {
+      clearTimeout(state.shortcutBannerTimer);
+      state.shortcutBannerTimer = null;
+    }
+    dom.shortcutFeedbackBanner.textContent = message;
+    dom.shortcutFeedbackBanner.classList.toggle('is-warn', Boolean(opts.warn));
+    dom.shortcutFeedbackBanner.hidden = false;
+
+    const duration = opts.durationMs || 2400;
+    state.shortcutBannerTimer = setTimeout(() => {
+      if (dom.shortcutFeedbackBanner) {
+        dom.shortcutFeedbackBanner.hidden = true;
+      }
+    }, duration);
+  }
+
+  /* Cola de reproducción continua y limpieza de URLs */
+  function isAudioFile(file) {
+    if (!file) return false;
+    return (
+      (file.type && file.type.startsWith('audio/')) ||
+      /\.(mp3|wav|flac|ogg|m4a|aac|opus|webm)$/i.test(file.name)
+    );
+  }
+
+  function cleanTrackTitle(filename) {
+    return String(filename || 'Pista local').replace(/\.[^.]+$/, '');
+  }
+
+  function enqueueAudioFiles(fileList, options) {
+    const opts = options || {};
+    let files = Array.from(fileList || []).filter(isAudioFile);
+
+    if (opts.sortFolder) {
+      files.sort((a, b) => {
+        const pathA = a.webkitRelativePath || a.name;
+        const pathB = b.webkitRelativePath || b.name;
+        return pathA.localeCompare(pathB, undefined, { numeric: true, sensitivity: 'base' });
+      });
+    }
+
+    if (dom.playerErrorBox) {
+      dom.playerErrorBox.hidden = true;
+      dom.playerErrorBox.textContent = '';
+    }
+
+    if (files.length === 0) {
+      if (dom.playerErrorBox) {
+        dom.playerErrorBox.textContent = 'No se encontraron archivos de audio compatibles (MP3, WAV, FLAC, OGG).';
+        dom.playerErrorBox.hidden = false;
+      }
+      return;
+    }
+
+    const hadTracks = state.playlist.length > 0;
+    const firstNewIndex = state.playlist.length;
+
+    files.forEach((file) => {
+      state.playlist.push({
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        title: cleanTrackTitle(file.name),
+        fileName: file.name,
+        objectUrl: URL.createObjectURL(file)
+      });
+    });
+
+    if (!hadTracks || state.currentTrackIndex < 0) {
+      loadPlaylistTrack(firstNewIndex, Boolean(opts.autoPlayFirst));
+    } else {
+      renderPlaylistQueue();
+    }
+  }
+
+  function loadPlaylistTrack(index, autoPlay) {
+    if (index < 0 || index >= state.playlist.length) return false;
+    const track = state.playlist[index];
+    state.currentTrackIndex = index;
+
+    stopAllGeneratorsUi();
+    audioEngine.loadTrackObjectUrl(track.objectUrl, dom.localAudioElement);
+    dom.audioFileNameLabel.textContent = state.playlist.length > 1
+      ? `${state.playlist.length} pistas en cola`
+      : track.fileName;
+    dom.trackTitle.textContent = track.title;
+    dom.playPauseBtn.disabled = false;
+    dom.trackSeekSlider.disabled = false;
+    dom.trackSeekSlider.value = '0';
+    dom.trackTime.textContent = '00:00 / 00:00';
+    updatePlaylistNavButtons();
+    renderPlaylistQueue();
+    updateMediaSessionMetadata(track);
+
+    if (autoPlay) {
+      audioEngine.ensureRunning().then(() => {
+        audioEngine.attachAudioElement(dom.localAudioElement);
+        return dom.localAudioElement.play();
+      }).catch(() => {
+        setPlayButtonLabel('Reproducir');
+      });
+    } else {
+      setPlayButtonLabel('Reproducir');
+    }
+    return true;
+  }
+
+  async function togglePlayPause() {
+    if (state.currentTrackIndex < 0 && state.playlist.length > 0) {
+      loadPlaylistTrack(0, true);
+      return;
+    }
+    if (state.playlist.length === 0) return;
+
+    if (dom.playerErrorBox) {
+      dom.playerErrorBox.hidden = true;
+    }
+    await audioEngine.ensureRunning();
+    audioEngine.attachAudioElement(dom.localAudioElement);
+    stopAllGeneratorsUi();
+    if (dom.localAudioElement.paused) {
+      try {
+        await dom.localAudioElement.play();
+        setPlayButtonLabel('Pausar');
+        updateMediaSessionPlaybackState('playing');
+      } catch (_) {
+        if (dom.playerErrorBox) {
+          dom.playerErrorBox.textContent = 'No se pudo reproducir este archivo de audio en el navegador.';
+          dom.playerErrorBox.hidden = false;
+        }
+        setPlayButtonLabel('Reproducir');
+      }
+    } else {
+      dom.localAudioElement.pause();
+      setPlayButtonLabel('Reproducir');
+      updateMediaSessionPlaybackState('paused');
+    }
+  }
+
+  function playNextTrack(autoPlay, options) {
+    if (state.playlist.length === 0) return false;
+    const opts = options || {};
+
+    if (state.shuffleMode && state.playlist.length > 1) {
+      let randomIndex = state.currentTrackIndex;
+      while (randomIndex === state.currentTrackIndex) {
+        randomIndex = Math.floor(Math.random() * state.playlist.length);
+      }
+      return loadPlaylistTrack(randomIndex, autoPlay);
+    }
+
+    const nextIdx = state.currentTrackIndex + 1;
+    if (nextIdx < state.playlist.length) {
+      return loadPlaylistTrack(nextIdx, autoPlay);
+    }
+    if (state.repeatMode) {
+      return loadPlaylistTrack(0, autoPlay);
+    }
+    if (!opts.autoAdvance && state.playlist.length === 1) {
+      return loadPlaylistTrack(0, autoPlay);
+    }
+    return false;
+  }
+
+  function playPreviousTrack(autoPlay) {
+    if (state.playlist.length === 0) return false;
+    if (dom.localAudioElement && dom.localAudioElement.currentTime > 3) {
+      dom.localAudioElement.currentTime = 0;
+      return true;
+    }
+    let prevIdx = state.currentTrackIndex - 1;
+    if (prevIdx < 0) {
+      prevIdx = state.repeatMode ? state.playlist.length - 1 : 0;
+    }
+    return loadPlaylistTrack(prevIdx, autoPlay);
+  }
+
+  function removePlaylistTrack(index) {
+    if (index < 0 || index >= state.playlist.length) return;
+    const removed = state.playlist.splice(index, 1)[0];
+    if (removed && removed.objectUrl) {
+      URL.revokeObjectURL(removed.objectUrl);
+    }
+
+    if (state.playlist.length === 0) {
+      clearPlaylist();
+      return;
+    }
+
+    if (index === state.currentTrackIndex) {
+      const wasPlaying = dom.localAudioElement && !dom.localAudioElement.paused;
+      const nextIndex = Math.min(index, state.playlist.length - 1);
+      loadPlaylistTrack(nextIndex, wasPlaying);
+    } else {
+      if (index < state.currentTrackIndex) {
+        state.currentTrackIndex -= 1;
+      }
+      updatePlaylistNavButtons();
+      renderPlaylistQueue();
+    }
+  }
+
+  function clearPlaylist() {
+    pauseLocalPlayer();
+    for (const item of state.playlist) {
+      if (item && item.objectUrl) {
+        URL.revokeObjectURL(item.objectUrl);
+      }
+    }
+    state.playlist = [];
+    state.currentTrackIndex = -1;
+    if (dom.localAudioElement) {
+      dom.localAudioElement.removeAttribute('src');
+      dom.localAudioElement.load();
+    }
+    dom.audioFileNameLabel.textContent = 'Ningún archivo seleccionado';
+    dom.trackTitle.textContent = 'Ningún archivo cargado';
+    dom.trackTime.textContent = '00:00 / 00:00';
+    dom.trackSeekSlider.value = '0';
+    dom.playPauseBtn.disabled = true;
+    dom.trackSeekSlider.disabled = true;
+    updatePlaylistNavButtons();
+    renderPlaylistQueue();
+    updateMediaSessionPlaybackState('none');
+  }
+
+  function updatePlaylistNavButtons() {
+    const hasTracks = state.playlist.length > 0;
+    if (dom.prevTrackBtn) dom.prevTrackBtn.disabled = !hasTracks;
+    if (dom.nextTrackBtn) dom.nextTrackBtn.disabled = !hasTracks;
+    if (dom.clearPlaylistBtn) dom.clearPlaylistBtn.hidden = !hasTracks;
+  }
+
+  function renderPlaylistQueue() {
+    if (!dom.playlistQueueSection || !dom.playlistQueueList || !dom.playlistCountLabel) return;
+    const count = state.playlist.length;
+    dom.playlistCountLabel.textContent = String(count);
+    dom.playlistQueueSection.hidden = count === 0;
+    dom.playlistQueueList.innerHTML = '';
+
+    state.playlist.forEach((track, idx) => {
+      const row = document.createElement('div');
+      row.className = `playlist-item${idx === state.currentTrackIndex ? ' is-current' : ''}`;
+
+      const selectBtn = document.createElement('button');
+      selectBtn.type = 'button';
+      selectBtn.className = 'playlist-select-btn';
+      selectBtn.setAttribute('aria-label', `Reproducir pista ${idx + 1}: ${track.title}`);
+      const labelSpan = document.createElement('span');
+      labelSpan.textContent = `${idx + 1}. ${track.title}`;
+      selectBtn.appendChild(labelSpan);
+      selectBtn.addEventListener('click', () => {
+        loadPlaylistTrack(idx, true);
+      });
+
+      const removeBtn = document.createElement('button');
+      removeBtn.type = 'button';
+      removeBtn.className = 'btn-ghost playlist-remove-btn';
+      removeBtn.textContent = '×';
+      removeBtn.setAttribute('aria-label', `Quitar pista ${track.title}`);
+      removeBtn.addEventListener('click', () => {
+        removePlaylistTrack(idx);
+      });
+
+      row.appendChild(selectBtn);
+      row.appendChild(removeBtn);
+      dom.playlistQueueList.appendChild(row);
+    });
+  }
+
+  /* Media Session API */
+  function resolveArtworkUrl() {
+    const isRootRepoCheckout = Boolean(
+      document.querySelector('link[rel="stylesheet"][href*="web-pwa/"]')
+    );
+    return isRootRepoCheckout ? './web-pwa/icons/icon-512.png' : './icons/icon-512.png';
+  }
+
+  function updateMediaSessionMetadata(trackOverride) {
+    if (!('mediaSession' in navigator) || typeof MediaMetadata !== 'function') return;
+    const track = trackOverride || (state.currentTrackIndex >= 0 ? state.playlist[state.currentTrackIndex] : null);
+    if (!track) return;
+
+    try {
+      navigator.mediaSession.metadata = new MediaMetadata({
+        title: track.title,
+        artist: state.activeSpeaker ? state.activeSpeaker.model_name : 'OpenSpeaker EQ',
+        album: 'OpenSpeaker EQ · Procesamiento DSP local',
+        artwork: [
+          { src: resolveArtworkUrl(), sizes: '512x512', type: 'image/png' }
+        ]
+      });
+    } catch (_) {
+      // Algunos navegadores ignoran artwork relativo en ciertos contextos
+    }
+  }
+
+  function updateMediaSessionPlaybackState(playbackState) {
+    if (!('mediaSession' in navigator)) return;
+    try {
+      navigator.mediaSession.playbackState = playbackState;
+    } catch (_) {
+      // Ignorado si no es compatible
+    }
+  }
+
+  function updateMediaSessionPositionState() {
+    if (!('mediaSession' in navigator) || typeof navigator.mediaSession.setPositionState !== 'function') return;
+    const el = dom.localAudioElement;
+    if (!el || !Number.isFinite(el.duration) || el.duration <= 0) return;
+    try {
+      navigator.mediaSession.setPositionState({
+        duration: el.duration,
+        playbackRate: el.playbackRate || 1,
+        position: Math.min(el.duration, el.currentTime || 0)
+      });
+    } catch (_) {
+      // Ignorado si el estado no es válido todavía
+    }
+  }
+
+  function setupMediaSessionHandlers() {
+    if (!('mediaSession' in navigator)) return;
+    const handlers = {
+      play: () => { togglePlayPause(); },
+      pause: () => {
+        if (dom.localAudioElement && !dom.localAudioElement.paused) {
+          dom.localAudioElement.pause();
+        }
+      },
+      previoustrack: () => { playPreviousTrack(true); },
+      nexttrack: () => { playNextTrack(true); },
+      seekto: (details) => {
+        if (dom.localAudioElement && details && Number.isFinite(details.seekTime)) {
+          dom.localAudioElement.currentTime = details.seekTime;
+          updateMediaSessionPositionState();
+        }
+      }
+    };
+    Object.entries(handlers).forEach(([action, fn]) => {
+      try {
+        navigator.mediaSession.setActionHandler(action, fn);
+      } catch (_) {
+        // Algunos navegadores no soportan todas las acciones (ej. seekto)
+      }
+    });
+  }
+
+  /* Monitor de Rendimiento DSP y Modo Ligero */
+  function setLightMode(enabled) {
+    state.lightMode = Boolean(enabled);
+    if (dom.lightModeToggle) {
+      dom.lightModeToggle.checked = state.lightMode;
+    }
+    if (dom.perfJankAlert && state.lightMode) {
+      dom.perfJankAlert.hidden = true;
+    }
+    try {
+      localStorage.setItem(STORAGE_KEY_LIGHT_MODE, state.lightMode ? '1' : '0');
+    } catch (_) {
+      // Ignorar si storage está deshabilitado
+    }
+    startMeterLoop();
+  }
+
+  function updatePerformanceMonitorUi() {
+    const stats = audioEngine.getContextPerformanceStats();
+    if (dom.perfContextState) {
+      const labelMap = {
+        uninitialized: 'En espera',
+        running: 'Activo (running)',
+        suspended: 'Suspendido',
+        interrupted: 'Interrumpido',
+        closed: 'Cerrado'
+      };
+      dom.perfContextState.textContent = labelMap[stats.state] || stats.state;
+    }
+    if (dom.perfSampleRate) {
+      dom.perfSampleRate.textContent = stats.sampleRate > 0 ? `${stats.sampleRate} Hz` : '—';
+    }
+    if (dom.perfBaseLatency) {
+      dom.perfBaseLatency.textContent = stats.baseLatencyMs !== null
+        ? `${stats.baseLatencyMs.toFixed(1)} ms`
+        : '—';
+    }
+    if (dom.perfWorkletState) {
+      const workletLabels = {
+        idle: 'Listo',
+        loading: 'Cargando...',
+        active: 'AudioWorklet activo',
+        'fallback-file': 'Bypass (archivo local)',
+        unsupported: 'Bypass (no compatible)'
+      };
+      dom.perfWorkletState.textContent = workletLabels[stats.psychoWorkletStatus] || stats.psychoWorkletStatus;
+    }
+  }
+
+  /* Detección y vinculación automática de salida de audio */
+  function getDeviceBindingKey(device) {
+    if (!device) return 'default';
+    if (device.label && device.label.trim()) {
+      return `label:${device.label.trim().toLowerCase()}`;
+    }
+    return `id:${device.deviceId}`;
+  }
+
+  async function setupAudioOutputDetection() {
+    if (!navigator.mediaDevices || typeof navigator.mediaDevices.enumerateDevices !== 'function') {
+      if (dom.detectedOutputLabel) {
+        dom.detectedOutputLabel.textContent = 'Detección no compatible en este navegador';
+      }
+      return;
+    }
+
+    await detectAudioOutputDevices(false);
+    navigator.mediaDevices.addEventListener('devicechange', async () => {
+      await detectAudioOutputDevices(false, true);
+    });
+  }
+
+  async function detectAudioOutputDevices(userInitiated, isDeviceChangeEvent) {
+    if (!navigator.mediaDevices || typeof navigator.mediaDevices.enumerateDevices !== 'function') return;
+    try {
+      const allDevices = await navigator.mediaDevices.enumerateDevices();
+      const outputs = allDevices.filter((d) => d.kind === 'audiooutput');
+      state.outputDevices = outputs;
+
+      const hasLabels = outputs.some((d) => d.label && d.label.trim().length > 0);
+      if (dom.audioOutputSelect) {
+        dom.audioOutputSelect.innerHTML = '';
+        if (outputs.length === 0) {
+          const opt = document.createElement('option');
+          opt.value = 'default';
+          opt.textContent = 'Salida predeterminada del sistema';
+          dom.audioOutputSelect.appendChild(opt);
+        } else {
+          outputs.forEach((dev, index) => {
+            const opt = document.createElement('option');
+            opt.value = dev.deviceId || 'default';
+            opt.textContent = dev.label && dev.label.trim()
+              ? dev.label
+              : `Salida de audio ${index + 1}${dev.deviceId === 'default' ? ' (Predeterminada)' : ''}`;
+            if (dev.deviceId === state.selectedOutputId) {
+              opt.selected = true;
+            }
+            dom.audioOutputSelect.appendChild(opt);
+          });
+        }
+      }
+
+      const activeDev = outputs.find((d) => d.deviceId === (dom.audioOutputSelect ? dom.audioOutputSelect.value : 'default'))
+        || outputs.find((d) => d.deviceId === 'default')
+        || outputs[0];
+
+      if (dom.detectedOutputLabel) {
+        if (!outputs.length) {
+          dom.detectedOutputLabel.textContent = 'Salida predeterminada del sistema';
+        } else if (activeDev && activeDev.label) {
+          dom.detectedOutputLabel.textContent = activeDev.label;
+        } else {
+          dom.detectedOutputLabel.textContent = 'Salida predeterminada (etiqueta oculta por permisos)';
+        }
+      }
+
+      if (userInitiated && dom.outputBindFeedback) {
+        dom.outputBindFeedback.textContent = hasLabels
+          ? `Se detectaron ${outputs.length} salida(s) de audio.`
+          : 'Salidas detectadas. Algunos navegadores ocultan el nombre exacto hasta conceder permiso de audio.';
+      }
+
+      if (isDeviceChangeEvent && activeDev) {
+        applyBoundSpeakerForOutput(activeDev.deviceId, true);
+      }
+    } catch (_) {
+      if (dom.outputBindFeedback) {
+        dom.outputBindFeedback.textContent = 'No se pudieron consultar los dispositivos de salida en este navegador.';
+      }
+    }
+  }
+
+  async function applyAudioOutputSink(deviceId) {
+    if (!dom.localAudioElement || typeof dom.localAudioElement.setSinkId !== 'function') return;
+    try {
+      await dom.localAudioElement.setSinkId(deviceId || 'default');
+    } catch (_) {
+      // Ignorar si el navegador restringe setSinkId sin permiso explícito
+    }
+  }
+
+  function bindCurrentOutputToActiveSpeaker() {
+    const selectedId = dom.audioOutputSelect ? dom.audioOutputSelect.value : 'default';
+    const matchedDev = state.outputDevices.find((d) => d.deviceId === selectedId) || {
+      deviceId: selectedId,
+      label: dom.detectedOutputLabel ? dom.detectedOutputLabel.textContent : 'Salida del sistema'
+    };
+    const key = getDeviceBindingKey(matchedDev);
+    state.outputBindings[key] = {
+      key,
+      deviceId: matchedDev.deviceId || 'default',
+      label: matchedDev.label || 'Salida predeterminada',
+      speakerId: state.activeSpeaker.id,
+      speakerName: state.activeSpeaker.model_name
+    };
+    saveOutputBindings();
+    renderOutputBindingsList();
+
+    if (dom.outputBindFeedback) {
+      dom.outputBindFeedback.textContent = `Salida "${state.outputBindings[key].label}" vinculada a "${state.activeSpeaker.model_name}".`;
+    }
+  }
+
+  function applyBoundSpeakerForOutput(deviceId, notifyBanner) {
+    const dev = state.outputDevices.find((d) => d.deviceId === deviceId);
+    if (!dev) return false;
+    const key = getDeviceBindingKey(dev);
+    const binding = state.outputBindings[key] || state.outputBindings[`id:${dev.deviceId}`];
+    if (!binding) return false;
+
+    const spk = state.speakers.find((s) => s.id === binding.speakerId);
+    if (!spk || spk.id === state.activeSpeaker.id) return false;
+
+    state.activeSpeaker = spk;
+    state.userBandOffsets = new Array(10).fill(0);
+    dom.speakerSearchInput.value = '';
+    renderSpeakerOptions();
+    dom.speakerSelect.value = spk.id;
+    renderSpeakerInfo();
+    recalculateAndApplyDsp();
+
+    if (notifyBanner) {
+      showShortcutBanner(`Salida cambiada a "${binding.label}" → perfil "${spk.model_name}" aplicado.`);
+    }
+    return true;
+  }
+
+  function saveOutputBindings() {
+    try {
+      localStorage.setItem(STORAGE_KEY_OUTPUT_BINDINGS, JSON.stringify(state.outputBindings));
+    } catch (_) {
+      // Ignorar si storage está lleno o bloqueado
+    }
+  }
+
+  function renderOutputBindingsList() {
+    if (!dom.outputBindingsList) return;
+    const entries = Object.values(state.outputBindings || {});
+    dom.outputBindingsList.innerHTML = '';
+
+    entries.forEach((entry) => {
+      const row = document.createElement('div');
+      row.className = 'saved-profile-item';
+
+      const meta = document.createElement('div');
+      meta.className = 'saved-profile-meta';
+      const title = document.createElement('span');
+      title.className = 'saved-profile-name';
+      title.textContent = entry.label;
+      const sub = document.createElement('span');
+      sub.className = 'saved-profile-sub';
+      sub.textContent = `Perfil vinculado: ${entry.speakerName}`;
+      meta.appendChild(title);
+      meta.appendChild(sub);
+
+      const removeBtn = document.createElement('button');
+      removeBtn.type = 'button';
+      removeBtn.className = 'btn-ghost btn-compact';
+      removeBtn.textContent = 'Quitar';
+      removeBtn.setAttribute('aria-label', `Quitar vínculo de ${entry.label}`);
+      removeBtn.addEventListener('click', () => {
+        delete state.outputBindings[entry.key];
+        saveOutputBindings();
+        renderOutputBindingsList();
+      });
+
+      row.appendChild(meta);
+      row.appendChild(removeBtn);
+      dom.outputBindingsList.appendChild(row);
+    });
+  }
+
+  /* Importador AutoEQ / REW (.txt) */
+  async function handleAutoEqImportFile(file) {
+    if (!AutoEqParser) return;
+    try {
+      const text = await file.text();
+      const result = AutoEqParser.parseAutoEqAndProject(text, EqCalc.ISO_BANDS_HZ);
+      if (!result.valid) {
+        if (dom.autoEqFeedback) {
+          dom.autoEqFeedback.hidden = false;
+          dom.autoEqFeedback.textContent = result.error || 'No se pudo leer la curva AutoEQ / REW.';
+        }
+        return;
+      }
+
+      state.userBandOffsets = result.bands10.slice();
+      recalculateAndApplyDsp();
+
+      if (dom.autoEqFeedback) {
+        const preampInfo = Number.isFinite(result.preampDb)
+          ? `Preamp del archivo: ${result.preampDb.toFixed(1)} dB · `
+          : '';
+        dom.autoEqFeedback.hidden = false;
+        dom.autoEqFeedback.textContent = `Curva "${file.name}" importada (${result.filterCount} filtros). ${preampInfo}Pre-Ganancia segura recalculada en ${state.currentDsp.preGainDb.toFixed(1)} dB.`;
+      }
+    } catch (_) {
+      if (dom.autoEqFeedback) {
+        dom.autoEqFeedback.hidden = false;
+        dom.autoEqFeedback.textContent = 'No se pudo leer el archivo .txt seleccionado.';
+      }
+    }
   }
 
   document.addEventListener('DOMContentLoaded', bootstrap);

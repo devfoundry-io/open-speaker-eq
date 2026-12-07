@@ -333,6 +333,15 @@
     const safeLoudnessPct = clamp(Number(opts.safeLoudnessPct) || 0, 0, 100);
     const safeLoudnessGainDb = roundToHalfDb((safeLoudnessPct / 100) * 5.0);
 
+    // 8d. Graves Psicoacústicos (síntesis de 2.º y 3.er armónico en 110–280 Hz fuera del hilo principal)
+    const psychoBassPct = clamp(Number(opts.psychoBassPct) || 0, 0, 100);
+    const psychoBassMix = Number(((psychoBassPct / 100) * 0.52).toFixed(3));
+    const psychoBassLowHz = Math.max(50, Math.min(68, Math.round(fMin * 0.56)));
+    const psychoBassHighHz = Math.max(110, Math.min(130, Math.round(fMin * 1.15)));
+    const psychoBassHeadroomDb = psychoBassPct > 0
+      ? roundToHalfDb((psychoBassPct / 100) * 3.0)
+      : 0;
+
     // Tono fino opcional (shelves legacy para compatibilidad con perfiles guardados)
     const bassShelfDb = clamp(Number(opts.bassDb) || 0, -6, 6);
     const trebleShelfDb = clamp(Number(opts.trebleDb) || 0, -6, 6);
@@ -352,9 +361,15 @@
 
     const combinedGains = finalGains.map((g, i) => clamp(roundToHalfDb(g + effectBandOffsets[i]), -12, 12));
 
-    // 9. Pre-Ganancia segura anti-clipping (incluye Safe Bass Boost, Claridad Vocal y shelves positivos)
+    // 9. Pre-Ganancia segura anti-clipping (incluye Safe Bass Boost, Graves Psicoacústicos, Claridad Vocal y shelves)
     let maxBandBoost = Math.max(0, ...finalGains);
-    if (safeBassGainDb > 0 || vocalClarityBoostDb > 0 || bassShelfDb > 0 || trebleShelfDb > 0) {
+    if (
+      safeBassGainDb > 0 ||
+      vocalClarityBoostDb > 0 ||
+      psychoBassHeadroomDb > 0 ||
+      bassShelfDb > 0 ||
+      trebleShelfDb > 0
+    ) {
       let peakAtSafeBass = safeBassGainDb;
       let nearestIdx = 0;
       let minBassDist = Infinity;
@@ -367,6 +382,9 @@
       });
       peakAtSafeBass += Math.max(0, finalGains[nearestIdx] || 0) + Math.max(0, bassShelfDb);
 
+      const peakAtPsychoBass = psychoBassHeadroomDb > 0
+        ? psychoBassHeadroomDb + Math.max(0, combinedGains[2] || 0, combinedGains[3] || 0)
+        : 0;
       const peakAtVocal = vocalClarityBoostDb + Math.max(0, finalGains[5] || 0, finalGains[6] || 0);
       const peakAtShelfLow = Math.max(0, bassShelfDb) + Math.max(0, finalGains[1] || 0, finalGains[2] || 0);
       const peakAtShelfHigh = Math.max(0, trebleShelfDb) + Math.max(0, finalGains[8] || 0, finalGains[9] || 0);
@@ -375,6 +393,7 @@
         maxBandBoost,
         ...combinedGains,
         peakAtSafeBass,
+        peakAtPsychoBass,
         peakAtVocal,
         peakAtShelfLow,
         peakAtShelfHigh
@@ -420,6 +439,14 @@
         vocalClarityCutDb,
         safeLoudnessPct,
         safeLoudnessGainDb
+      },
+      psychoBass: {
+        pct: psychoBassPct,
+        mix: psychoBassMix,
+        lowHz: psychoBassLowHz,
+        highHz: psychoBassHighHz,
+        fMinHz: fMin,
+        headroomDb: psychoBassHeadroomDb
       },
       preGainDb,
       preGainLinear,

@@ -6,6 +6,7 @@ import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
 const EqCalc = require('../web-pwa/js/eqCalculator.js');
+const AutoEqParser = require('../web-pwa/js/autoEqParser.js');
 
 const speakersDb = JSON.parse(
   fs.readFileSync(path.resolve(process.cwd(), 'data/speakers.json'), 'utf-8')
@@ -223,16 +224,62 @@ test('PWA manifest and icons directory have valid PNG/ICO assets and no stale SV
   assert.ok(iconsDirFiles.includes('apple-touch-icon.png'));
 });
 
-test('Service Worker v7 precaches manifest, desktopBridge, and speakers catalog and supports SKIP_WAITING', () => {
+test('Service Worker v8 precaches manifest, psychoBassWorklet, autoEqParser, desktopBridge, and speakers catalog and supports SKIP_WAITING', () => {
   const swContent = fs.readFileSync(path.resolve(process.cwd(), 'web-pwa/sw.js'), 'utf-8');
-  assert.match(swContent, /openspeaker-eq-v7/);
+  assert.match(swContent, /openspeaker-eq-v8/);
+  assert.match(swContent, /\.\/js\/psychoBassWorklet\.js/);
+  assert.match(swContent, /\.\/js\/autoEqParser\.js/);
   assert.match(swContent, /\.\/js\/desktopBridge\.js/);
   assert.match(swContent, /\.\/manifest\.json/);
   assert.match(swContent, /\.\/data\/speakers\.json/);
   assert.match(swContent, /SKIP_WAITING/);
 });
 
-test('web-pwa/index.html and root index.html stay synced with clean header status and custom Spanish file picker', () => {
+test('Psychoacoustic bass computes safe negative Pre-Gain headroom without mutating dsp.effects', () => {
+  const compact = EqCalc.EMBEDDED_SPEAKERS[0];
+  const base = EqCalc.calculateDspProfile(compact, { presetId: 'flat_target', psychoBassPct: 0 });
+  const boosted = EqCalc.calculateDspProfile(compact, { presetId: 'flat_target', psychoBassPct: 100 });
+
+  assert.equal(base.psychoBass.pct, 0);
+  assert.equal(base.psychoBass.headroomDb, 0);
+  assert.equal(boosted.psychoBass.pct, 100);
+  assert.equal(boosted.psychoBass.headroomDb, 3.0);
+  assert.ok(boosted.psychoBass.lowHz >= 50 && boosted.psychoBass.lowHz <= 68);
+  assert.ok(boosted.psychoBass.highHz >= 110 && boosted.psychoBass.highHz <= 130);
+  assert.ok(boosted.preGainDb < base.preGainDb, 'Psychoacoustic bass must reduce Pre-Gain safely');
+});
+
+test('AutoEQ / REW parser parses PK/LS/HS filters, skips OFF filters, handles comma decimals, and projects 10 ISO bands within [-12, 12]', () => {
+  const sampleTxt = [
+    'Preamp: -5,4 dB',
+    '# Comentario de prueba',
+    'Filter 1: ON PK Fc 125 Hz Gain 4.5 dB Q 1.41',
+    'Filter 2: ON PK Fc 250 Hz Gain -3.5 dB Q 1.80',
+    'Filter 3: OFF PK Fc 1000 Hz Gain 9.0 dB Q 1.00',
+    'Filter 4: ON HSC Fc 8000 Hz Gain 3.0 dB Q 0.70'
+  ].join('\n');
+
+  const res = AutoEqParser.parseAutoEqAndProject(sampleTxt, EqCalc.ISO_BANDS_HZ);
+  assert.equal(res.valid, true);
+  assert.equal(res.filterCount, 3);
+  assert.equal(res.skippedDisabled, 1);
+  assert.ok(Math.abs((res.preampDb ?? 0) - (-5.4)) < 1e-6);
+  assert.equal(res.bands10.length, 10);
+  assert.ok(res.bands10[2] >= 3.5, `Expected 125 Hz boost, got ${res.bands10[2]}`);
+  assert.ok(res.bands10[3] <= -2.5, `Expected 250 Hz cut, got ${res.bands10[3]}`);
+  assert.ok(res.bands10[8] >= 1.5, `Expected 8 kHz boost, got ${res.bands10[8]}`);
+  for (const g of res.bands10) {
+    assert.ok(g >= -12 && g <= 12);
+  }
+
+  const dsp = EqCalc.calculateDspProfile(EqCalc.EMBEDDED_SPEAKERS[0], {
+    presetId: 'flat_target',
+    userOffsetsDb: res.bands10
+  });
+  assert.ok(dsp.preGainDb <= -5.0);
+});
+
+test('web-pwa/index.html and root index.html stay synced with clean header status and all 7 new feature controls', () => {
   const pwaHtml = fs.readFileSync(path.resolve(process.cwd(), 'web-pwa/index.html'), 'utf-8');
   const rootHtml = fs.readFileSync(path.resolve(process.cwd(), 'index.html'), 'utf-8');
 
@@ -241,9 +288,37 @@ test('web-pwa/index.html and root index.html stay synced with clean header statu
     'abToggleBtn',
     'installPwaBtn',
     'offlineBanner',
+    'shortcutFeedbackBanner',
+    'playlistDropZone',
     'audioFileInput',
+    'audioFolderInput',
     'audioFileNameLabel',
     'playerErrorBox',
+    'prevTrackBtn',
+    'nextTrackBtn',
+    'repeatPlaylistBtn',
+    'shufflePlaylistBtn',
+    'clearPlaylistBtn',
+    'playlistQueueSection',
+    'playlistQueueList',
+    'autoEqFileInput',
+    'autoEqImportBtn',
+    'autoEqFeedback',
+    'psychoBassSlider',
+    'psychoBassValue',
+    'psychoBassMeta',
+    'perfContextState',
+    'perfSampleRate',
+    'perfBaseLatency',
+    'perfWorkletState',
+    'lightModeToggle',
+    'perfJankAlert',
+    'enableLightModeNowBtn',
+    'detectedOutputLabel',
+    'audioOutputSelect',
+    'refreshAudioDevicesBtn',
+    'bindOutputSpeakerBtn',
+    'outputBindingsList',
     'manualSuccess',
     'saveProfileFeedback'
   ];
@@ -252,6 +327,8 @@ test('web-pwa/index.html and root index.html stay synced with clean header statu
     assert.match(html, /<title>Open Speaker EQ<\/title>/);
     assert.equal(html.includes('topStatusPill'), false, 'Legacy #topStatusPill must be removed');
     assert.equal(/icons\/[^"']+\.svg/i.test(html), false, 'Legacy SVG icon links must be removed');
+    assert.equal(fs.existsSync(path.resolve(process.cwd(), 'web-pwa/js/psychoBassWorklet.js')), true);
+    assert.equal(fs.existsSync(path.resolve(process.cwd(), 'web-pwa/js/autoEqParser.js')), true);
     for (const id of requiredIds) {
       assert.equal(html.includes(`id="${id}"`), true, `Missing required element id="${id}"`);
     }

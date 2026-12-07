@@ -55,6 +55,7 @@
     <div id="offlineBanner" class="offline-banner" role="status" hidden>
       Sin conexión a internet: funcionando con los archivos guardados en caché local.
     </div>
+    <div id="shortcutFeedbackBanner" class="shortcut-banner" role="status" aria-live="polite" hidden></div>
 
     <!-- Navegación en escritorio (en móvil pasa a barra inferior fija) -->
     <nav class="tab-nav" aria-label="Navegación principal">
@@ -216,19 +217,34 @@
             </p>
 
             <div class="field-group">
-              <span class="field-label">Cargar archivo de audio (MP3, WAV, FLAC)</span>
-              <div class="file-picker-row">
-                <input
-                  id="audioFileInput"
-                  type="file"
-                  class="sr-only"
-                  accept=".mp3,.wav,.flac,audio/mpeg,audio/wav,audio/flac,audio/*"
-                >
-                <label for="audioFileInput" class="btn-secondary file-picker-btn" tabindex="0">
-                  <svg class="btn-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 16h6v-6h4l-7-7-7 7h4v6zm-4 2h14v2H5v-2z"/></svg>
-                  <span>Seleccionar archivo</span>
-                </label>
-                <span id="audioFileNameLabel" class="file-picker-name">Ningún archivo seleccionado</span>
+              <span class="field-label">Cargar archivo(s) o carpeta de audio (MP3, WAV, FLAC)</span>
+              <div id="playlistDropZone" class="drop-zone">
+                <div class="file-picker-actions">
+                  <input
+                    id="audioFileInput"
+                    type="file"
+                    class="sr-only"
+                    multiple
+                    accept=".mp3,.wav,.flac,.ogg,.m4a,.aac,.opus,audio/mpeg,audio/wav,audio/flac,audio/*"
+                  >
+                  <label for="audioFileInput" class="btn-secondary file-picker-btn" tabindex="0">
+                    <svg class="btn-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 16h6v-6h4l-7-7-7 7h4v6zm-4 2h14v2H5v-2z"/></svg>
+                    <span>Seleccionar archivo(s)</span>
+                  </label>
+                  <input
+                    id="audioFolderInput"
+                    type="file"
+                    class="sr-only"
+                    webkitdirectory
+                    directory
+                    multiple
+                  >
+                  <label id="audioFolderPickerLabel" for="audioFolderInput" class="btn-ghost file-picker-btn" tabindex="0">
+                    <span>Cargar carpeta</span>
+                  </label>
+                  <span id="audioFileNameLabel" class="file-picker-name">Ningún archivo seleccionado</span>
+                </div>
+                <p class="drop-zone-hint">Arrastra aquí varios archivos de audio o elige una carpeta completa.</p>
               </div>
             </div>
 
@@ -250,6 +266,21 @@
             <div class="field-group">
               <label for="trackSeekSlider" class="sr-only">Progreso de reproducción</label>
               <input id="trackSeekSlider" type="range" class="horizontal-slider" min="0" max="100" step="0.5" value="0" disabled>
+            </div>
+
+            <div class="playlist-controls-row" role="group" aria-label="Controles de lista de reproducción">
+              <button id="prevTrackBtn" type="button" class="btn-secondary btn-compact" disabled>Anterior</button>
+              <button id="nextTrackBtn" type="button" class="btn-secondary btn-compact" disabled>Siguiente</button>
+              <button id="repeatPlaylistBtn" type="button" class="btn-ghost btn-compact" aria-pressed="false">Repetir</button>
+              <button id="shufflePlaylistBtn" type="button" class="btn-ghost btn-compact" aria-pressed="false">Aleatorio</button>
+              <button id="clearPlaylistBtn" type="button" class="btn-ghost btn-compact" hidden>Vaciar</button>
+            </div>
+
+            <div id="playlistQueueSection" class="playlist-queue-box" hidden>
+              <div class="playlist-queue-header">
+                <span class="field-label">Cola de reproducción (<span id="playlistCountLabel" class="tabular">0</span>)</span>
+              </div>
+              <div id="playlistQueueList" class="playlist-queue-list" aria-live="polite"></div>
             </div>
 
             <div class="divider"></div>
@@ -386,9 +417,13 @@
         <div class="card-header-row card-header-wrap">
           <div>
             <h2 class="section-title">10 Bandas ISO (31 Hz – 16 kHz)</h2>
-            <p class="help-text eq-hint-text">Toca o arrastra cada banda; doble toque para restablecer la banda.</p>
+            <p class="help-text eq-hint-text">Toca, arrastra o usa la rueda del ratón para ajuste fino (0.5 dB); doble toque para restablecer.</p>
           </div>
           <div class="inline-actions">
+            <input id="autoEqFileInput" type="file" class="sr-only" accept=".txt,text/plain">
+            <button id="autoEqImportBtn" type="button" class="btn-secondary btn-compact">
+              Importar curva AutoEQ / REW (.txt)
+            </button>
             <button id="resetBandsBtn" type="button" class="btn-ghost btn-compact">
               Restablecer
             </button>
@@ -398,6 +433,7 @@
             </button>
           </div>
         </div>
+        <div id="autoEqFeedback" class="info-box" role="status" aria-live="polite" hidden></div>
         <div id="eqSlidersGrid" class="eq-faders-grid" role="group" aria-label="Controles de ganancia por banda"></div>
       </article>
 
@@ -458,6 +494,17 @@
               <span id="safeBassBoostValue" class="effect-value tabular">0%</span>
             </div>
             <input id="safeBassBoostSlider" type="range" class="horizontal-slider" min="0" max="100" step="5" value="0">
+          </div>
+
+          <div class="effect-control-card">
+            <div class="shelf-header">
+              <div>
+                <label for="psychoBassSlider" class="effect-title">Graves Psicoacústicos (Armónicos)</label>
+                <p id="psychoBassMeta" class="effect-sub tabular">Armónicos 110–280 Hz (sub 56–115 Hz) · Listo (AudioWorklet)</p>
+              </div>
+              <span id="psychoBassValue" class="effect-value tabular">0%</span>
+            </div>
+            <input id="psychoBassSlider" type="range" class="horizontal-slider" min="0" max="100" step="5" value="0">
           </div>
 
           <div class="effect-control-card">
@@ -586,12 +633,80 @@
 
         <div class="stack-col">
           <article class="card">
-            <h2 class="section-title">Transparencia y Alcance en PC</h2>
+            <span class="eyebrow">Estabilidad y Recursos</span>
+            <h2 class="section-title">Monitor de Rendimiento DSP</h2>
+            <div class="telemetry-grid-compact">
+              <div class="telemetry-cell">
+                <span class="telemetry-label">Estado AudioContext</span>
+                <strong id="perfContextState" class="telemetry-value tabular">En espera</strong>
+              </div>
+              <div class="telemetry-cell">
+                <span class="telemetry-label">Frecuencia de muestreo</span>
+                <strong id="perfSampleRate" class="telemetry-value tabular">—</strong>
+              </div>
+              <div class="telemetry-cell">
+                <span class="telemetry-label">Latencia base</span>
+                <strong id="perfBaseLatency" class="telemetry-value tabular">—</strong>
+              </div>
+              <div class="telemetry-cell">
+                <span class="telemetry-label">Procesador psicoacústico</span>
+                <strong id="perfWorkletState" class="telemetry-value tabular">Listo</strong>
+              </div>
+            </div>
+
+            <div class="protection-switch-card">
+              <div>
+                <label for="lightModeToggle" class="effect-title">Modo Ligero (desactivar animación de espectro)</label>
+                <p class="effect-sub">Pausa el refresco continuo del medidor VU para reducir uso de CPU/RAM.</p>
+              </div>
+              <input id="lightModeToggle" type="checkbox" class="toggle-switch">
+            </div>
+
+            <div id="perfJankAlert" class="jank-alert-box" role="status" hidden>
+              <span>Se detectaron retrasos sostenidos en el hilo principal.</span>
+              <button id="enableLightModeNowBtn" type="button" class="btn-secondary btn-compact">
+                Activar Modo Ligero
+              </button>
+            </div>
+          </article>
+
+          <article class="card">
+            <span class="eyebrow">Perfiles por Hardware</span>
+            <h2 class="section-title">Detección de Salida de Audio</h2>
+            <p class="help-text">
+              Detecta la salida de audio activa del navegador y vincúlala al perfil de bocina actual para cargarlo automáticamente al reconectarla.
+            </p>
+            <div class="telemetry-cell output-device-cell">
+              <span class="telemetry-label">Salida detectada</span>
+              <strong id="detectedOutputLabel" class="telemetry-value">Salida predeterminada del sistema</strong>
+            </div>
+            <div class="field-group">
+              <label for="audioOutputSelect" class="field-label">Dispositivo de salida</label>
+              <select id="audioOutputSelect" class="select-input">
+                <option value="default">Predeterminada del sistema</option>
+              </select>
+            </div>
+            <div class="inline-actions">
+              <button id="refreshAudioDevicesBtn" type="button" class="btn-secondary btn-compact">Detectar salidas</button>
+              <button id="bindOutputSpeakerBtn" type="button" class="btn-primary btn-compact">Vincular al perfil actual</button>
+            </div>
+            <p id="outputBindFeedback" class="help-text" aria-live="polite"></p>
+            <div id="outputBindingsList" class="saved-profiles-list"></div>
+          </article>
+
+          <article class="card">
+            <h2 class="section-title">Transparencia y Atajos de Teclado</h2>
             <ul class="transparency-list">
               <li><strong>Procesamiento previo al envío:</strong> Las bocinas Bluetooth genéricas no permiten reprogramar su chip interno; la app optimiza la señal antes de enviarla por Bluetooth, USB o cable AUX.</li>
               <li><strong>Pestañas vs. sistema completo:</strong> En la página web se procesa audio local; para ecualizar pestañas como YouTube o Spotify Web instala la <strong>Extensión Multi-Navegador</strong> (Chromium y Firefox/Safari), y para juegos o apps de escritorio usa el puente <strong>Equalizer APO / EasyEffects / CamillaDSP</strong>.</li>
               <li><strong>Potencia PMPO ignorada:</strong> Todas las fórmulas de protección y ganancia trabajan únicamente sobre vatios RMS reales o estimados.</li>
             </ul>
+            <div class="shortcuts-legend" aria-label="Atajos de teclado disponibles">
+              <span class="shortcut-key-item"><kbd>Espacio</kbd> Reproducir/Pausar</span>
+              <span class="shortcut-key-item"><kbd>B</kbd> Bypass A/B</span>
+              <span class="shortcut-key-item"><kbd>←</kbd>/<kbd>→</kbd> -5s / +5s</span>
+              <span class="shortcut-key-item"><kbd>R</kbd> Restablecer EQ</span>
+            </div>
           </article>
 
           <article class="card">
@@ -656,6 +771,7 @@
   </dialog>
 
   <script src="./js/eqCalculator.js"></script>
+  <script src="./js/autoEqParser.js"></script>
   <script src="./js/audioEngine.js"></script>
   <script src="./js/micCalibrator.js"></script>
   <script src="./js/desktopBridge.js"></script>

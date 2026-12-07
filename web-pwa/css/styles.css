@@ -1303,3 +1303,185 @@ button:disabled {
   }
 }
 
+/* Barra inline de atajos y confirmaciones sin diálogos bloqueantes */
+.shortcut-banner {
+  margin-bottom: 14px;
+  padding: 10px 14px;
+  border-radius: var(--radius-control);
+  background-color: rgba(56, 189, 248, 0.12);
+  border: 1px solid rgba(56, 189, 248, 0.42);
+  color: var(--accent-cyan-hover);
+  font-size: 0.84rem;
+  font-weight: 600;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.shortcut-banner.is-warn {
+  background-color: var(--state-amber-bg);
+  border-color: rgba(245, 158, 11, 0.5);
+  color: #FDE68A;
+}
+
+/* Zona Drag & Drop y Cola de Reproducción Continua */
+.drop-zone {
+  padding: 12px;
+  background-color: var(--bg-control);
+  border: 1px dashed var(--border-card);
+  border-radius: var(--radius-control);
+  transition: border-color 0.16s ease, background-color 0.16s ease;
+}
+
+.drop-zone.is-dragover {
+  border-color: var(--accent-cyan);
+  background-color: rgba(56, 189, 248, 0.08);
+}
+
+.file-picker-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.drop-zone-hint {
+  margin: 8px 0 0;
+  font-size: 0.78rem;
+  color: var(--text-muted);
+}
+
+.playlist-controls-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.playlist-controls-row .btn-secondary.is-active,
+.playlist-controls-row .btn-ghost.is-active {
+  border-color: var(--accent-cyan);
+  color: var(--accent-cyan-hover);
+  background-color: rgba(56, 189, 248, 0.12);
+}
+
+.playlist-queue-box {
+  margin-top: 8px;
+  padding: 10px;
+  background-color: var(--bg-control);
+  border: 1px solid var(--border-card);
+  border-radius: var(--radius-control);
+}
+
+.playlist-queue-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.playlist-queue-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 196px;
+  overflow-y: auto;
+}
+
+.playlist-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background-color: rgba(22, 32, 50, 0.65);
+}
+
+.playlist-item.is-current {
+  border-color: rgba(56, 189, 248, 0.45);
+  background-color: rgba(56, 189, 248, 0.12);
+}
+
+.playlist-select-btn {
+  flex: 1;
+  min-width: 0;
+  min-height: 36px;
+  padding: 4px 6px;
+  justify-content: flex-start;
+  text-align: left;
+  background: transparent;
+  border: none;
+  color: var(--text-primary);
+  font-size: 0.82rem;
+  font-weight: 500;
+}
+
+.playlist-select-btn span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.playlist-remove-btn {
+  min-height: 36px;
+  min-width: 36px;
+  padding: 4px 8px;
+  font-size: 0.78rem;
+  flex-shrink: 0;
+}
+
+/* Monitor de Rendimiento DSP y Vinculación de Salida */
+.telemetry-grid-compact {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.jank-alert-box {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: var(--radius-control);
+  background-color: var(--state-amber-bg);
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  color: #FDE68A;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 0.82rem;
+}
+
+.shortcuts-legend {
+  margin-top: 10px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.shortcut-key-item {
+  font-size: 0.78rem;
+  color: var(--text-secondary);
+  background-color: var(--bg-control);
+  border: 1px solid var(--border-card);
+  border-radius: 8px;
+  padding: 4px 8px;
+}
+
+.shortcut-key-item kbd {
+  font-family: var(--font-mono);
+  font-weight: 700;
+  color: var(--accent-cyan-hover);
+}
+
+.output-device-cell {
+  margin-top: 10px;
+  margin-bottom: 10px;
+}

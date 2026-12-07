@@ -26,6 +26,8 @@
       this.trebleDb = 0;
       this.stereoWidthPct = 100;
       this.bassBoostPct = 0;
+      this.psychoBassPct = 0;
+      this.psychoBassFMinHz = 100;
       this.vocalClarityPct = 0;
       this.safeLoudnessPct = 0;
       this.currentDsp = null;
@@ -43,6 +45,14 @@
       this.vocalBoostFilter = null;
       this.bassShelf = null;
       this.trebleShelf = null;
+
+      // Graves psicoacústicos (AudioWorklet con fallback transparente en file://)
+      this.psychoStageIn = null;
+      this.psychoStageOut = null;
+      this.psychoBypassGain = null;
+      this.psychoWorkletNode = null;
+      this.psychoWorkletStatus = 'idle'; // 'idle' | 'loading' | 'active' | 'fallback-file' | 'unsupported'
+      this.workletStatusListeners = [];
 
       // Nivelador Seguro (Safe Loudness)
       this.loudnessCompressor = null;
@@ -155,6 +165,14 @@
       this.trebleShelf.frequency.value = 6000;
       this.trebleShelf.gain.value = this.trebleDb;
 
+      // 4b. Etapa de Graves Psicoacústicos (bypass transparente por defecto mientras carga o en file://)
+      this.psychoStageIn = this.ctx.createGain();
+      this.psychoStageIn.gain.value = 1.0;
+      this.psychoStageOut = this.ctx.createGain();
+      this.psychoStageOut.gain.value = 1.0;
+      this.psychoBypassGain = this.ctx.createGain();
+      this.psychoBypassGain.gain.value = 1.0;
+
       // 5. Volumen Inteligente / Nivelador (compresor suave + makeup gain <= +5 dB antes del limitador)
       this.loudnessCompressor = this.ctx.createDynamicsCompressor();
       this.loudnessCompressor.threshold.value = -22;
@@ -225,8 +243,11 @@
       this.vocalBoostFilter.connect(this.bassShelf);
       this.bassShelf.connect(this.trebleShelf);
 
-      // Nivelador -> Mid-Side -> Compensación -> Limitador -> Salida
-      this.trebleShelf.connect(this.loudnessCompressor);
+      // Graves Psicoacústicos -> Nivelador -> Mid-Side -> Compensación -> Limitador -> Salida
+      this.trebleShelf.connect(this.psychoStageIn);
+      this.psychoStageIn.connect(this.psychoBypassGain);
+      this.psychoBypassGain.connect(this.psychoStageOut);
+      this.psychoStageOut.connect(this.loudnessCompressor);
       this.loudnessCompressor.connect(this.loudnessMakeupGain);
       this.loudnessMakeupGain.connect(this.msSplitter);
 
@@ -252,12 +273,90 @@
       this.outputAnalyser.connect(this.ctx.destination);
 
       this.isInitialized = true;
+      this.initPsychoBassWorklet();
 
       if (this.currentDsp) {
         this.applyDspProfile(this.currentDsp);
       }
 
       return this.ctx;
+    }
+
+    onWorkletStatusChange(listener) {
+      if (typeof listener === 'function') {
+        this.workletStatusListeners.push(listener);
+      }
+    }
+
+    notifyWorkletStatus(status) {
+      this.psychoWorkletStatus = status;
+      for (const fn of this.workletStatusListeners) {
+        try {
+          fn(status);
+        } catch (_) {
+          // Ignorar errores en listeners de UI
+        }
+      }
+    }
+
+    async initPsychoBassWorklet() {
+      if (!this.ctx) return;
+
+      // En file:// Chrome/Edge/Firefox bloquean audioWorklet.addModule() por CORS: bypass transparente
+      if (typeof window !== 'undefined' && window.location && window.location.protocol === 'file:') {
+        this.notifyWorkletStatus('fallback-file');
+        return;
+      }
+
+      if (!this.ctx.audioWorklet || typeof AudioWorkletNode === 'undefined') {
+        this.notifyWorkletStatus('unsupported');
+        return;
+      }
+
+      this.notifyWorkletStatus('loading');
+      try {
+        const moduleUrl = resolveWorkletModuleUrl();
+        await this.ctx.audioWorklet.addModule(moduleUrl);
+
+        if (!this.ctx || !this.psychoStageIn || !this.psychoStageOut) {
+          return;
+        }
+
+        const node = new AudioWorkletNode(this.ctx, 'psycho-bass-processor', {
+          numberOfInputs: 1,
+          numberOfOutputs: 1,
+          outputChannelCount: [2]
+        });
+
+        this.psychoStageIn.connect(node);
+        node.connect(this.psychoStageOut);
+
+        const now = this.ctx.currentTime;
+        this.psychoBypassGain.gain.setTargetAtTime(0.0, now, 0.015);
+        this.psychoWorkletNode = node;
+        this.updatePsychoWorkletParams();
+        this.notifyWorkletStatus('active');
+      } catch (_) {
+        // Respaldo transparente si el módulo worklet no puede cargarse
+        if (this.psychoBypassGain && this.ctx) {
+          this.psychoBypassGain.gain.setTargetAtTime(1.0, this.ctx.currentTime, 0.01);
+        }
+        this.notifyWorkletStatus('unsupported');
+      }
+    }
+
+    updatePsychoWorkletParams() {
+      if (!this.psychoWorkletNode || !this.ctx) return;
+      const now = this.ctx.currentTime;
+      const intensityParam = this.psychoWorkletNode.parameters.get('intensity');
+      const fMinParam = this.psychoWorkletNode.parameters.get('fMin');
+
+      if (intensityParam) {
+        intensityParam.setTargetAtTime(Math.max(0, Math.min(1, this.psychoBassPct / 100)), now, 0.02);
+      }
+      if (fMinParam) {
+        fMinParam.setTargetAtTime(Math.max(30, Math.min(300, this.psychoBassFMinHz || 100)), now, 0.02);
+      }
     }
 
     async ensureRunning() {
@@ -295,6 +394,16 @@
       audioEl.src = this.currentObjectUrl;
       audioEl.load();
       return this.currentObjectUrl;
+    }
+
+    loadTrackObjectUrl(objectUrl, audioEl) {
+      this.init();
+      if (!this.mediaElementSource) {
+        this.attachAudioElement(audioEl);
+      }
+      audioEl.src = objectUrl;
+      audioEl.load();
+      return objectUrl;
     }
 
     applyDspProfile(dsp) {
@@ -351,6 +460,13 @@
       this.limiter.attack.setTargetAtTime(dsp.limiter.attackSec, now, tau);
       this.limiter.release.setTargetAtTime(dsp.limiter.releaseSec, now, tau);
       this.limiter.knee.setTargetAtTime(dsp.limiter.kneeDb, now, tau);
+
+      // Graves Psicoacústicos (AudioWorklet)
+      if (dsp.psychoBass) {
+        this.psychoBassPct = Number(dsp.psychoBass.pct) || 0;
+        this.psychoBassFMinHz = Number(dsp.psychoBass.fMinHz) || 100;
+        this.updatePsychoWorkletParams();
+      }
     }
 
     setBypass(bypassed) {
@@ -400,6 +516,40 @@
         now,
         0.02
       );
+    }
+
+    setPsychoBass(pct, fMinHz) {
+      this.psychoBassPct = Math.max(0, Math.min(100, Number(pct) || 0));
+      if (Number.isFinite(Number(fMinHz))) {
+        this.psychoBassFMinHz = Math.max(30, Math.min(300, Number(fMinHz)));
+      }
+      this.updatePsychoWorkletParams();
+    }
+
+    getContextPerformanceStats() {
+      const workletStatus = (typeof window !== 'undefined' && window.location && window.location.protocol === 'file:')
+        ? 'fallback-file'
+        : this.psychoWorkletStatus;
+
+      if (!this.ctx) {
+        return {
+          initialized: false,
+          state: 'uninitialized',
+          sampleRate: 0,
+          baseLatencyMs: null,
+          outputLatencyMs: null,
+          psychoWorkletStatus: workletStatus
+        };
+      }
+
+      return {
+        initialized: true,
+        state: this.ctx.state || 'running',
+        sampleRate: this.ctx.sampleRate || 0,
+        baseLatencyMs: Number.isFinite(this.ctx.baseLatency) ? this.ctx.baseLatency * 1000 : null,
+        outputLatencyMs: Number.isFinite(this.ctx.outputLatency) ? this.ctx.outputLatency * 1000 : null,
+        psychoWorkletStatus: workletStatus
+      };
     }
 
     /**
@@ -651,6 +801,19 @@
 
       return totalDb;
     }
+  }
+
+  function resolveWorkletModuleUrl() {
+    if (typeof document !== 'undefined') {
+      const scripts = document.querySelectorAll('script[src]');
+      for (const script of scripts) {
+        const src = script.getAttribute('src') || '';
+        if (src.includes('audioEngine.js')) {
+          return src.replace(/audioEngine\.js(?:\?.*)?$/, 'psychoBassWorklet.js');
+        }
+      }
+    }
+    return './js/psychoBassWorklet.js';
   }
 
   function computeStereoCompensationGain(widthPct) {

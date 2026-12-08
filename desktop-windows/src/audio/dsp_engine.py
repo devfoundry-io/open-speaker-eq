@@ -207,6 +207,48 @@ def _generate_pink_noise_stereo(num_frames: int, seed: int = 42) -> Any:
     return np.clip(pink, -0.95, 0.95).astype(np.float32)
 
 
+def _build_candidate_rates(
+    default_rate: int,
+    *,
+    is_input: bool,
+    in_rate: int | None = None,
+) -> list[int]:
+    """
+    Construye la lista ordenada y sin duplicados de frecuencias candidatas:
+      - Salida física con defaultSampleRate > 96000 Hz:
+          [in_rate, 48000, 44100, defaultSampleRate, 96000]
+      - Salida física normal:
+          [defaultSampleRate, in_rate, 48000, 44100, 96000]
+      - Entrada / Loopback:
+          [defaultSampleRate, 48000, 44100]
+    """
+    safe_default = int(round(float(default_rate))) if default_rate and default_rate > 0 else 48000
+    safe_in = int(round(float(in_rate))) if in_rate and in_rate > 0 else None
+
+    if is_input:
+        raw_rates: list[int | None] = [safe_default, 48000, 44100]
+    elif safe_default > 96000:
+        raw_rates = [safe_in, 48000, 44100, safe_default, 96000]
+    else:
+        raw_rates = [safe_default, safe_in, 48000, 44100, 96000]
+
+    ordered: list[int] = []
+    for r in raw_rates:
+        if r is not None and r > 0 and r not in ordered:
+            ordered.append(r)
+    return ordered or [48000, 44100]
+
+
+def _build_candidate_channels(channels: int) -> list[int]:
+    """Construye la lista ordenada y sin duplicados de canales candidatos ([orig, 2, 1])."""
+    orig = max(1, int(channels or 2))
+    ordered: list[int] = []
+    for ch in (orig, 2, 1):
+        if ch > 0 and ch not in ordered:
+            ordered.append(ch)
+    return ordered or [2, 1]
+
+
 def _open_stream_with_fallback(
     pa: Any,
     *,
@@ -216,47 +258,65 @@ def _open_stream_with_fallback(
     is_input: bool,
     frames_per_buffer: int,
     stream_callback: Callable[..., Any] | None = None,
-) -> tuple[Any, str, bool]:
+    in_rate: int | None = None,
+) -> tuple[Any, int, int, str]:
     """
-    Intenta abrir el stream WASAPI en paFloat32; si el controlador lo rechaza,
-    hace fallback automático a paInt16. Devuelve (stream, nombre_formato, es_float32).
+    Negocia automáticamente (rate, channels, sample_format) al abrir el stream WASAPI.
+    Captura OSError (-9997 Invalid sample rate, -9998 Invalid number of channels,
+    -9999 Unanticipated host error, etc.) y prueba la siguiente combinación candidata.
+
+    Devuelve (stream, actual_rate, actual_channels, actual_format).
     """
-    candidates = [
-        (pyaudio.paFloat32, "float32", True),
-        (pyaudio.paInt16, "int16", False),
-    ]
+    candidate_rates = _build_candidate_rates(rate, is_input=is_input, in_rate=in_rate)
+    candidate_channels = _build_candidate_channels(channels)
+    format_candidates = (
+        (pyaudio.paFloat32, "float32"),
+        (pyaudio.paInt16, "int16"),
+    )
+
     last_exc: Exception | None = None
     direction = "entrada" if is_input else "salida"
 
-    for pa_fmt, fmt_name, is_f32 in candidates:
-        kwargs: dict[str, Any] = {
-            "format": pa_fmt,
-            "channels": int(channels),
-            "rate": int(rate),
-            "frames_per_buffer": int(frames_per_buffer),
-        }
-        if is_input:
-            kwargs["input"] = True
-            kwargs["input_device_index"] = int(device_index)
-        else:
-            kwargs["output"] = True
-            kwargs["output_device_index"] = int(device_index)
-        if stream_callback is not None:
-            kwargs["stream_callback"] = stream_callback
+    for cand_rate in candidate_rates:
+        for cand_ch in candidate_channels:
+            for pa_fmt, fmt_name in format_candidates:
+                kwargs: dict[str, Any] = {
+                    "format": pa_fmt,
+                    "channels": int(cand_ch),
+                    "rate": int(cand_rate),
+                    "frames_per_buffer": int(frames_per_buffer),
+                }
+                if is_input:
+                    kwargs["input"] = True
+                    kwargs["input_device_index"] = int(device_index)
+                else:
+                    kwargs["output"] = True
+                    kwargs["output_device_index"] = int(device_index)
+                if stream_callback is not None:
+                    kwargs["stream_callback"] = stream_callback
+                    kwargs["start"] = False
 
-        try:
-            stream = pa.open(**kwargs)
-            return stream, fmt_name, is_f32
-        except Exception as exc:
-            last_exc = exc
-            log_audio(
-                f"Stream {direction} idx={device_index} rechazó {fmt_name} "
-                f"({rate} Hz, {channels} ch): {exc}. Probando siguiente formato...",
-                "WARN",
-            )
+                try:
+                    stream = pa.open(**kwargs)
+                    log_audio(
+                        f"Stream {direction} idx={device_index} abierto con éxito: "
+                        f"{fmt_name} | {cand_rate} Hz | {cand_ch} ch",
+                        "INFO",
+                    )
+                    return stream, int(cand_rate), int(cand_ch), fmt_name
+                except OSError as exc:
+                    last_exc = exc
+                    log_audio(
+                        f"Stream {direction} idx={device_index} rechazó {fmt_name} "
+                        f"({cand_rate} Hz, {cand_ch} ch): {exc}. Probando siguiente combinación...",
+                        "WARN",
+                    )
 
-    assert last_exc is not None
-    raise last_exc
+    if last_exc is not None:
+        raise last_exc
+    raise RuntimeError(
+        f"No se pudo abrir stream de {direction} idx={device_index} con ninguna combinación."
+    )
 
 
 @dataclass
@@ -612,9 +672,11 @@ class NativeDspEngine:
         self._last_bass_db = float(bass_db)
         self._last_treble_db = float(treble_db)
 
+        active_fs = float(self._in_sr or DEFAULT_SAMPLE_RATE_HZ)
+        self.processor.sample_rate_hz = active_fs
         chain = build_biquad_chain(
             dsp=dsp,
-            fs=float(self._in_sr or DEFAULT_SAMPLE_RATE_HZ),
+            fs=active_fs,
             hpf_enabled=self._last_hpf_enabled,
             limiter_enabled=self._last_limiter_enabled,
             bass_db=self._last_bass_db,
@@ -906,16 +968,16 @@ class NativeDspEngine:
                     log_audio(msg, "ERROR")
                     return
 
-                in_sr = int(in_dev.default_sample_rate)
-                out_sr = int(out_dev.default_sample_rate)
-                in_ch = max(1, int(in_dev.max_input_channels))
-                out_ch = max(1, int(out_dev.max_output_channels))
+                req_in_sr = int(in_dev.default_sample_rate)
+                req_out_sr = int(out_dev.default_sample_rate)
+                req_in_ch = max(1, int(in_dev.max_input_channels))
+                req_out_ch = max(1, int(out_dev.max_output_channels))
 
                 with self._telemetry_lock:
-                    self._in_sr = in_sr
-                    self._out_sr = out_sr
-                    self._in_ch = in_ch
-                    self._out_ch = out_ch
+                    self._in_sr = req_in_sr
+                    self._out_sr = req_out_sr
+                    self._in_ch = req_in_ch
+                    self._out_ch = req_out_ch
                     self._active_capture_label = in_dev.name
                     self._active_output_label = out_dev.name
                     self._last_error = ""
@@ -923,8 +985,8 @@ class NativeDspEngine:
 
                 log_audio(
                     f"Enrutamiento WASAPI resuelto:\n"
-                    f"  - Origen (Loopback/Entrada): [{in_dev.index}] {in_dev.name} | {in_sr} Hz | {in_ch} ch | loopback={in_dev.is_loopback}\n"
-                    f"  - Salida física (Bocina):     [{out_dev.index}] {out_dev.name} | {out_sr} Hz | {out_ch} ch",
+                    f"  - Origen (Loopback/Entrada): [{in_dev.index}] {in_dev.name} | {req_in_sr} Hz | {req_in_ch} ch | loopback={in_dev.is_loopback}\n"
+                    f"  - Salida física (Bocina):     [{out_dev.index}] {out_dev.name} | {req_out_sr} Hz | {req_out_ch} ch",
                     "INFO",
                 )
 
@@ -941,11 +1003,47 @@ class NativeDspEngine:
                         pass
                     return
 
-                # Reconstruir cadena DSP con el Sample Rate real de captura
+                pa = pyaudio.PyAudio()
+
+                in_stream, actual_in_sr, actual_in_ch, in_fmt_name = _open_stream_with_fallback(
+                    pa,
+                    device_index=in_dev.index,
+                    channels=req_in_ch,
+                    rate=req_in_sr,
+                    is_input=True,
+                    frames_per_buffer=self.block_frames,
+                    stream_callback=self._on_input_data,
+                )
+
+                out_stream, actual_out_sr, actual_out_ch, out_fmt_name = _open_stream_with_fallback(
+                    pa,
+                    device_index=out_dev.index,
+                    channels=req_out_ch,
+                    rate=req_out_sr,
+                    is_input=False,
+                    frames_per_buffer=self.block_frames,
+                    stream_callback=self._on_output_data,
+                    in_rate=actual_in_sr,
+                )
+
+                in_is_f32 = in_fmt_name == "float32"
+                out_is_f32 = out_fmt_name == "float32"
+                with self._telemetry_lock:
+                    self._in_sr = actual_in_sr
+                    self._out_sr = actual_out_sr
+                    self._in_ch = actual_in_ch
+                    self._out_ch = actual_out_ch
+                    self._in_fmt_name = in_fmt_name
+                    self._out_fmt_name = out_fmt_name
+                    self._in_is_float32 = in_is_f32
+                    self._out_is_float32 = out_is_f32
+
+                # Reconstruir cadena DSP usando exclusivamente la frecuencia real negociada
+                self.processor.sample_rate_hz = float(actual_in_sr)
                 if self._last_dsp is not None:
                     chain = build_biquad_chain(
                         dsp=self._last_dsp,
-                        fs=float(in_sr),
+                        fs=float(actual_in_sr),
                         hpf_enabled=self._last_hpf_enabled,
                         limiter_enabled=self._last_limiter_enabled,
                         bass_db=self._last_bass_db,
@@ -954,38 +1052,16 @@ class NativeDspEngine:
                     self.processor.update_chain(chain, bypassed=self._bypassed)
                 self.processor.reset_states()
 
-                pa = pyaudio.PyAudio()
-
-                in_stream, in_fmt_name, in_is_f32 = _open_stream_with_fallback(
-                    pa,
-                    device_index=in_dev.index,
-                    channels=in_ch,
-                    rate=in_sr,
-                    is_input=True,
-                    frames_per_buffer=self.block_frames,
-                    stream_callback=self._on_input_data,
+                resampling_note = (
+                    f"activo ({actual_in_sr} -> {actual_out_sr} Hz)"
+                    if actual_in_sr != actual_out_sr
+                    else "inactivo (frecuencias sincronizadas)"
                 )
-                with self._telemetry_lock:
-                    self._in_fmt_name = in_fmt_name
-                    self._in_is_float32 = in_is_f32
-
-                out_stream, out_fmt_name, out_is_f32 = _open_stream_with_fallback(
-                    pa,
-                    device_index=out_dev.index,
-                    channels=out_ch,
-                    rate=out_sr,
-                    is_input=False,
-                    frames_per_buffer=self.block_frames,
-                    stream_callback=self._on_output_data,
-                )
-                with self._telemetry_lock:
-                    self._out_fmt_name = out_fmt_name
-                    self._out_is_float32 = out_is_f32
-
                 log_audio(
                     f"Streams WASAPI abiertos correctamente: "
-                    f"In={in_sr} Hz/{in_ch} ch ({in_fmt_name}) -> "
-                    f"Out={out_sr} Hz/{out_ch} ch ({out_fmt_name})",
+                    f"In={actual_in_sr} Hz/{actual_in_ch} ch ({in_fmt_name}) -> "
+                    f"Out={actual_out_sr} Hz/{actual_out_ch} ch ({out_fmt_name}) | "
+                    f"Remuestreo={resampling_note}",
                     "INFO",
                 )
 
@@ -1017,7 +1093,7 @@ class NativeDspEngine:
                         if cur_state != "bypass":
                             self._set_status("bypass", "BYPASS A/B (Sonido original sin EQ)")
                     elif has_sig:
-                        sr_khz = out_sr / 1000.0
+                        sr_khz = actual_out_sr / 1000.0
                         sr_txt = f"{int(sr_khz)}" if sr_khz.is_integer() else f"{sr_khz:.1f}"
                         if cur_state != "active":
                             self._set_status("active", f"Procesando audio en tiempo real ({sr_txt} kHz)")
@@ -1088,21 +1164,43 @@ class NativeDspEngine:
                     if out_dev is None:
                         raise RuntimeError("No hay bocina física WASAPI disponible para la prueba.")
 
-                    out_sr = int(out_dev.default_sample_rate)
-                    out_ch = max(1, int(out_dev.max_output_channels))
-                    total_frames = max(1024, int(round(duration_sec * out_sr)))
+                    req_out_sr = int(out_dev.default_sample_rate)
+                    req_out_ch = max(1, int(out_dev.max_output_channels))
+                    preferred_in_rate = self._in_sr if self._in_sr > 0 else None
 
                     log_audio(
                         f"Iniciando prueba directa de bocina (Ruido Rosa {duration_sec:.1f}s) -> "
-                        f"[{out_dev.index}] {out_dev.name} ({out_sr} Hz, {out_ch} ch)",
+                        f"[{out_dev.index}] {out_dev.name} (reportado: {req_out_sr} Hz, {req_out_ch} ch)",
                         "INFO",
                     )
 
-                    test_proc = BiquadBlockProcessor(sample_rate_hz=float(out_sr))
+                    pa = pyaudio.PyAudio()
+                    stream, actual_out_sr, actual_out_ch, out_fmt_name = _open_stream_with_fallback(
+                        pa,
+                        device_index=out_dev.index,
+                        channels=req_out_ch,
+                        rate=req_out_sr,
+                        is_input=False,
+                        frames_per_buffer=self.block_frames,
+                        stream_callback=None,
+                        in_rate=preferred_in_rate,
+                    )
+                    out_is_f32 = out_fmt_name == "float32"
+
+                    if not self.is_running:
+                        with self._telemetry_lock:
+                            self._out_sr = actual_out_sr
+                            self._out_ch = actual_out_ch
+                            self._out_fmt_name = out_fmt_name
+                            self._out_is_float32 = out_is_f32
+                            self._active_output_label = out_dev.name
+
+                    total_frames = max(1024, int(round(duration_sec * actual_out_sr)))
+                    test_proc = BiquadBlockProcessor(sample_rate_hz=float(actual_out_sr))
                     if self._last_dsp is not None:
                         chain = build_biquad_chain(
                             dsp=self._last_dsp,
-                            fs=float(out_sr),
+                            fs=float(actual_out_sr),
                             hpf_enabled=self._last_hpf_enabled,
                             limiter_enabled=self._last_limiter_enabled,
                             bass_db=self._last_bass_db,
@@ -1115,18 +1213,8 @@ class NativeDspEngine:
                     if noise_stereo is None:
                         raise RuntimeError("No se pudo generar el búfer de ruido rosa.")
 
-                    pa = pyaudio.PyAudio()
-                    stream, out_fmt_name, out_is_f32 = _open_stream_with_fallback(
-                        pa,
-                        device_index=out_dev.index,
-                        channels=out_ch,
-                        rate=out_sr,
-                        is_input=False,
-                        frames_per_buffer=self.block_frames,
-                        stream_callback=None,
-                    )
                     log_audio(
-                        f"Stream directo de prueba abierto: {out_sr} Hz/{out_ch} ch ({out_fmt_name})",
+                        f"Stream directo de prueba abierto: {actual_out_sr} Hz/{actual_out_ch} ch ({out_fmt_name})",
                         "INFO",
                     )
 
@@ -1143,7 +1231,7 @@ class NativeDspEngine:
                             last_bypass_ref = self._bypassed
                             chain = build_biquad_chain(
                                 dsp=last_dsp_ref,
-                                fs=float(out_sr),
+                                fs=float(actual_out_sr),
                                 hpf_enabled=self._last_hpf_enabled,
                                 limiter_enabled=self._last_limiter_enabled,
                                 bass_db=self._last_bass_db,
@@ -1154,7 +1242,9 @@ class NativeDspEngine:
                         end = min(total_frames, idx + self.block_frames)
                         block = noise_stereo[idx:end, :]
                         processed, peak, rms, lim_hit = test_proc.process_block_numpy(block)
-                        out_bytes = _stereo_float32_to_output_bytes(processed, out_ch, out_is_f32)
+                        out_bytes = _stereo_float32_to_output_bytes(
+                            processed, actual_out_ch, out_is_f32
+                        )
                         if out_bytes:
                             stream.write(out_bytes)
 
@@ -1168,7 +1258,10 @@ class NativeDspEngine:
                         idx = end
 
                     ok = True
-                    result_msg = f"Prueba de ruido rosa completada en {out_dev.name}"
+                    result_msg = (
+                        f"Prueba de ruido rosa completada en {out_dev.name} "
+                        f"({actual_out_sr} Hz, {actual_out_ch} ch, {out_fmt_name})"
+                    )
                     log_audio(result_msg, "INFO")
                 except Exception as exc:
                     tb = traceback.format_exc()

@@ -50,6 +50,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "desktopicon"; Description: "Crear un acceso directo en el Escritorio"; GroupDescription: "Accesos directos adicionales:"
 
 [Files]
+; Copia recursiva completa de OpenSpeakerEQ.exe, _internal\ (.pyd, .dll de numpy/PyAudioWPatch) y data\speakers.json
 Source: "{#DistDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
@@ -62,3 +63,4 @@ Filename: "{app}\OpenSpeakerEQ.exe"; Description: "Ejecutar OpenSpeaker EQ ahora
 [UninstallDelete]
 Type: files; Name: "{userappdata}\OpenSpeakerEQ\settings.json.tmp"
 Type: files; Name: "{userappdata}\OpenSpeakerEQ\openspeaker_eq.log"
+Type: files; Name: "{userappdata}\OpenSpeakerEQ\audio_engine.log*"

@@ -14,19 +14,10 @@ import os
 from pathlib import Path
 import sys
 import threading
+import traceback
 from typing import Any
 
 from core.speaker_repository import get_app_data_dir
-
-try:
-    import pyaudiowpatch as pyaudio  # type: ignore[import-not-found]
-except ImportError:  # pragma: no cover - entorno sin PyAudioWPatch (ej. Linux/CI)
-    pyaudio = None  # type: ignore[assignment]
-
-try:
-    import comtypes  # type: ignore[import-not-found]
-except ImportError:  # pragma: no cover
-    comtypes = None  # type: ignore[assignment]
 
 if sys.platform == "win32":
     import winreg
@@ -104,6 +95,48 @@ def log_audio(message: str, level: str = "INFO", exc_info: bool = False) -> None
         logger.log(numeric_level, "%s", message, exc_info=exc_info)
     except (OSError, ValueError) as exc:
         sys.stderr.write(f"[OpenSpeakerEQ][{lvl_name}] {message} (error de log: {exc})\n")
+
+
+PYAUDIO_IMPORT_ERROR_DETAIL: str = ""
+PYAUDIO_IMPORT_TRACEBACK: str = ""
+COMTYPES_IMPORT_ERROR_DETAIL: str = ""
+COMTYPES_IMPORT_TRACEBACK: str = ""
+
+try:
+    import pyaudiowpatch as pyaudio  # type: ignore[import-not-found]
+except Exception as exc:  # pragma: no cover - entorno sin PyAudioWPatch o DLL faltante
+    pyaudio = None  # type: ignore[assignment]
+    PYAUDIO_IMPORT_ERROR_DETAIL = f"{type(exc).__name__}: {exc}"
+    PYAUDIO_IMPORT_TRACEBACK = traceback.format_exc()
+    configure_audio_logger().exception(
+        "Fallo importando pyaudiowpatch (%s)", PYAUDIO_IMPORT_ERROR_DETAIL
+    )
+
+try:
+    import comtypes  # type: ignore[import-not-found]
+except Exception as exc:  # pragma: no cover
+    comtypes = None  # type: ignore[assignment]
+    COMTYPES_IMPORT_ERROR_DETAIL = f"{type(exc).__name__}: {exc}"
+    COMTYPES_IMPORT_TRACEBACK = traceback.format_exc()
+    configure_audio_logger().exception(
+        "Fallo importando comtypes (%s)", COMTYPES_IMPORT_ERROR_DETAIL
+    )
+
+_import_parts = [
+    p
+    for p in (
+        f"pyaudiowpatch -> {PYAUDIO_IMPORT_ERROR_DETAIL}" if PYAUDIO_IMPORT_ERROR_DETAIL else "",
+        f"comtypes -> {COMTYPES_IMPORT_ERROR_DETAIL}" if COMTYPES_IMPORT_ERROR_DETAIL else "",
+    )
+    if p
+]
+IMPORT_ERROR_DETAIL: str = " | ".join(_import_parts)
+
+
+def get_backend_import_error_detail() -> str:
+    """Devuelve el detalle exacto de fallo de importación de PyAudioWPatch/comtypes."""
+    return IMPORT_ERROR_DETAIL
+
 
 
 @contextlib.contextmanager
@@ -196,6 +229,8 @@ def is_audio_backend_available() -> bool:
 
 def _open_pyaudio() -> Any:
     if pyaudio is None:
+        detail = PYAUDIO_IMPORT_ERROR_DETAIL or "módulo pyaudiowpatch no disponible"
+        log_audio(f"No se pudo usar PyAudioWPatch ({detail})", "ERROR")
         return None
     try:
         return pyaudio.PyAudio()
@@ -619,6 +654,12 @@ def compute_device_signature() -> tuple[tuple[str, bool, int, bool], ...]:
 
 def log_audio_devices_inventory() -> tuple[list[AudioDeviceInfo], list[AudioDeviceInfo]]:
     """Registra al iniciar la lista completa de salidas y loopbacks WASAPI en audio_engine.log."""
+    if pyaudio is None:
+        log_audio(
+            f"Inventario WASAPI omitido porque PyAudioWPatch falló al importar: {PYAUDIO_IMPORT_ERROR_DETAIL or 'desconocido'}",
+            "ERROR",
+        )
+        return [], []
     outputs = list_output_devices()
     loopbacks = list_loopback_devices()
 

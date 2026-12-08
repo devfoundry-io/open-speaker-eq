@@ -121,6 +121,92 @@ def _release_mutex(handle) -> None:
             sys.stderr.write(f"[OpenSpeakerEQ] Error liberando mutex: {exc}\n")
 
 
+def _ensure_cli_console_streams() -> None:
+    """En binarios --windowed de Windows, intenta adjuntar consola si stdout/stderr son None."""
+    if sys.platform != "win32":
+        return
+    if sys.stdout is not None and sys.stderr is not None:
+        return
+    try:
+        attached = bool(ctypes.windll.kernel32.AttachConsole(-1))
+        if attached:
+            if sys.stdout is None:
+                sys.stdout = open("CONOUT$", "w", encoding="utf-8", errors="replace", buffering=1)
+            if sys.stderr is None:
+                sys.stderr = open("CONOUT$", "w", encoding="utf-8", errors="replace", buffering=1)
+    except OSError:
+        pass
+
+
+def _emit_cli_line(text: str, error: bool = False) -> None:
+    stream = sys.stderr if error else sys.stdout
+    if stream is not None:
+        try:
+            stream.write(text + "\n")
+            stream.flush()
+        except OSError:
+            pass
+
+
+def run_audio_deps_self_check() -> int:
+    """
+    Autocomprobación CLI (--check-audio-deps) para validar dependencias nativas
+    dentro del ejecutable empaquetado sin abrir la interfaz Tkinter.
+    """
+    _ensure_cli_console_streams()
+    from audio.device_manager import configure_audio_logger, get_audio_engine_log_path, log_audio
+
+    logger = configure_audio_logger()
+    log_audio("=== Ejecutando autocomprobación --check-audio-deps ===", "INFO")
+
+    try:
+        import numpy  # type: ignore[import-not-found]
+        import pyaudiowpatch  # type: ignore[import-not-found]
+        import pycaw  # type: ignore[import-not-found]
+        import comtypes  # type: ignore[import-not-found]
+
+        pyaudio_cls = getattr(pyaudiowpatch, "PyAudio", None)
+        if not callable(pyaudio_cls):
+            raise RuntimeError("pyaudiowpatch.PyAudio no es accesible o no es invocable.")
+
+        wasapi_const = getattr(pyaudiowpatch, "paWASAPI", None)
+        if wasapi_const is None:
+            raise RuntimeError("pyaudiowpatch.paWASAPI no está disponible en el binario nativo.")
+
+        # Validar también que los módulos internos de OpenSpeaker EQ cargaron los backends sin error
+        from audio import device_manager, dsp_engine
+
+        if not device_manager.is_audio_backend_available():
+            raise RuntimeError(
+                f"device_manager no pudo cargar pyaudiowpatch: {device_manager.IMPORT_ERROR_DETAIL}"
+            )
+        if dsp_engine.np is None or dsp_engine.pyaudio is None:
+            raise RuntimeError(
+                f"dsp_engine no pudo cargar backends nativos: {dsp_engine.IMPORT_ERROR_DETAIL}"
+            )
+
+        summary_lines = [
+            "AUDIO DEPS OK:",
+            f"  python        : {sys.version.split()[0]} ({sys.executable})",
+            f"  numpy         : {getattr(numpy, '__version__', 'N/D')} -> {getattr(numpy, '__file__', 'N/D')}",
+            f"  pyaudiowpatch : {getattr(pyaudiowpatch, '__version__', 'N/D')} -> {getattr(pyaudiowpatch, '__file__', 'N/D')}",
+            f"  pyaudiowpatch.PyAudio : {pyaudio_cls!r} (paWASAPI={wasapi_const})",
+            f"  pycaw         : {getattr(pycaw, '__version__', 'N/D')} -> {getattr(pycaw, '__file__', 'N/D')}",
+            f"  comtypes      : {getattr(comtypes, '__version__', 'N/D')} -> {getattr(comtypes, '__file__', 'N/D')}",
+            f"  audio_log     : {get_audio_engine_log_path()}",
+        ]
+        report = "\n".join(summary_lines)
+        _emit_cli_line(report, error=False)
+        log_audio(report, "INFO")
+        return 0
+    except Exception as exc:
+        tb = traceback.format_exc()
+        err_report = f"AUDIO DEPS ERROR: {type(exc).__name__}: {exc}\n{tb}"
+        _emit_cli_line(err_report, error=True)
+        logger.exception("Fallo en autocomprobación --check-audio-deps")
+        return 1
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="OpenSpeaker EQ Desktop autónomo para Windows 10/11")
     parser.add_argument(
@@ -128,10 +214,20 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="Iniciar minimizado en la bandeja del sistema",
     )
+    parser.add_argument(
+        "--check-audio-deps",
+        action="store_true",
+        help="Verificar importación nativa de numpy, pyaudiowpatch, pycaw y comtypes sin abrir GUI",
+    )
     return parser.parse_args(argv)
 
 
 def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    if args.check_audio_deps:
+        install_exception_logger()
+        return run_audio_deps_self_check()
+
     enable_windows_dpi_awareness()
     install_exception_logger()
 
@@ -146,7 +242,6 @@ def main(argv: list[str] | None = None) -> int:
 
     atexit.register(emergency_unmute_all)
     _install_signal_handlers()
-    args = parse_args(argv)
 
     mutex_handle, is_primary = _acquire_single_instance_mutex()
     if not is_primary:

@@ -27,20 +27,12 @@ import time
 import traceback
 from typing import Any, Callable, Sequence
 
-try:
-    import numpy as np  # type: ignore[import-not-found]
-except ImportError:  # pragma: no cover - respaldo para validación sin numpy
-    np = None  # type: ignore[assignment]
-
-try:
-    import pyaudiowpatch as pyaudio  # type: ignore[import-not-found]
-except ImportError:  # pragma: no cover
-    pyaudio = None  # type: ignore[assignment]
-
 from audio.device_manager import (
+    IMPORT_ERROR_DETAIL as DEVICE_IMPORT_ERROR_DETAIL,
     AudioDeviceInfo,
     are_same_physical_endpoint,
     com_thread_scope,
+    configure_audio_logger,
     get_audio_engine_log_path,
     log_audio,
     resolve_capture_device,
@@ -52,11 +44,51 @@ from core.eq_calculator import (
     build_biquad_chain,
 )
 
+NUMPY_IMPORT_ERROR_DETAIL: str = ""
+NUMPY_IMPORT_TRACEBACK: str = ""
+PYAUDIO_IMPORT_ERROR_DETAIL: str = ""
+PYAUDIO_IMPORT_TRACEBACK: str = ""
+
+try:
+    import numpy as np  # type: ignore[import-not-found]
+except Exception as exc:  # pragma: no cover - respaldo para validación sin numpy o DLL faltante
+    np = None  # type: ignore[assignment]
+    NUMPY_IMPORT_ERROR_DETAIL = f"{type(exc).__name__}: {exc}"
+    NUMPY_IMPORT_TRACEBACK = traceback.format_exc()
+    configure_audio_logger().exception(
+        "Fallo importando numpy en dsp_engine (%s)", NUMPY_IMPORT_ERROR_DETAIL
+    )
+
+try:
+    import pyaudiowpatch as pyaudio  # type: ignore[import-not-found]
+except Exception as exc:  # pragma: no cover - respaldo para validación sin PyAudioWPatch o DLL faltante
+    pyaudio = None  # type: ignore[assignment]
+    PYAUDIO_IMPORT_ERROR_DETAIL = f"{type(exc).__name__}: {exc}"
+    PYAUDIO_IMPORT_TRACEBACK = traceback.format_exc()
+    configure_audio_logger().exception(
+        "Fallo importando pyaudiowpatch en dsp_engine (%s)", PYAUDIO_IMPORT_ERROR_DETAIL
+    )
+
+_engine_import_parts = [
+    p
+    for p in (
+        f"numpy -> {NUMPY_IMPORT_ERROR_DETAIL}" if NUMPY_IMPORT_ERROR_DETAIL else "",
+        f"pyaudiowpatch -> {PYAUDIO_IMPORT_ERROR_DETAIL}"
+        if PYAUDIO_IMPORT_ERROR_DETAIL
+        else (f"device_manager: {DEVICE_IMPORT_ERROR_DETAIL}" if DEVICE_IMPORT_ERROR_DETAIL else ""),
+    )
+    if p
+]
+IMPORT_ERROR_DETAIL: str = " | ".join(_engine_import_parts)
+
 SUBBLOCK_SIZE = 128
 
 __all__ = [
     "BiquadBlockProcessor",
+    "IMPORT_ERROR_DETAIL",
+    "NUMPY_IMPORT_ERROR_DETAIL",
     "NativeDspEngine",
+    "PYAUDIO_IMPORT_ERROR_DETAIL",
     "SUBBLOCK_SIZE",
     "get_audio_engine_log_path",
     "log_audio",
@@ -622,17 +654,40 @@ class NativeDspEngine:
     def is_running(self) -> bool:
         return self._thread is not None and self._thread.is_alive()
 
+    def _format_backend_unavailable(self) -> tuple[str, str]:
+        missing: list[str] = []
+        details: list[str] = []
+        if np is None:
+            missing.append("numpy")
+            if NUMPY_IMPORT_ERROR_DETAIL:
+                details.append(f"numpy -> {NUMPY_IMPORT_ERROR_DETAIL}")
+        if pyaudio is None:
+            missing.append("pyaudiowpatch")
+            if PYAUDIO_IMPORT_ERROR_DETAIL:
+                details.append(f"pyaudiowpatch -> {PYAUDIO_IMPORT_ERROR_DETAIL}")
+            elif DEVICE_IMPORT_ERROR_DETAIL:
+                details.append(DEVICE_IMPORT_ERROR_DETAIL)
+
+        detail_str = " | ".join(details) if details else IMPORT_ERROR_DETAIL
+        summary = f"Backend WASAPI no disponible ({', '.join(missing) or 'dependencias'}): {detail_str or 'error de importación desconocido'}"
+        full_trace = "\n".join(
+            tb
+            for tb in (NUMPY_IMPORT_TRACEBACK.strip(), PYAUDIO_IMPORT_TRACEBACK.strip())
+            if tb
+        )
+        return summary, (f"{summary}\n{full_trace}".strip() if full_trace else summary)
+
     def start(self) -> bool:
         with self._ctrl_lock:
             if self.is_running:
                 return True
             if pyaudio is None or np is None:
-                msg = "Backend WASAPI no disponible (requiere numpy y PyAudioWPatch en Windows)"
+                msg, full_details = self._format_backend_unavailable()
                 with self._telemetry_lock:
                     self._last_error = msg
-                    self._last_error_details = msg
+                    self._last_error_details = full_details
                 self._set_status("error", msg)
-                log_audio(msg, "ERROR")
+                log_audio(full_details, "ERROR")
                 return False
 
             self._clear_queues_and_counters()
@@ -1009,8 +1064,8 @@ class NativeDspEngine:
         bocina física seleccionada sin depender del loopback.
         """
         if pyaudio is None or np is None:
-            msg = "No hay backend WASAPI/NumPy disponible para reproducir ruido rosa."
-            log_audio(msg, "ERROR")
+            msg, full_details = self._format_backend_unavailable()
+            log_audio(full_details, "ERROR")
             if on_finished is not None:
                 on_finished(False, msg)
             return False

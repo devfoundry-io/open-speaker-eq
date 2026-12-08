@@ -1,32 +1,99 @@
 """
 Componentes visuales personalizados con bordes redondeados reales dibujados sobre tk.Canvas.
-Permiten eliminar por completo las esquinas cuadradas nativas de Tkinter manteniendo
-arranque instantáneo y mínimo consumo de RAM (< 35 MB).
+Incluye:
+  - RoundedCard, RoundedButton (con absorción completa de alias bg_color/fg_color/hover_color/etc.),
+    RoundedPillBadge, RoundedEntryBox, ModernSlider (con tooltip en vivo al arrastrar),
+    RoundedToggle, RoundedLevelMeter, SegmentedControl y SmoothScrollFrame.
+  - Consumo mínimo de RAM (< 50 MB) y tolerancia en entornos headless sin python3-tk.
 """
 
 from __future__ import annotations
 
-import tkinter as tk
-from typing import Any, Callable, Tuple
+from typing import Any, Callable, Sequence, Tuple
+
+try:
+    import tkinter as tk
+    from tkinter import ttk
+
+    TK_AVAILABLE = True
+except ImportError:  # pragma: no cover - entorno CLI sin python3-tk
+    TK_AVAILABLE = False
+    tk = None  # type: ignore[assignment]
+    ttk = None  # type: ignore[assignment]
 
 from ui.theme import COLORS, FONTS
 
+_CanvasBase: Any = tk.Canvas if TK_AVAILABLE and tk is not None else object
+_FrameBase: Any = tk.Frame if TK_AVAILABLE and tk is not None else object
 
-def _resolve_outer_bg(master: tk.Misc, parent_bg: str | None = None) -> str:
-    """Obtiene de forma segura el color de fondo del contenedor padre."""
+
+def normalize_button_kwargs(
+    bg_normal: str | None = None,
+    bg_hover: str | None = None,
+    bg_active: str | None = None,
+    fg_normal: str | None = None,
+    fg_active: str | None = None,
+    border_color: str | None = None,
+    radius: int = 10,
+    disabled: bool = False,
+    padx: int = 14,
+    height: int | None = None,
+    **kwargs: Any,
+) -> dict[str, Any]:
+    """Normaliza alias retrocompatibles de RoundedButton (bg_color, fg_color, hover_color, etc.)."""
+    remaining = dict(kwargs)
+    bg_alias = remaining.pop("bg_color", None) or remaining.pop("bg", None)
+    fg_alias = remaining.pop("fg_color", None) or remaining.pop("fg", None)
+    hover_alias = remaining.pop("hover_color", None) or remaining.pop("hover_bg", None)
+    active_bg_alias = remaining.pop("active_color", None) or remaining.pop("active_bg", None)
+    active_fg_alias = remaining.pop("active_fg", None)
+    outline_alias = remaining.pop("outline", None)
+    corner_alias = remaining.pop("corner_radius", None)
+    padding_alias = remaining.pop("padding", None)
+    state_alias = remaining.pop("state", None)
+
+    resolved_radius = int(corner_alias) if corner_alias is not None else int(radius)
+    pad_x, pad_y = _parse_padding(padding_alias, int(padx), 6)
+    if padding_alias is None:
+        pad_x = int(padx)
+        pad_y = 6
+
+    if height is None:
+        resolved_height = max(24, 18 + pad_y * 2) if padding_alias is not None else 34
+    else:
+        resolved_height = int(height)
+
+    resolved_disabled = bool(disabled) or (str(state_alias).lower() == "disabled")
+
+    return {
+        "bg_normal": str(bg_normal or bg_alias or COLORS["bg_control"]),
+        "bg_hover": str(bg_hover or hover_alias or COLORS["bg_control_hover"]),
+        "bg_active": str(bg_active or active_bg_alias or COLORS["accent_cyan"]),
+        "fg_normal": str(fg_normal or fg_alias or COLORS["text_primary"]),
+        "fg_active": str(fg_active or active_fg_alias or COLORS["bg_app"]),
+        "border_color": str(border_color or outline_alias or COLORS["border_subtle"]),
+        "radius": resolved_radius,
+        "pad_x": pad_x,
+        "height": resolved_height,
+        "disabled": resolved_disabled,
+        "remaining": remaining,
+    }
+
+
+def _resolve_outer_bg(master: Any, parent_bg: str | None = None) -> str:
     if parent_bg:
         return str(parent_bg)
-    try:
-        bg = master.cget("bg")
-        if bg:
-            return str(bg)
-    except Exception:
-        pass
+    if master is not None and hasattr(master, "cget"):
+        try:
+            bg = master.cget("bg")
+            if bg:
+                return str(bg)
+        except Exception:
+            pass
     return COLORS["bg_app"]
 
 
 def _parse_padding(padding: Any, default_x: int, default_y: int) -> tuple[int, int]:
-    """Normaliza parámetros de padding como entero o tupla/lista (px, py)."""
     if isinstance(padding, (tuple, list)):
         if len(padding) >= 2:
             return int(padding[0]), int(padding[1])
@@ -40,7 +107,7 @@ def _parse_padding(padding: Any, default_x: int, default_y: int) -> tuple[int, i
 
 
 def draw_rounded_rect(
-    canvas: tk.Canvas,
+    canvas: Any,
     x0: float,
     y0: float,
     x1: float,
@@ -51,8 +118,8 @@ def draw_rounded_rect(
     width: float = 1.0,
     tags: str | Tuple[str, ...] = (),
 ) -> None:
-    """Dibuja un rectángulo redondeado nítido usando primitivas nativas sin distorsión."""
-    if x1 <= x0 or y1 <= y0:
+    """Dibuja un rectángulo redondeado nítido usando primitivas nativas de tk.Canvas."""
+    if x1 <= x0 or y1 <= y0 or canvas is None:
         return
 
     r = max(0.0, min(float(radius), (x1 - x0) / 2.0, (y1 - y0) / 2.0))
@@ -76,16 +143,16 @@ def draw_rounded_rect(
             )
         else:
             canvas.create_arc(
-                x0, y0, x0 + d, y0 + d, start=90, extent=90, style=tk.ARC, outline=outline, width=width, tags=tags
+                x0, y0, x0 + d, y0 + d, start=90, extent=90, style="arc", outline=outline, width=width, tags=tags
             )
             canvas.create_arc(
-                x1 - d, y0, x1, y0 + d, start=0, extent=90, style=tk.ARC, outline=outline, width=width, tags=tags
+                x1 - d, y0, x1, y0 + d, start=0, extent=90, style="arc", outline=outline, width=width, tags=tags
             )
             canvas.create_arc(
-                x0, y1 - d, x0 + d, y1, start=180, extent=90, style=tk.ARC, outline=outline, width=width, tags=tags
+                x0, y1 - d, x0 + d, y1, start=180, extent=90, style="arc", outline=outline, width=width, tags=tags
             )
             canvas.create_arc(
-                x1 - d, y1 - d, x1, y1, start=270, extent=90, style=tk.ARC, outline=outline, width=width, tags=tags
+                x1 - d, y1 - d, x1, y1, start=270, extent=90, style="arc", outline=outline, width=width, tags=tags
             )
             canvas.create_line(x0 + r, y0, x1 - r, y0, fill=outline, width=width, tags=tags)
             canvas.create_line(x0 + r, y1, x1 - r, y1, fill=outline, width=width, tags=tags)
@@ -93,12 +160,54 @@ def draw_rounded_rect(
             canvas.create_line(x1, y0 + r, x1, y1 - r, fill=outline, width=width, tags=tags)
 
 
-class RoundedCard(tk.Canvas):
+class FloatingTooltip:
+    """Tooltip ligero reutilizable para deslizador o indicador sin consumo continuo."""
+
+    def __init__(self, widget: Any) -> None:
+        self.widget = widget
+        self._win: Any = None
+        self._lbl: Any = None
+
+    def show(self, text: str, x_root: int, y_root: int) -> None:
+        if not TK_AVAILABLE or tk is None or self.widget is None:
+            return
+        try:
+            if self._win is None or not self._win.winfo_exists():
+                self._win = tk.Toplevel(self.widget)
+                self._win.overrideredirect(True)
+                self._win.attributes("-topmost", True)
+                self._win.configure(bg=COLORS["border_strong"], padx=1, pady=1)
+                self._lbl = tk.Label(
+                    self._win,
+                    text=text,
+                    bg=COLORS["bg_tooltip"],
+                    fg=COLORS["text_primary"],
+                    font=FONTS["mono_small"],
+                    padx=7,
+                    pady=3,
+                )
+                self._lbl.pack()
+            else:
+                self._lbl.configure(text=text)
+            self._win.geometry(f"+{int(x_root) + 10}+{max(8, int(y_root) - 28)}")
+            self._win.deiconify()
+        except Exception:
+            self.hide()
+
+    def hide(self) -> None:
+        if self._win is not None:
+            try:
+                self._win.withdraw()
+            except Exception:
+                pass
+
+
+class RoundedCard(_CanvasBase):
     """Contenedor tarjeta con esquinas redondeadas (radius=16), borde 1 px y cuerpo interno."""
 
     def __init__(
         self,
-        master: tk.Misc,
+        master: Any,
         radius: int = 16,
         fill: str | None = None,
         border_color: str | None = None,
@@ -109,7 +218,6 @@ class RoundedCard(tk.Canvas):
         width: int | None = None,
         **kwargs: Any,
     ) -> None:
-        # Alias retrocompatibles para evitar TypeError
         corner_radius = kwargs.pop("corner_radius", None)
         if corner_radius is not None:
             radius = int(corner_radius)
@@ -159,7 +267,7 @@ class RoundedCard(tk.Canvas):
         if self.auto_height:
             self.body.bind("<Configure>", self._on_body_configure)
 
-    def _on_body_configure(self, _event: tk.Event) -> None:
+    def _on_body_configure(self, _event: Any) -> None:
         if not self.auto_height:
             return
         req_h = max(32, self.body.winfo_reqheight() + self.pad_y * 2)
@@ -167,7 +275,7 @@ class RoundedCard(tk.Canvas):
         if abs(req_h - current_h) >= 2:
             super().configure(height=req_h)
 
-    def _on_canvas_configure(self, event: tk.Event) -> None:
+    def _on_canvas_configure(self, event: Any) -> None:
         w = max(24, int(event.width))
         h = max(24, int(event.height))
         if (w, h) != self._last_size:
@@ -196,15 +304,15 @@ class RoundedCard(tk.Canvas):
         self.tag_lower("card_bg")
 
 
-class RoundedButton(tk.Canvas):
+class RoundedButton(_CanvasBase):
     """
     Botón redondeado moderno con estados reales (normal, hover, active/selected, disabled)
-    y tolerancia completa de alias de firma y .configure(...).
+    y tolerancia completa de alias de firma (bg_color, fg_color, hover_color, active_color, etc.).
     """
 
     def __init__(
         self,
-        master: tk.Misc,
+        master: Any,
         text: str = "",
         command: Callable[[], None] | None = None,
         radius: int = 10,
@@ -223,56 +331,43 @@ class RoundedButton(tk.Canvas):
         padx: int = 14,
         **kwargs: Any,
     ) -> None:
-        # Absorción retrocompatible de alias comunes
-        bg_alias = kwargs.pop("bg_color", None) or kwargs.pop("bg", None)
-        fg_alias = kwargs.pop("fg_color", None) or kwargs.pop("fg", None)
-        hover_alias = kwargs.pop("hover_color", None) or kwargs.pop("hover_bg", None)
-        active_bg_alias = kwargs.pop("active_color", None) or kwargs.pop("active_bg", None)
-        active_fg_alias = kwargs.pop("active_fg", None)
-        outline_alias = kwargs.pop("outline", None)
-        corner_alias = kwargs.pop("corner_radius", None)
-        padding_alias = kwargs.pop("padding", None)
-        state_alias = kwargs.pop("state", None)
-
-        if corner_alias is not None:
-            radius = int(corner_alias)
-
-        pad_x, pad_y = _parse_padding(padding_alias, int(padx), 6)
-        if padding_alias is None:
-            pad_x = int(padx)
-            pad_y = 6
-
-        if height is None:
-            resolved_height = max(24, 18 + pad_y * 2) if padding_alias is not None else 34
-        else:
-            resolved_height = int(height)
-
-        if state_alias == "disabled":
-            disabled = True
+        norm = normalize_button_kwargs(
+            bg_normal=bg_normal,
+            bg_hover=bg_hover,
+            bg_active=bg_active,
+            fg_normal=fg_normal,
+            fg_active=fg_active,
+            border_color=border_color,
+            radius=radius,
+            disabled=disabled,
+            padx=padx,
+            height=height,
+            **kwargs,
+        )
 
         outer_bg = _resolve_outer_bg(master, parent_bg)
         self.text = str(text)
         self.command = command
-        self.radius = int(radius)
+        self.radius = int(norm["radius"])
         self.font = font or FONTS["body_bold"]
-        self.bg_normal = bg_normal or bg_alias or COLORS["bg_control"]
-        self.bg_hover = bg_hover or hover_alias or COLORS["bg_control_hover"]
-        self.bg_active = bg_active or active_bg_alias or COLORS["accent_cyan"]
-        self.fg_normal = fg_normal or fg_alias or COLORS["text_primary"]
-        self.fg_active = fg_active or active_fg_alias or COLORS["bg_app"]
-        self.border_color = border_color or outline_alias or COLORS["border_subtle"]
+        self.bg_normal = norm["bg_normal"]
+        self.bg_hover = norm["bg_hover"]
+        self.bg_active = norm["bg_active"]
+        self.fg_normal = norm["fg_normal"]
+        self.fg_active = norm["fg_active"]
+        self.border_color = norm["border_color"]
         self.selected = bool(selected)
-        self.disabled = bool(disabled)
-        self._pad_x = pad_x
+        self.disabled = bool(norm["disabled"])
+        self._pad_x = int(norm["pad_x"])
         self._hovered = False
         self._pressed = False
 
-        init_w = int(width) if width is not None else max(84, int(len(self.text) * 7.6 + pad_x * 2))
+        init_w = int(width) if width is not None else max(80, int(len(self.text) * 7.5 + self._pad_x * 2))
         super().__init__(
             master,
             bg=outer_bg,
             width=init_w,
-            height=resolved_height,
+            height=int(norm["height"]),
             highlightthickness=0,
             bd=0,
             cursor="arrow" if self.disabled else "hand2",
@@ -419,22 +514,22 @@ class RoundedButton(tk.Canvas):
             self.border_color = border_color
         self._draw()
 
-    def _on_enter(self, _event: tk.Event) -> None:
+    def _on_enter(self, _event: Any) -> None:
         if not self.disabled:
             self._hovered = True
             self._draw()
 
-    def _on_leave(self, _event: tk.Event) -> None:
+    def _on_leave(self, _event: Any) -> None:
         self._hovered = False
         self._pressed = False
         self._draw()
 
-    def _on_press(self, _event: tk.Event) -> None:
+    def _on_press(self, _event: Any) -> None:
         if not self.disabled:
             self._pressed = True
             self._draw()
 
-    def _on_release(self, event: tk.Event) -> None:
+    def _on_release(self, event: Any) -> None:
         was_pressed = self._pressed
         self._pressed = False
         self._draw()
@@ -454,7 +549,7 @@ class RoundedButton(tk.Canvas):
             fg = COLORS["text_muted"]
             border = COLORS["border_subtle"]
         elif self.selected:
-            fill = COLORS["accent_cyan_hover"] if self._hovered else self.bg_active
+            fill = COLORS["accent_cyan_hover"] if (self._hovered and self.bg_active == COLORS["accent_cyan"]) else self.bg_active
             fg = self.fg_active
             border = fill
         elif self._pressed:
@@ -491,12 +586,159 @@ class RoundedButton(tk.Canvas):
         )
 
 
-class RoundedPillBadge(tk.Canvas):
+class SegmentedControl(_CanvasBase):
+    """Control segmentado redondeado estilo Windows 11 para modos, memorias A/B/C y pestañas."""
+
+    def __init__(
+        self,
+        master: Any,
+        options: Sequence[tuple[str, str]],
+        selected_key: str = "",
+        command: Callable[[str], None] | None = None,
+        height: int = 30,
+        radius: int = 9,
+        active_bg: str | None = None,
+        active_fg: str | None = None,
+        parent_bg: str | None = None,
+        font: tuple | None = None,
+    ) -> None:
+        self.options = [(str(k), str(lbl)) for k, lbl in options]
+        self._selected_key = selected_key or (self.options[0][0] if self.options else "")
+        self.command = command
+        self.radius = int(radius)
+        self.active_bg = active_bg or COLORS["accent_cyan"]
+        self.active_fg = active_fg or COLORS["bg_app"]
+        self.font = font or FONTS["small_bold"]
+        self._hover_idx: int = -1
+
+        outer_bg = _resolve_outer_bg(master, parent_bg)
+        super().__init__(
+            master,
+            bg=outer_bg,
+            height=int(height),
+            width=max(160, len(self.options) * 76),
+            highlightthickness=0,
+            bd=0,
+            cursor="hand2",
+        )
+        self.bind("<Configure>", lambda _e: self._draw())
+        self.bind("<Motion>", self._on_motion)
+        self.bind("<Leave>", self._on_leave)
+        self.bind("<ButtonRelease-1>", self._on_click)
+        self._draw()
+
+    def get(self) -> str:
+        return self._selected_key
+
+    def set(self, key: str, trigger: bool = False) -> None:
+        key_str = str(key)
+        if any(k == key_str for k, _ in self.options):
+            changed = key_str != self._selected_key
+            self._selected_key = key_str
+            self._draw()
+            if trigger and changed and self.command is not None:
+                self.command(self._selected_key)
+
+    def _hit_index(self, x: float) -> int:
+        if not self.options:
+            return -1
+        w = max(80, self.winfo_width() if self.winfo_width() > 1 else int(float(self.cget("width"))))
+        seg_w = (w - 4.0) / float(len(self.options))
+        idx = int((x - 2.0) / max(1.0, seg_w))
+        if 0 <= idx < len(self.options):
+            return idx
+        return -1
+
+    def _on_motion(self, event: Any) -> None:
+        idx = self._hit_index(event.x)
+        if idx != self._hover_idx:
+            self._hover_idx = idx
+            self._draw()
+
+    def _on_leave(self, _event: Any) -> None:
+        if self._hover_idx != -1:
+            self._hover_idx = -1
+            self._draw()
+
+    def _on_click(self, event: Any) -> None:
+        idx = self._hit_index(event.x)
+        if idx < 0:
+            return
+        key = self.options[idx][0]
+        if key != self._selected_key:
+            self._selected_key = key
+            self._draw()
+            if self.command is not None:
+                self.command(key)
+
+    def _draw(self) -> None:
+        self.delete("all")
+        if not self.options:
+            return
+        w = max(120, self.winfo_width() if self.winfo_width() > 1 else int(float(self.cget("width"))))
+        h = max(24, self.winfo_height() if self.winfo_height() > 1 else int(float(self.cget("height"))))
+
+        draw_rounded_rect(
+            self,
+            0.5,
+            0.5,
+            w - 1.5,
+            h - 1.5,
+            radius=self.radius,
+            fill=COLORS["bg_input"],
+            outline=COLORS["border_subtle"],
+            width=1.0,
+        )
+
+        seg_w = (w - 6.0) / float(len(self.options))
+        for idx, (key, label) in enumerate(self.options):
+            x0 = 3.0 + idx * seg_w
+            x1 = x0 + seg_w - 2.0
+            is_sel = key == self._selected_key
+            is_hov = idx == self._hover_idx
+            if is_sel:
+                draw_rounded_rect(
+                    self,
+                    x0,
+                    3.0,
+                    x1,
+                    h - 3.0,
+                    radius=max(4, self.radius - 2),
+                    fill=self.active_bg,
+                    outline="",
+                )
+                fg = self.active_fg
+            elif is_hov:
+                draw_rounded_rect(
+                    self,
+                    x0,
+                    3.0,
+                    x1,
+                    h - 3.0,
+                    radius=max(4, self.radius - 2),
+                    fill=COLORS["bg_control_hover"],
+                    outline="",
+                )
+                fg = COLORS["text_primary"]
+            else:
+                fg = COLORS["text_muted"]
+
+            self.create_text(
+                (x0 + x1) / 2.0,
+                h / 2.0,
+                text=label,
+                fill=fg,
+                font=self.font,
+                anchor="center",
+            )
+
+
+class RoundedPillBadge(_CanvasBase):
     """Insignia tipo píldora redondeada (radius=12) para estado DSP, confianza y métricas."""
 
     def __init__(
         self,
-        master: tk.Misc,
+        master: Any,
         text: str = "",
         bg_pill: str | None = None,
         fg_pill: str | None = None,
@@ -653,13 +895,13 @@ class RoundedPillBadge(tk.Canvas):
             )
 
 
-class RoundedEntryBox(tk.Canvas):
+class RoundedEntryBox(_CanvasBase):
     """Campo de entrada de texto alojado dentro de un contenedor redondeado oscuro."""
 
     def __init__(
         self,
-        master: tk.Misc,
-        textvariable: tk.StringVar,
+        master: Any,
+        textvariable: Any,
         placeholder: str = "",
         radius: int = 10,
         height: int = 34,
@@ -699,7 +941,7 @@ class RoundedEntryBox(tk.Canvas):
             bg=self.bg_input,
             fg=fg_alias or COLORS["text_primary"],
             insertbackground=COLORS["accent_cyan"],
-            relief=tk.FLAT,
+            relief="flat",
             bd=0,
             highlightthickness=0,
             font=entry_font,
@@ -718,15 +960,15 @@ class RoundedEntryBox(tk.Canvas):
     def _show_placeholder(self) -> None:
         self._placeholder_active = True
 
-    def _on_focus_in(self, _e: tk.Event) -> None:
+    def _on_focus_in(self, _e: Any) -> None:
         self._focused = True
         self._draw()
 
-    def _on_focus_out(self, _e: tk.Event) -> None:
+    def _on_focus_out(self, _e: Any) -> None:
         self._focused = False
         self._draw()
 
-    def _on_configure(self, event: tk.Event) -> None:
+    def _on_configure(self, event: Any) -> None:
         w = max(40, int(event.width))
         h = max(24, int(event.height))
         self._draw()
@@ -753,18 +995,15 @@ class RoundedEntryBox(tk.Canvas):
         self.tag_lower("entry_bg")
 
 
-class ModernSlider(tk.Canvas):
+class ModernSlider(_CanvasBase):
     """
-    Deslizador moderno dibujado en tk.Canvas (vertical u horizontal):
-      - Pista redondeada con borde sutil.
-      - Barra de progreso iluminada en cian (#38BDF8) desde 0 dB (bipolar) o desde el mínimo.
-      - Tirador circular limpio con anillo cian al pasar el ratón o arrastrar.
-      - Soporte completo para clic directo, arrastre fluido, rueda del ratón y doble clic.
+    Deslizador moderno dibujado en tk.Canvas (vertical u horizontal) con tooltip flotante
+    en vivo al pasar/arrastrar, rueda del ratón y doble clic para restablecer.
     """
 
     def __init__(
         self,
-        master: tk.Misc,
+        master: Any,
         orient: str = "horizontal",
         min_val: float = 0.0,
         max_val: float = 100.0,
@@ -776,10 +1015,11 @@ class ModernSlider(tk.Canvas):
         height: int | None = None,
         command: Callable[[float], None] | None = None,
         on_double_click: Callable[[], None] | None = None,
+        value_formatter: Callable[[float], str] | None = None,
+        show_tooltip: bool = True,
         parent_bg: str | None = None,
         **kwargs: Any,
     ) -> None:
-        # Alias comunes
         orient = str(kwargs.pop("orientation", orient))
         if "from_" in kwargs:
             min_val = float(kwargs.pop("from_"))
@@ -802,6 +1042,8 @@ class ModernSlider(tk.Canvas):
         self.bipolar = bool(bipolar)
         self.command = command
         self.on_double_click = on_double_click
+        self.value_formatter = value_formatter
+        self.show_tooltip = bool(show_tooltip)
         self.accent_color = str(active_color) if active_color else COLORS["accent_cyan"]
         self.accent_hover_color = str(hover_color) if hover_color else COLORS["accent_cyan_hover"]
         self.track_color = str(track_color) if track_color else COLORS["bg_control"]
@@ -809,9 +1051,10 @@ class ModernSlider(tk.Canvas):
         self._hovered = False
         self._dragging = False
         self._muted = False
+        self._tooltip = FloatingTooltip(self) if self.show_tooltip else None
 
         default_w = 38 if self.orient == "vertical" else 220
-        default_h = 180 if self.orient == "vertical" else 28
+        default_h = 165 if self.orient == "vertical" else 26
         super().__init__(
             master,
             bg=outer_bg,
@@ -844,6 +1087,15 @@ class ModernSlider(tk.Canvas):
             return 0.0
         return snapped
 
+    def _format_tip(self) -> str:
+        if self.value_formatter is not None:
+            return self.value_formatter(self._value)
+        if self.bipolar:
+            return f"{self._value:+.1f}"
+        if self.step >= 1.0:
+            return f"{self._value:.0f}"
+        return f"{self._value:.1f}"
+
     def get(self) -> float:
         return self._value
 
@@ -861,14 +1113,16 @@ class ModernSlider(tk.Canvas):
         self._muted = bool(muted)
         self._draw()
 
-    def _on_enter(self, _e: tk.Event) -> None:
+    def _on_enter(self, _e: Any) -> None:
         self._hovered = True
         self._draw()
 
-    def _on_leave(self, _e: tk.Event) -> None:
+    def _on_leave(self, _e: Any) -> None:
         self._hovered = False
         if not self._dragging:
             self._draw()
+            if self._tooltip is not None:
+                self._tooltip.hide()
 
     def _coord_to_value(self, x: float, y: float) -> float:
         w = max(24, self.winfo_width())
@@ -882,20 +1136,26 @@ class ModernSlider(tk.Canvas):
             norm = max(0.0, min(1.0, (x - pad) / span))
         return self._snap(self.min_val + norm * (self.max_val - self.min_val))
 
-    def _on_press(self, event: tk.Event) -> None:
+    def _on_press(self, event: Any) -> None:
         self._dragging = True
         self.set(self._coord_to_value(event.x, event.y), trigger=True)
         self._draw()
+        if self._tooltip is not None and hasattr(event, "x_root"):
+            self._tooltip.show(self._format_tip(), event.x_root, event.y_root)
 
-    def _on_drag(self, event: tk.Event) -> None:
+    def _on_drag(self, event: Any) -> None:
         if self._dragging:
             self.set(self._coord_to_value(event.x, event.y), trigger=True)
+            if self._tooltip is not None and hasattr(event, "x_root"):
+                self._tooltip.show(self._format_tip(), event.x_root, event.y_root)
 
-    def _on_release(self, _event: tk.Event) -> None:
+    def _on_release(self, _event: Any) -> None:
         self._dragging = False
         self._draw()
+        if self._tooltip is not None:
+            self._tooltip.hide()
 
-    def _on_wheel(self, event: tk.Event, forced_dir: int | None = None) -> str:
+    def _on_wheel(self, event: Any, forced_dir: int | None = None) -> str:
         direction = forced_dir if forced_dir is not None else (1 if getattr(event, "delta", 0) > 0 else -1)
         self.set(self._value + direction * self.wheel_step, trigger=True)
         return "break"
@@ -920,7 +1180,6 @@ class ModernSlider(tk.Canvas):
             bottom = h - pad
             track_span = max(1.0, bottom - top)
 
-            # Pista completa
             draw_rounded_rect(
                 self,
                 cx - track_w / 2.0,
@@ -933,7 +1192,6 @@ class ModernSlider(tk.Canvas):
                 width=1.0,
             )
 
-            # Línea sutil en 0 dB si es bipolar
             if self.bipolar:
                 y0 = bottom - zero_norm * track_span
                 self.create_line(cx - 8, y0, cx + 8, y0, fill=COLORS["border_strong"], width=1.0)
@@ -982,6 +1240,10 @@ class ModernSlider(tk.Canvas):
                 width=1.0,
             )
 
+            if self.bipolar:
+                x0 = left + zero_norm * track_span
+                self.create_line(x0, cy - 7, x0, cy + 7, fill=COLORS["border_strong"], width=1.0)
+
             thumb_x = left + norm * track_span
             fill_a = (left + zero_norm * track_span) if self.bipolar else left
             x_lo, x_hi = min(fill_a, thumb_x), max(fill_a, thumb_x)
@@ -1009,12 +1271,12 @@ class ModernSlider(tk.Canvas):
             )
 
 
-class RoundedToggle(tk.Canvas):
-    """Interruptor tipo Fluent pill switch (activo verde/cian o apagado)."""
+class RoundedToggle(_CanvasBase):
+    """Interruptor tipo Fluent pill switch (activo verde/cian/púrpura o apagado)."""
 
     def __init__(
         self,
-        master: tk.Misc,
+        master: Any,
         value: bool = True,
         on_color: str | None = None,
         command: Callable[[bool], None] | None = None,
@@ -1038,8 +1300,8 @@ class RoundedToggle(tk.Canvas):
         super().__init__(
             master,
             bg=outer_bg,
-            width=44,
-            height=24,
+            width=42,
+            height=22,
             highlightthickness=0,
             bd=0,
             cursor="hand2",
@@ -1062,34 +1324,34 @@ class RoundedToggle(tk.Canvas):
         if trigger and self.command is not None:
             self.command(self._value)
 
-    def _toggle(self, _event: tk.Event) -> None:
+    def _toggle(self, _event: Any) -> None:
         self.set(not self._value, trigger=True)
 
     def _draw(self) -> None:
         self.delete("all")
-        w, h = 44, 24
+        w, h = 42, 22
         if self._value:
             fill = self.on_color
             border = self.on_color
-            cx = w - 12
+            cx = w - 11
             knob = COLORS["bg_app"]
         else:
             fill = COLORS["bg_control_hover"] if self._hovered else COLORS["bg_input"]
             border = COLORS["border_strong"]
-            cx = 12
+            cx = 11
             knob = COLORS["text_secondary"]
 
-        draw_rounded_rect(self, 1, 1, w - 2, h - 2, radius=11, fill=fill, outline=border, width=1.0)
-        self.create_oval(cx - 7, 5, cx + 7, h - 5, fill=knob, outline="")
+        draw_rounded_rect(self, 1, 1, w - 2, h - 2, radius=10, fill=fill, outline=border, width=1.0)
+        self.create_oval(cx - 6.5, 4.5, cx + 6.5, h - 4.5, fill=knob, outline="")
 
 
-class RoundedLevelMeter(tk.Canvas):
+class RoundedLevelMeter(_CanvasBase):
     """Medidor ligero de nivel y actividad DSP en tiempo real con bordes redondeados."""
 
     def __init__(
         self,
-        master: tk.Misc,
-        height: int = 22,
+        master: Any,
+        height: int = 20,
         parent_bg: str | None = None,
         **kwargs: Any,
     ) -> None:
@@ -1126,7 +1388,7 @@ class RoundedLevelMeter(tk.Canvas):
     def _draw(self) -> None:
         self.delete("all")
         w = max(80, self.winfo_width() if self.winfo_width() > 1 else 260)
-        h = max(18, self.winfo_height() if self.winfo_height() > 1 else 22)
+        h = max(16, self.winfo_height() if self.winfo_height() > 1 else 20)
 
         draw_rounded_rect(
             self,
@@ -1141,7 +1403,7 @@ class RoundedLevelMeter(tk.Canvas):
         )
 
         bar_pad = 4.0
-        bar_w = max(20.0, w - 86.0)
+        bar_w = max(20.0, w - 84.0)
         norm = max(0.0, min(1.0, (self._rms_db + 54.0) / 54.0))
         norm = max(norm, self._level * 0.92)
         fill_w = norm * bar_w
@@ -1161,7 +1423,7 @@ class RoundedLevelMeter(tk.Canvas):
                 bar_pad,
                 bar_pad + fill_w,
                 h - bar_pad,
-                radius=5,
+                radius=4,
                 fill=bar_color,
                 outline="",
             )
@@ -1178,3 +1440,50 @@ class RoundedLevelMeter(tk.Canvas):
             font=FONTS["mono_small"],
             anchor="e",
         )
+
+
+class SmoothScrollFrame(_FrameBase):
+    """Contenedor con scroll vertical estilizado oscuro para pantallas compactas."""
+
+    def __init__(self, master: Any, bg: str | None = None) -> None:
+        bg_color = bg or COLORS["bg_app"]
+        super().__init__(master, bg=bg_color, bd=0, highlightthickness=0)
+        self.canvas = tk.Canvas(self, bg=bg_color, bd=0, highlightthickness=0)
+        self.scrollbar = ttk.Scrollbar(
+            self,
+            orient="vertical",
+            command=self.canvas.yview,
+            style="Dark.Vertical.TScrollbar",
+        )
+        self.inner = tk.Frame(self.canvas, bg=bg_color, bd=0, highlightthickness=0)
+        self._win_id = self.canvas.create_window((0, 0), window=self.inner, anchor="nw")
+        self.canvas.configure(yscrollcommand=self.scrollbar.set)
+
+        self.canvas.pack(side="left", fill="both", expand=True)
+        self.scrollbar.pack(side="right", fill="y", padx=(2, 0))
+
+        self.inner.bind("<Configure>", self._on_inner_configure)
+        self.canvas.bind("<Configure>", self._on_canvas_configure)
+        self.canvas.bind("<Enter>", lambda _e: self._bind_wheel(True))
+        self.canvas.bind("<Leave>", lambda _e: self._bind_wheel(False))
+
+    def _on_inner_configure(self, _event: Any) -> None:
+        self.canvas.configure(scrollregion=self.canvas.bbox("all"))
+
+    def _on_canvas_configure(self, event: Any) -> None:
+        self.canvas.itemconfigure(self._win_id, width=max(100, int(event.width)))
+
+    def _on_mousewheel(self, event: Any) -> None:
+        delta = -1 if getattr(event, "delta", 0) > 0 else 1
+        self.canvas.yview_scroll(delta, "units")
+
+    def _bind_wheel(self, active: bool) -> None:
+        if not TK_AVAILABLE:
+            return
+        if active:
+            self.canvas.bind_all("<MouseWheel>", self._on_mousewheel)
+        else:
+            try:
+                self.canvas.unbind_all("<MouseWheel>")
+            except Exception:
+                pass

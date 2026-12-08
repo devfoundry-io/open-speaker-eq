@@ -1,18 +1,29 @@
 """
-Paleta Windows 11 Fluent Dark, tipografía Segoe UI Variable / Consolas y
+Paleta Windows 11 Fluent Dark OLED, tipografía Segoe UI Variable / Consolas y
 vinculación nativa con dwmapi.dll (barra de título oscura y esquinas redondeadas).
 
 Incluye diccionarios seguros a prueba de fallos (SafeFontDict / SafeColorDict)
-y la función auxiliar get_font() para evitar KeyError en tiempo de ejecución.
+y get_font() / get_color() para evitar KeyError en tiempo de ejecución, además
+de degradación segura si tkinter no está presente en entornos CLI headless.
 """
 
 from __future__ import annotations
 
 import ctypes
 import sys
-import tkinter as tk
-from tkinter import font as tkfont
-from tkinter import ttk
+from typing import Any
+
+try:
+    import tkinter as tk
+    from tkinter import font as tkfont
+    from tkinter import ttk
+
+    TK_AVAILABLE = True
+except ImportError:  # pragma: no cover - entorno CLI sin python3-tk
+    TK_AVAILABLE = False
+    tk = None  # type: ignore[assignment]
+    tkfont = None  # type: ignore[assignment]
+    ttk = None  # type: ignore[assignment]
 
 
 class SafeFontDict(dict):
@@ -21,15 +32,16 @@ class SafeFontDict(dict):
     def __getitem__(self, key: str) -> tuple:
         if key in self:
             return super().__getitem__(key)
-        # Fallbacks semánticos armónicos
         k = str(key).lower()
         if any(h in k for h in ("brand", "title", "header", "heading", "h1")):
             return self.get("h1", ("Segoe UI", 12, "bold"))
         if any(h in k for h in ("h2", "subtitle")):
             return self.get("h2", ("Segoe UI", 10, "bold"))
         if "mono" in k:
-            if "val" in k or "bold" in k:
+            if "val" in k or "bold" in k or "metric" in k:
                 return self.get("mono_bold", ("Consolas", 9, "bold"))
+            if "micro" in k:
+                return self.get("mono_micro", ("Consolas", 7))
             if "small" in k:
                 return self.get("mono_small", ("Consolas", 8))
             return self.get("mono", ("Consolas", 9))
@@ -52,6 +64,8 @@ class SafeColorDict(dict):
         if key in self:
             return super().__getitem__(key)
         k = str(key).lower()
+        if "purple" in k or "violet" in k:
+            return "#A855F7"
         if "blue" in k:
             return "#0284C7"
         if "cyan" in k:
@@ -83,12 +97,13 @@ COLORS = SafeColorDict(
         "bg_control_hover": "#233044",
         "bg_input": "#0B101B",
         "bg_canvas": "#090E1A",
+        "bg_tooltip": "#0F172A",
         "border_subtle": "#243044",
         "border_strong": "#334155",
         "text_primary": "#F8FAFC",
         "text_secondary": "#CBD5E1",
         "text_muted": "#94A3B8",
-        # Cian
+        # Cian primario
         "accent_cyan": "#38BDF8",
         "accent_cyan_hover": "#7DD3FC",
         "accent_cyan_active": "#0EA5E9",
@@ -108,14 +123,23 @@ COLORS = SafeColorDict(
         "accent_amber": "#F59E0B",
         "accent_amber_bg": "#2B1E09",
         "accent_amber_text": "#FCD34D",
-        # Rosa / Alerta
+        # Rosa / Notch / HPF
         "accent_rose": "#F43F5E",
         "accent_rose_bg": "#311020",
         "accent_rose_text": "#FDA4AF",
-        # Rojo (errores)
+        # Rojo
         "accent_red": "#EF4444",
         "accent_red_bg": "#2D1515",
         "accent_red_text": "#F87171",
+        # Púrpura (Salida Dual A+B)
+        "accent_purple": "#A855F7",
+        "accent_purple_hover": "#C084FC",
+        "accent_purple_bg": "#24133B",
+        "accent_purple_text": "#E9D5FF",
+        # RTA FFT
+        "rta_bar": "#144861",
+        "rta_bar_mid": "#1D688C",
+        "rta_peak": "#38BDF8",
     }
 )
 
@@ -140,7 +164,9 @@ FONTS = SafeFontDict(
         "mono": ("Consolas", 9),
         "mono_bold": ("Consolas", 9, "bold"),
         "mono_small": ("Consolas", 8),
+        "mono_micro": ("Consolas", 7),
         "mono_val": ("Consolas", 10, "bold"),
+        "mono_metric": ("Consolas", 10, "bold"),
     }
 )
 
@@ -152,9 +178,7 @@ PALETTE = COLORS
 
 
 def get_font(name: str, fallback: str = "body") -> tuple:
-    """
-    Devuelve una tupla de fuente válida evitando KeyError en tiempo de ejecución.
-    """
+    """Devuelve una tupla de fuente válida evitando KeyError en tiempo de ejecución."""
     if name in FONTS:
         return FONTS[name]
     if fallback in FONTS:
@@ -163,9 +187,7 @@ def get_font(name: str, fallback: str = "body") -> tuple:
 
 
 def get_color(name: str, fallback: str = "text_primary") -> str:
-    """
-    Devuelve un código hexadecimal de color válido evitando KeyError en tiempo de ejecución.
-    """
+    """Devuelve un código hexadecimal de color válido evitando KeyError en tiempo de ejecución."""
     if name in COLORS:
         return COLORS[name]
     if fallback in COLORS:
@@ -173,12 +195,14 @@ def get_color(name: str, fallback: str = "text_primary") -> str:
     return "#F8FAFC"
 
 
-def resolve_fluent_fonts(root: tk.Tk) -> dict[str, tuple]:
+def resolve_fluent_fonts(root: Any) -> dict[str, tuple]:
     """Selecciona Segoe UI Variable (Windows 11) con fallback automático a Segoe UI."""
-    try:
-        available = set(tkfont.families(root))
-    except Exception:
-        available = set()
+    available: set[str] = set()
+    if TK_AVAILABLE and tkfont is not None and root is not None:
+        try:
+            available = set(tkfont.families(root))
+        except Exception:
+            available = set()
 
     display_family = (
         "Segoe UI Variable Display"
@@ -190,7 +214,7 @@ def resolve_fluent_fonts(root: tk.Tk) -> dict[str, tuple]:
         if "Segoe UI Variable Text" in available
         else "Segoe UI"
     )
-    mono_family = "Consolas" if "Consolas" in available else "Courier New"
+    mono_family = "Consolas" if "Consolas" in available else ("Courier New" if available else "Consolas")
 
     FONTS.update(
         {
@@ -213,22 +237,22 @@ def resolve_fluent_fonts(root: tk.Tk) -> dict[str, tuple]:
             "mono": (mono_family, 9),
             "mono_bold": (mono_family, 9, "bold"),
             "mono_small": (mono_family, 8),
+            "mono_micro": (mono_family, 7),
             "mono_val": (mono_family, 10, "bold"),
+            "mono_metric": (mono_family, 10, "bold"),
         }
     )
     return FONTS
 
 
-def apply_windows11_dwm_attributes(root: tk.Tk, bg_color: str = "#090D16") -> None:
+def apply_windows11_dwm_attributes(root: Any, bg_color: str = "#090D16") -> None:
     """
     Aplica atributos nativos de Windows 11 DWM sobre el HWND real:
       - Barra de título oscura (DWMWA_USE_IMMERSIVE_DARK_MODE = 20)
       - Esquinas exteriores redondeadas (DWMWA_WINDOW_CORNER_PREFERENCE = 33 -> 2)
       - Borde sutil #1E293B (DWMWA_BORDER_COLOR = 34 -> COLORREF BGR 0x003B291E)
-
-    Envuelto en try/except seguros para mantener compatibilidad total con Windows 10.
     """
-    if sys.platform != "win32":
+    if sys.platform != "win32" or not TK_AVAILABLE or root is None:
         return
 
     try:
@@ -245,7 +269,6 @@ def apply_windows11_dwm_attributes(root: tk.Tk, bg_color: str = "#090D16") -> No
             hwnd, 20, ctypes.byref(dark_mode), ctypes.sizeof(dark_mode)
         )
         if rc != 0:
-            # Respaldo para compilaciones tempranas de Windows 10 (1903/1909)
             dwm.DwmSetWindowAttribute(
                 hwnd, 19, ctypes.byref(dark_mode), ctypes.sizeof(dark_mode)
             )
@@ -255,7 +278,6 @@ def apply_windows11_dwm_attributes(root: tk.Tk, bg_color: str = "#090D16") -> No
             hwnd, 33, ctypes.byref(corner_pref), ctypes.sizeof(corner_pref)
         )
 
-        # #1E293B -> BGR 0x003B291E
         border_color = ctypes.c_uint32(0x003B291E)
         dwm.DwmSetWindowAttribute(
             hwnd, 34, ctypes.byref(border_color), ctypes.sizeof(border_color)
@@ -264,12 +286,14 @@ def apply_windows11_dwm_attributes(root: tk.Tk, bg_color: str = "#090D16") -> No
         pass
 
 
-def apply_dark_theme(root: tk.Tk) -> ttk.Style:
-    """Configura la paleta Mica oscura, tipografía Fluent y estilos ttk limpios."""
+def apply_dark_theme(root: Any) -> Any:
+    """Configura la paleta OLED Fluent Dark, tipografía y estilos ttk limpios."""
     resolve_fluent_fonts(root)
+    if not TK_AVAILABLE or ttk is None or root is None:
+        return None
+
     root.configure(bg=COLORS["bg_app"])
 
-    # Estilizar lista desplegable interna de ttk.Combobox
     root.option_add("*TCombobox*Listbox.background", COLORS["bg_input"])
     root.option_add("*TCombobox*Listbox.foreground", COLORS["text_primary"])
     root.option_add("*TCombobox*Listbox.selectBackground", COLORS["accent_cyan"])
@@ -279,7 +303,7 @@ def apply_dark_theme(root: tk.Tk) -> ttk.Style:
     style = ttk.Style(root)
     try:
         style.theme_use("clam")
-    except tk.TclError:
+    except Exception:
         pass
 
     style.configure(
@@ -304,7 +328,7 @@ def apply_dark_theme(root: tk.Tk) -> ttk.Style:
         bordercolor=COLORS["border_subtle"],
         lightcolor=COLORS["border_subtle"],
         darkcolor=COLORS["border_subtle"],
-        padding=(8, 5),
+        padding=(8, 4),
     )
     style.map(
         "Dark.TCombobox",
@@ -321,7 +345,7 @@ def apply_dark_theme(root: tk.Tk) -> ttk.Style:
         bordercolor=COLORS["bg_input"],
         arrowcolor=COLORS["text_secondary"],
         gripcount=0,
-        width=9,
+        width=8,
     )
     style.map(
         "Dark.Vertical.TScrollbar",

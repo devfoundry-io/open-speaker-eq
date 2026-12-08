@@ -1,14 +1,16 @@
 """
 Controlador de bandeja del sistema (System Tray) usando pystray y Pillow.
 Permite minimizar la ventana manteniendo el motor DSP WASAPI activo en segundo plano,
-alternar Bypass A/B, cambiar presets y salir restaurando el audio de Windows.
+alternar Bypass A/B, abrir/cerrar la Mini-Barra flotante, alternar Salida Dual A+B,
+cambiar presets y salir restaurando el audio de Windows.
 """
 
 from __future__ import annotations
 
 import threading
-from typing import Callable
+from typing import Any, Callable
 
+from audio.device_manager import log_audio
 from core.eq_calculator import PRESET_ORDER, USE_PRESETS
 from core.speaker_repository import resolve_resource_path
 
@@ -22,6 +24,24 @@ try:
     import pystray
 except ImportError:  # pragma: no cover - degradación segura en entornos headless
     pystray = None  # type: ignore[assignment]
+
+
+def format_tray_tooltip(
+    bypassed: bool,
+    preset_id: str,
+    speaker_name: str,
+    extended: dict[str, Any] | None = None,
+) -> str:
+    """Genera el texto del tooltip del icono en bandeja (máx. 120 caracteres en Windows)."""
+    preset_label = USE_PRESETS.get(preset_id, {}).get("label", preset_id)
+    mode = "BYPASS" if bypassed else "EQ ON"
+    ext = extended or {}
+    dual_tag = ""
+    if ext.get("dual_degraded"):
+        dual_tag = " · DUAL DEGRADADO"
+    elif ext.get("dual_active"):
+        dual_tag = " · DUAL A+B"
+    return f"OpenSpeaker EQ ({mode}{dual_tag}) · {preset_label} · {speaker_name}"[:120]
 
 
 def _build_fallback_tray_image():
@@ -57,7 +77,8 @@ def _load_tray_image():
             try:
                 with Image.open(path) as raw:
                     return raw.convert("RGBA").resize((64, 64), Image.Resampling.LANCZOS)
-            except Exception:
+            except Exception as exc:
+                log_audio(f"No se pudo cargar icono de bandeja {path}: {exc}", "WARN")
                 continue
     return _build_fallback_tray_image()
 
@@ -72,12 +93,18 @@ class TrayController:
         on_select_preset: Callable[[str], None],
         on_exit_app: Callable[[], None],
         get_state: Callable[[], tuple[bool, str, str]],
+        on_toggle_mini: Callable[[], None] | None = None,
+        on_toggle_dual: Callable[[], None] | None = None,
+        get_extended_state: Callable[[], dict[str, Any]] | None = None,
     ) -> None:
         self.on_open_window = on_open_window
         self.on_toggle_bypass = on_toggle_bypass
         self.on_select_preset = on_select_preset
         self.on_exit_app = on_exit_app
         self.get_state = get_state
+        self.on_toggle_mini = on_toggle_mini
+        self.on_toggle_dual = on_toggle_dual
+        self.get_extended_state = get_extended_state
         self._icon = None
         self._thread: threading.Thread | None = None
 
@@ -103,30 +130,62 @@ class TrayController:
             for pid in PRESET_ORDER
         )
 
-        menu = pystray.Menu(
+        menu_entries: list[Any] = [
             pystray.MenuItem(
-                "Abrir OpenSpeaker EQ",
+                "Abrir Consola Principal",
                 lambda _icon, _item: self.on_open_window(),
                 default=True,
             ),
+        ]
+        if self.on_toggle_mini is not None:
+            menu_entries.append(
+                pystray.MenuItem(
+                    "Mini-Barra Flotante",
+                    lambda _icon, _item: self.on_toggle_mini(),
+                    checked=lambda _item: bool((self._safe_ext()).get("mini_open", False)),
+                )
+            )
+        menu_entries.append(
             pystray.MenuItem(
                 "Ecualizador activo (EQ ON)",
                 lambda _icon, _item: self.on_toggle_bypass(),
                 checked=lambda _item: not self.get_state()[0],
-            ),
-            pystray.Menu.SEPARATOR,
-            pystray.MenuItem("Cambiar preset rápido", pystray.Menu(*preset_items)),
-            pystray.Menu.SEPARATOR,
-            pystray.MenuItem(
-                "Salir y restaurar audio",
-                lambda _icon, _item: self.on_exit_app(),
-            ),
+            )
+        )
+        if self.on_toggle_dual is not None:
+            menu_entries.append(
+                pystray.MenuItem(
+                    "Salida Dual Sincronizada (A+B)",
+                    lambda _icon, _item: self.on_toggle_dual(),
+                    checked=lambda _item: bool((self._safe_ext()).get("dual_enabled", False)),
+                )
+            )
+        menu_entries.extend(
+            [
+                pystray.Menu.SEPARATOR,
+                pystray.MenuItem("Cambiar preset rápido", pystray.Menu(*preset_items)),
+                pystray.Menu.SEPARATOR,
+                pystray.MenuItem(
+                    "Salir y restaurar audio",
+                    lambda _icon, _item: self.on_exit_app(),
+                ),
+            ]
         )
 
+        menu = pystray.Menu(*menu_entries)
         self._icon = pystray.Icon("OpenSpeakerEQ", image, "OpenSpeaker EQ", menu)
         self._thread = threading.Thread(target=self._icon.run, daemon=True)
         self._thread.start()
         return True
+
+    def _safe_ext(self) -> dict[str, Any]:
+        if self.get_extended_state is None:
+            return {}
+        try:
+            return self.get_extended_state() or {}
+        except Exception as exc:
+            log_audio(f"Error leyendo estado extendido de bandeja: {exc}", "WARN")
+            return {}
 
     def _make_preset_handler(self, preset_id: str):
         return lambda _icon, _item: self.on_select_preset(preset_id)
@@ -139,17 +198,16 @@ class TrayController:
             return
         try:
             bypassed, preset_id, speaker_name = self.get_state()
-            preset_label = USE_PRESETS.get(preset_id, {}).get("label", preset_id)
-            mode = "BYPASS" if bypassed else "EQ ON"
-            self._icon.title = f"OpenSpeaker EQ ({mode}) · {preset_label} · {speaker_name}"[:120]
+            ext = self._safe_ext()
+            self._icon.title = format_tray_tooltip(bypassed, preset_id, speaker_name, ext)
             self._icon.update_menu()
-        except Exception:
-            pass
+        except Exception as exc:
+            log_audio(f"Error actualizando menú de bandeja: {exc}", "WARN")
 
     def stop(self) -> None:
         if self._icon is not None:
             try:
                 self._icon.stop()
-            except Exception:
-                pass
+            except Exception as exc:
+                log_audio(f"Error deteniendo icono de bandeja: {exc}", "WARN")
             self._icon = None

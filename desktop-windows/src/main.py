@@ -183,8 +183,8 @@ def run_audio_deps_self_check() -> int:
             raise RuntimeError("pycaw.pycaw no expuso AudioUtilities/ISimpleAudioVolume.")
 
         # Validar también que los módulos internos de OpenSpeaker EQ cargaron los backends sin error
-        from audio import device_manager, dsp_engine, session_isolator
-        from core.eq_calculator import build_biquad_chain, calculate_dsp_profile
+        from audio import device_manager, dsp_engine, dual_sync, session_isolator
+        from core.eq_calculator import FIXED_BIQUAD_SLOT_COUNT, build_biquad_chain, calculate_dsp_profile
         from core.speaker_repository import SpeakerRepository, resolve_resource_path
 
         if not device_manager.is_audio_backend_available():
@@ -195,6 +195,8 @@ def run_audio_deps_self_check() -> int:
             raise RuntimeError(
                 f"dsp_engine no pudo cargar backends nativos: {dsp_engine.IMPORT_ERROR_DETAIL}"
             )
+        if dual_sync.np is None:
+            raise RuntimeError("audio.dual_sync no pudo acceder a NumPy para retardo/DriftLock.")
         if session_isolator.PYCAW_IMPORT_ERROR_DETAIL:
             raise RuntimeError(
                 f"session_isolator no pudo cargar pycaw/comtypes: {session_isolator.PYCAW_IMPORT_ERROR_DETAIL}"
@@ -207,17 +209,39 @@ def run_audio_deps_self_check() -> int:
         if not speakers_file or not speakers_file.is_file():
             raise RuntimeError("No se resolvió data/speakers.json en el paquete.")
 
-        dsp_profile = calculate_dsp_profile(repo.catalog_speakers[0], preset_id="flat_target")
+        dsp_profile = calculate_dsp_profile(
+            repo.catalog_speakers[0],
+            preset_id="flat_target",
+            placement_mode="wall",
+            notch_filters=[{"fc": 250.0, "gain_db": -3.0, "q": 6.0}],
+            mono_mode=True,
+        )
         chain = build_biquad_chain(dsp_profile, fs=48000.0)
         proc = dsp_engine.BiquadBlockProcessor(sample_rate_hz=48000.0)
         proc.update_chain(chain, bypassed=False)
-        if len(proc._stages) != len(chain.get("biquads") or []):
+        loaded_stages = len(proc._snapshot.stages)
+        if loaded_stages != FIXED_BIQUAD_SLOT_COUNT or loaded_stages != len(chain.get("biquads") or []):
             raise RuntimeError(
-                f"Cadena Biquad inconsistente: {len(proc._stages)} etapas cargadas vs {len(chain.get('biquads') or [])}"
+                f"Cadena Biquad inconsistente: {loaded_stages} etapas cargadas vs {FIXED_BIQUAD_SLOT_COUNT} esperadas"
             )
 
+        # Verificar FFT (RTA) y RingBufferDelayLine / DriftLockController
+        fft_test = numpy.fft.rfft(numpy.hanning(dsp_engine.RTA_FFT_SIZE).astype(numpy.float32))
+        if len(fft_test) != (dsp_engine.RTA_FFT_SIZE // 2 + 1):
+            raise RuntimeError("numpy.fft.rfft devolvió longitud inesperada para RTA.")
+        delay_line = dual_sync.RingBufferDelayLine(sample_rate_hz=48000, max_block=1024)
+        delay_line.set_delay_ms(45.5)
+        pulse_blk = dual_sync.generate_sync_pulse_stereo(512, sample_rate_hz=48000)
+        delayed_blk = delay_line.process(pulse_blk)
+        if delayed_blk is None or delayed_blk.shape != pulse_blk.shape:
+            raise RuntimeError("RingBufferDelayLine falló procesando bloque estéreo de prueba.")
+        drift = dual_sync.DriftLockController(sample_rate_hz=48000)
+        drift_ratio = drift.update(2200.0)
+        if not (dual_sync.MIN_DRIFT_RATIO <= drift_ratio <= dual_sync.MAX_DRIFT_RATIO):
+            raise RuntimeError(f"DriftLockController fuera de rango seguro: {drift_ratio}")
+
         summary_lines = [
-            "AUDIO DEPS OK:",
+            "AUDIO DEPS OK (OpenSpeaker EQ v2.0):",
             f"  python        : {sys.version.split()[0]} ({sys.executable})",
             f"  numpy         : {getattr(numpy, '__version__', 'N/D')} -> {getattr(numpy, '__file__', 'N/D')}",
             f"  pyaudiowpatch : {getattr(pyaudiowpatch, '__version__', 'N/D')} -> {getattr(pyaudiowpatch, '__file__', 'N/D')}",
@@ -226,7 +250,8 @@ def run_audio_deps_self_check() -> int:
             f"  comtypes      : {getattr(comtypes, '__version__', 'N/D')} -> {getattr(comtypes, '__file__', 'N/D')}",
             f"  pystray       : {getattr(pystray, '__file__', 'N/D')}",
             f"  Pillow        : {getattr(Image, '__file__', 'N/D')} ({ImageDraw.__name__})",
-            f"  speakers.json : {speakers_file} ({len(repo.catalog_speakers)} perfiles, {len(proc._stages)} etapas DSP)",
+            f"  speakers.json : {speakers_file} ({len(repo.catalog_speakers)} perfiles, {loaded_stages} etapas DSP)",
+            f"  dual_sync     : RingBufferDelayLine + DriftLock ±0.15 % (ratio={drift_ratio:.6f}) + rfft ({len(fft_test)} bins)",
             f"  audio_log     : {get_audio_engine_log_path()}",
         ]
         report = "\n".join(summary_lines)

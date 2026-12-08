@@ -1,13 +1,15 @@
 """
 Enumeración estricta de dispositivos WASAPI (Loopback, Entrada y Salida Física) con
 PyAudioWPatch, registro rotativo en %APPDATA%\\OpenSpeakerEQ\\audio_engine.log,
-manejo seguro de COM para hilos de trabajo y registro de inicio automático en Windows.
+manejo seguro de COM para hilos de trabajo, almacén de perfiles por dispositivo y
+registro de inicio automático en Windows.
 """
 
 from __future__ import annotations
 
 import contextlib
 from dataclasses import dataclass
+import json
 import logging
 from logging.handlers import RotatingFileHandler
 import os
@@ -138,7 +140,6 @@ def get_backend_import_error_detail() -> str:
     return IMPORT_ERROR_DETAIL
 
 
-
 @contextlib.contextmanager
 def com_thread_scope():
     """Garantiza CoInitialize() en hilos de trabajo en Windows y CoUninitialize() al salir."""
@@ -148,7 +149,6 @@ def com_thread_scope():
             comtypes.CoInitialize()
             did_init = True
         except OSError as exc:
-            # RPC_E_CHANGED_MODE (-2147417850) indica COM ya inicializado en otro apartamento
             if getattr(exc, "winerror", None) != -2147417850:
                 log_audio(f"Advertencia al inicializar COM en hilo: {exc}", "WARN", exc_info=True)
         except Exception as exc:
@@ -177,6 +177,26 @@ def is_low_quality_bluetooth(name: str) -> bool:
         "bthfsenum",
         "telephony",
         "headset",
+    )
+    return any(k in low for k in keywords)
+
+
+def is_likely_bluetooth_device(name: str) -> bool:
+    """Heurística ligera para estimar si un endpoint físico probablemente usa enlace Bluetooth."""
+    low = str(name or "").lower()
+    keywords = (
+        "bluetooth",
+        "a2dp",
+        "bt ",
+        "echo show",
+        "echo dot",
+        "hm 805",
+        "hm-805",
+        "hm805",
+        "wireless",
+        "buds",
+        "airpods",
+        "soundbar bt",
     )
     return any(k in low for k in keywords)
 
@@ -272,7 +292,6 @@ def _get_wasapi_host_info(pa: Any) -> tuple[int | None, str, int | None, int | N
         except Exception as exc:
             log_audio(f"No se pudo consultar paWASAPI con get_host_api_info_by_type: {exc}", "ERROR", exc_info=True)
 
-    # Respaldo únicamente si la constante paWASAPI no existiera en un mock
     try:
         for idx in range(pa.get_host_api_count()):
             info = pa.get_host_api_info_by_index(idx)
@@ -372,7 +391,6 @@ def list_output_devices() -> list[AudioDeviceInfo]:
                     _build_device_info(raw, idx, wasapi_name, def_out_idx, None, def_in_idx)
                 )
 
-            # Ordenar: 1º No Manos-Libres, 2º Predeterminado WASAPI, 3º Alfabético
             devices.sort(
                 key=lambda d: (
                     d.is_hands_free,
@@ -433,7 +451,6 @@ def list_loopback_devices() -> list[AudioDeviceInfo]:
                         exc_info=True,
                     )
 
-            # Garantizar que el loopback predeterminado quede incluido si fue devuelto por separado
             if def_lb_raw is not None and def_lb_idx is not None and def_lb_idx not in seen_indices:
                 if int(def_lb_raw.get("maxInputChannels") or 0) > 0:
                     seen_indices.add(def_lb_idx)
@@ -443,7 +460,6 @@ def list_loopback_devices() -> list[AudioDeviceInfo]:
                         )
                     )
 
-            # Ordenar: 1º Loopback predeterminado, 2º No Manos-Libres, 3º Alfabético
             loopbacks.sort(
                 key=lambda d: (
                     not d.is_default_input,
@@ -461,7 +477,6 @@ def list_input_devices(include_loopbacks: bool = True) -> list[AudioDeviceInfo]:
     Lista las fuentes de captura WASAPI válidas para el motor:
       - Dispositivos WASAPI Loopback (via get_loopback_device_info_generator)
       - Entradas físicas / Cables Virtuales WASAPI (VB-Cable, Voicemeeter, Line-In)
-    Nunca devuelve MME ni DirectSound.
     """
     with com_thread_scope():
         pa = _open_pyaudio()
@@ -501,7 +516,6 @@ def list_input_devices(include_loopbacks: bool = True) -> list[AudioDeviceInfo]:
                     except Exception as exc:
                         log_audio(f"Error listando loopbacks WASAPI: {exc}", "ERROR", exc_info=True)
 
-            # Entradas WASAPI no-loopback (cables virtuales, línea, mezcla estéreo)
             for idx in range(pa.get_device_count()):
                 if idx in seen_indices:
                     continue
@@ -553,6 +567,28 @@ def resolve_output_device(preferred_name: str = "") -> AudioDeviceInfo | None:
         if dev.is_default_output:
             return dev
     return devices[0]
+
+
+def resolve_secondary_output_device(
+    preferred_name: str = "",
+    primary_device: AudioDeviceInfo | None = None,
+) -> AudioDeviceInfo | None:
+    """Resuelve la bocina física secundaria (Bocina B) evitando coincidir con la Principal."""
+    clean = str(preferred_name or "").strip().lower()
+    if not clean:
+        return None
+    devices = list_output_devices()
+    for dev in devices:
+        if primary_device is not None and are_same_physical_endpoint(dev, primary_device):
+            continue
+        if dev.name.lower() == clean:
+            return dev
+    for dev in devices:
+        if primary_device is not None and are_same_physical_endpoint(dev, primary_device):
+            continue
+        if clean in dev.name.lower():
+            return dev
+    return None
 
 
 def find_loopback_for_output(output_device: AudioDeviceInfo | None = None) -> AudioDeviceInfo | None:
@@ -612,7 +648,6 @@ def resolve_capture_device(
     if loopbacks:
         return loopbacks[0]
 
-    # Si no hay loopback (raro), intentar entrada WASAPI disponible
     inputs = list_input_devices(include_loopbacks=True)
     if inputs:
         return inputs[0]
@@ -620,22 +655,47 @@ def resolve_capture_device(
 
 
 def are_same_physical_endpoint(
-    in_dev: AudioDeviceInfo | None,
-    out_dev: AudioDeviceInfo | None,
+    dev_a: AudioDeviceInfo | None,
+    dev_b: AudioDeviceInfo | None,
 ) -> bool:
     """
-    Detecta si el dispositivo de captura Loopback y la bocina física de salida
-    apuntan exactamente al mismo endpoint de Windows (lo que provocaría eco/silencio).
+    Detecta si dos dispositivos apuntan exactamente al mismo endpoint de Windows
+    (por índice o por nombre base sin '[Loopback]').
     """
-    if in_dev is None or out_dev is None:
+    if dev_a is None or dev_b is None:
         return False
-    if in_dev.index == out_dev.index:
+    if dev_a.index == dev_b.index:
         return True
-    if not in_dev.is_loopback:
+    name_a = normalize_endpoint_name(dev_a.name)
+    name_b = normalize_endpoint_name(dev_b.name)
+    if not (name_a and name_b and name_a == name_b):
         return False
-    in_base = normalize_endpoint_name(in_dev.name)
-    out_base = normalize_endpoint_name(out_dev.name)
-    return bool(in_base and out_base and in_base == out_base)
+    # Si ambos son salidas o uno es loopback del otro, comparten endpoint físico
+    if dev_a.is_loopback or dev_b.is_loopback:
+        return True
+    return dev_a.max_output_channels > 0 and dev_b.max_output_channels > 0
+
+
+def validate_dual_device_routing(
+    in_dev: AudioDeviceInfo | None,
+    out_a_dev: AudioDeviceInfo | None,
+    out_b_dev: AudioDeviceInfo | None,
+) -> tuple[bool, str]:
+    """
+    Seguridad anti-bucle para Salida Dual:
+      - Impide elegir la misma bocina en A y B.
+      - Impide elegir como A o B el mismo endpoint físico del Loopback de origen.
+    """
+    if out_a_dev is None or out_b_dev is None:
+        return False, "Selecciona ambas salidas físicas (Bocina A y Bocina B)."
+    if are_same_physical_endpoint(out_a_dev, out_b_dev):
+        return False, f"No puedes asignar el mismo dispositivo ('{out_a_dev.name}') a Bocina A y Bocina B."
+    if in_dev is not None:
+        if are_same_physical_endpoint(in_dev, out_a_dev):
+            return False, f"Bucle evitado: Bocina A ('{out_a_dev.name}') coincide con el origen Loopback."
+        if are_same_physical_endpoint(in_dev, out_b_dev):
+            return False, f"Bucle evitado: Bocina B ('{out_b_dev.name}') coincide con el origen Loopback."
+    return True, ""
 
 
 def compute_device_signature() -> tuple[tuple[str, bool, int, bool], ...]:
@@ -671,6 +731,8 @@ def log_audio_devices_inventory() -> tuple[list[AudioDeviceInfo], list[AudioDevi
             flags.append("DEFAULT")
         if dev.is_hands_free:
             flags.append("HANDS-FREE")
+        if is_likely_bluetooth_device(dev.name):
+            flags.append("BT")
         tag = f" [{' | '.join(flags)}]" if flags else ""
         lines.append(
             f"  OUT [{dev.index}] {dev.name} | sampleRate={dev.default_sample_rate} Hz | "
@@ -687,6 +749,74 @@ def log_audio_devices_inventory() -> tuple[list[AudioDeviceInfo], list[AudioDevi
 
     log_audio("\n".join(lines), "INFO")
     return outputs, loopbacks
+
+
+# ----------------------------------------------------------------------
+# Almacén persistente de Perfiles por Dispositivo (Función 8)
+# %APPDATA%\OpenSpeakerEQ\device_profiles.json
+# ----------------------------------------------------------------------
+
+class DeviceProfileStore:
+    """Guarda y recupera el perfil de bocina/preset/ubicación asociado a cada salida WASAPI."""
+
+    def __init__(self, app_dir: Path | None = None) -> None:
+        self.app_dir = app_dir or get_app_data_dir()
+        self.app_dir.mkdir(parents=True, exist_ok=True)
+        self.path = self.app_dir / "device_profiles.json"
+        self._lock = threading.Lock()
+
+    def load_all(self) -> dict[str, dict[str, Any]]:
+        with self._lock:
+            if not self.path.is_file():
+                return {}
+            try:
+                raw = json.loads(self.path.read_text(encoding="utf-8-sig"))
+                if isinstance(raw, dict):
+                    devices = raw.get("devices") if isinstance(raw.get("devices"), dict) else raw
+                    if isinstance(devices, dict):
+                        return {str(k): dict(v) for k, v in devices.items() if isinstance(v, dict)}
+            except Exception as exc:
+                log_audio(f"Error leyendo device_profiles.json: {exc}", "WARN")
+            return {}
+
+    def _write_all(self, devices: dict[str, dict[str, Any]]) -> None:
+        payload = json.dumps({"schema_version": "2.0.0", "devices": devices}, ensure_ascii=False, indent=2)
+        tmp = self.path.with_suffix(".tmp")
+        tmp.write_text(payload, encoding="utf-8", newline="\n")
+        os.replace(tmp, self.path)
+
+    def get_profile(self, device_name: str) -> dict[str, Any] | None:
+        key = normalize_endpoint_name(device_name)
+        if not key:
+            return None
+        all_map = self.load_all()
+        return all_map.get(key)
+
+    def save_profile(self, device_name: str, profile: dict[str, Any]) -> None:
+        key = normalize_endpoint_name(device_name)
+        if not key or not isinstance(profile, dict):
+            return
+        with self._lock:
+            current = {}
+            if self.path.is_file():
+                try:
+                    raw = json.loads(self.path.read_text(encoding="utf-8-sig"))
+                    if isinstance(raw, dict):
+                        d = raw.get("devices") if isinstance(raw.get("devices"), dict) else raw
+                        if isinstance(d, dict):
+                            current = {str(k): dict(v) for k, v in d.items() if isinstance(v, dict)}
+                except Exception:
+                    current = {}
+            current[key] = {
+                "device_name": str(device_name).strip(),
+                "speaker_id": str(profile.get("speaker_id") or ""),
+                "preset_id": str(profile.get("preset_id") or "flat_target"),
+                "placement_mode": str(profile.get("placement_mode") or "free"),
+                "mono_mode": bool(profile.get("mono_mode", False)),
+                "user_offsets_db": list(profile.get("user_offsets_db") or [0.0] * 10)[:10],
+                "notch_filters": list(profile.get("notch_filters") or [])[:4],
+            }
+            self._write_all(current)
 
 
 # ----------------------------------------------------------------------

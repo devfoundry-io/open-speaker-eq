@@ -722,7 +722,7 @@ class OpenSpeakerDesktopApp:
         # Botón directo de prueba de bocina (Ruido Rosa 3 s) + acciones de respaldo y AutoEQ
         self.test_speaker_btn = RoundedButton(
             body,
-            text="Probar Bocina (Ruido Rosa 3 s)",
+            text="Probar Bocina (Ruido Rosa)",
             command=self._run_speaker_pink_noise_test,
             radius=9,
             height=30,
@@ -1381,15 +1381,20 @@ class OpenSpeakerDesktopApp:
 
     def _run_speaker_pink_noise_test(self) -> None:
         """Envía 3 s de ruido rosa procesado con el EQ activo directamente a la bocina elegida."""
+        if getattr(self.test_speaker_btn, "disabled", False):
+            return
         self.test_speaker_btn.set_disabled(True)
-        self.test_speaker_btn.set_text("Reproduciendo Ruido Rosa (3 s)...")
+        self.test_speaker_btn.set_text("Reproduciendo ruido rosa...")
+        self.diag_feedback_lbl.configure(
+            text="Reproduciendo prueba directa de Ruido Rosa (-16 dBFS) con la cadena DSP activa..."
+        )
 
         def _on_done(ok: bool, msg: str) -> None:
             def _ui_restore() -> None:
                 if self._closing:
                     return
                 self.test_speaker_btn.set_disabled(False)
-                self.test_speaker_btn.set_text("Probar Bocina (Ruido Rosa 3 s)")
+                self.test_speaker_btn.set_text("Probar Bocina (Ruido Rosa)")
                 self.diag_feedback_lbl.configure(text=msg)
 
             try:
@@ -1397,10 +1402,10 @@ class OpenSpeakerDesktopApp:
             except tk.TclError as exc:
                 log_audio(f"Error restaurando botón de prueba de bocina: {exc}", "WARN")
 
-        started = self.audio_engine.play_pink_noise_test(duration_sec=3.0, on_finished=_on_done)
+        started = self.audio_engine.play_pink_noise_test(duration_sec=3.0, on_finish=_on_done)
         if not started:
             self.test_speaker_btn.set_disabled(False)
-            self.test_speaker_btn.set_text("Probar Bocina (Ruido Rosa 3 s)")
+            self.test_speaker_btn.set_text("Probar Bocina (Ruido Rosa)")
 
     def _poll_audio_status(self) -> None:
         if self._closing:
@@ -1486,7 +1491,11 @@ class OpenSpeakerDesktopApp:
             self.telemetry_line_lbl.configure(
                 text=f"In: {in_sr}Hz/{in_ch}ch | Out: {out_sr}Hz/{out_ch}ch | Tramas: {frames_cap} | Nivel: {rms_db:.1f} dBFS"
             )
-            if not tel.get("is_testing_speaker"):
+            if tel.get("is_testing_speaker"):
+                self.diag_feedback_lbl.configure(
+                    text="Reproduciendo prueba directa de Ruido Rosa (-16 dBFS) en la bocina física..."
+                )
+            else:
                 self.diag_feedback_lbl.configure(text=str(tel.get("message") or ""))
         except Exception as exc:
             log_audio(f"Excepción en _poll_audio_status(): {exc}", "ERROR", exc_info=True)

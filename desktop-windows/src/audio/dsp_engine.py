@@ -19,6 +19,7 @@ Arquitectura sin bloqueos ni silencios destructivos:
 from __future__ import annotations
 
 from dataclasses import dataclass
+import inspect
 import math
 import queue
 import sys
@@ -171,14 +172,19 @@ def _resample_stereo(stereo: Any, in_sr: int, out_sr: int) -> Any:
     return np.column_stack((r_l, r_r)).astype(np.float32)
 
 
-def _generate_pink_noise_stereo(num_frames: int, seed: int = 42) -> Any:
-    """Genera ruido rosa suave estéreo en NumPy mediante filtro de Paul Kellet (-14 dBFS RMS)."""
+def _generate_pink_noise_stereo(
+    num_frames: int,
+    sample_rate_hz: int = 48000,
+    seed: int = 42,
+) -> Any:
+    """Genera ruido rosa suave estéreo en NumPy mediante filtro Paul Kellet (-16 dBFS, fades 50 ms)."""
     if np is None or num_frames <= 0:
         return None
+    safe_sr = max(8000, int(sample_rate_hz or 48000))
     rng = np.random.default_rng(seed)
     white = rng.standard_normal((num_frames, 2), dtype=np.float64)
 
-    # Filtro IIR clásico de Paul Kellet para pendiente -3 dB/oct (ruido rosa natural)
+    # Filtro IIR clásico de Paul Kellet para pendiente -3 dB/oct (ruido rosa natural 1/f)
     pink = np.zeros_like(white)
     for ch in range(2):
         w = white[:, ch]
@@ -195,11 +201,12 @@ def _generate_pink_noise_stereo(num_frames: int, seed: int = 42) -> Any:
             out_ch[i] = b0 + b1 + b2 + b3 + b4 + b5 + b6 + wi * 0.5362
             b6 = wi * 0.115926
 
-    # Normalizar a ~ -14 dBFS RMS (~0.20 lineal) y aplicar fade in/out de 40 ms
+    # Normalizar a -16 dBFS RMS (~0.1585 lineal) y aplicar fade-in / fade-out de 50 ms
+    target_rms = 10.0 ** (-16.0 / 20.0)
     rms = float(np.sqrt(np.mean(pink * pink)))
     if rms > 1e-8:
-        pink = pink * (0.20 / rms)
-    fade_len = min(num_frames // 8, 1920)
+        pink = pink * (target_rms / rms)
+    fade_len = min(num_frames // 4, max(1, int(round(0.050 * safe_sr))))
     if fade_len > 1:
         ramp = np.linspace(0.0, 1.0, fade_len, dtype=np.float64)[:, None]
         pink[:fade_len, :] *= ramp
@@ -886,7 +893,7 @@ class NativeDspEngine:
     ) -> tuple[None, int]:
         if self._stop_event.is_set():
             return (None, pyaudio.paComplete)
-        if not in_data:
+        if self._is_testing_speaker or not in_data:
             return (None, pyaudio.paContinue)
 
         try:
@@ -946,6 +953,8 @@ class NativeDspEngine:
 
         if self._stop_event.is_set():
             return (b"\x00" * expected_bytes, pyaudio.paComplete)
+        if self._is_testing_speaker:
+            return (b"\x00" * expected_bytes, pyaudio.paContinue)
 
         try:
             with self._carry_lock:
@@ -1159,21 +1168,49 @@ class NativeDspEngine:
     # ------------------------------------------------------------------
     # Prueba directa de bocina física (Ruido Rosa 3 s con cadena Biquad activa)
     # ------------------------------------------------------------------
+    @staticmethod
+    def _invoke_test_callback(callback: Callable[..., None] | None, ok: bool, msg: str) -> None:
+        if callback is None:
+            return
+        try:
+            sig = inspect.signature(callback)
+            params = list(sig.parameters.values())
+            accepts_varargs = any(p.kind == inspect.Parameter.VAR_POSITIONAL for p in params)
+            positional = [
+                p
+                for p in params
+                if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+            ]
+            if accepts_varargs or len(positional) >= 2:
+                callback(ok, msg)
+            elif len(positional) == 1:
+                callback(ok)
+            else:
+                callback()
+        except (TypeError, ValueError):
+            try:
+                callback(ok, msg)
+            except TypeError:
+                callback()
+
     def play_pink_noise_test(
         self,
         duration_sec: float = 3.0,
-        on_finished: Callable[[bool, str], None] | None = None,
+        on_finish: Callable[..., None] | None = None,
+        on_finished: Callable[..., None] | None = None,
     ) -> bool:
         """
-        Genera 3 segundos de ruido rosa suave en NumPy, lo procesa mediante la cadena
-        Biquad activa (EQ / HPF / Limitador / Bypass) y lo envía directamente a la
-        bocina física seleccionada sin depender del loopback.
+        Genera ruido rosa suave (-16 dBFS, fades 50 ms) en NumPy, lo procesa mediante la
+        cadena Biquad activa (Pre-Ganancia -> HPF -> 10 bandas -> Efectos -> Limitador /
+        Bypass A/B en vivo) y lo envía directamente a la salida física seleccionada.
         """
+        callbacks = [cb for cb in (on_finish, on_finished) if cb is not None]
+
         if pyaudio is None or np is None:
             msg, full_details = self._format_backend_unavailable()
             log_audio(full_details, "ERROR")
-            if on_finished is not None:
-                on_finished(False, msg)
+            for cb in callbacks:
+                self._invoke_test_callback(cb, False, msg)
             return False
 
         if not self._test_lock.acquire(blocking=False):
@@ -1227,19 +1264,35 @@ class NativeDspEngine:
 
                     total_frames = max(1024, int(round(duration_sec * actual_out_sr)))
                     test_proc = BiquadBlockProcessor(sample_rate_hz=float(actual_out_sr))
-                    if self._last_dsp is not None:
-                        chain = build_biquad_chain(
-                            dsp=self._last_dsp,
-                            fs=float(actual_out_sr),
-                            hpf_enabled=self._last_hpf_enabled,
-                            limiter_enabled=self._last_limiter_enabled,
-                            bass_db=self._last_bass_db,
-                            treble_db=self._last_treble_db,
-                        )
-                        test_proc.update_chain(chain, bypassed=self._bypassed)
+
+                    def _sync_test_chain() -> tuple[Any, ...]:
+                        dsp_ref = self._last_dsp
+                        bypassed_val = self._bypassed
+                        hpf_val = self._last_hpf_enabled
+                        lim_val = self._last_limiter_enabled
+                        bass_val = self._last_bass_db
+                        treble_val = self._last_treble_db
+                        if dsp_ref is not None:
+                            chain = build_biquad_chain(
+                                dsp=dsp_ref,
+                                fs=float(actual_out_sr),
+                                hpf_enabled=hpf_val,
+                                limiter_enabled=lim_val,
+                                bass_db=bass_val,
+                                treble_db=treble_val,
+                            )
+                            test_proc.update_chain(chain, bypassed=bypassed_val)
+                        else:
+                            test_proc.set_bypassed(bypassed_val)
+                        return (id(dsp_ref), bypassed_val, hpf_val, lim_val, bass_val, treble_val)
+
+                    last_cfg_sig = _sync_test_chain()
                     test_proc.reset_states()
 
-                    noise_stereo = _generate_pink_noise_stereo(total_frames)
+                    noise_stereo = _generate_pink_noise_stereo(
+                        total_frames,
+                        sample_rate_hz=actual_out_sr,
+                    )
                     if noise_stereo is None:
                         raise RuntimeError("No se pudo generar el búfer de ruido rosa.")
 
@@ -1248,26 +1301,19 @@ class NativeDspEngine:
                         "INFO",
                     )
 
-                    last_dsp_ref = self._last_dsp
-                    last_bypass_ref = self._bypassed
                     idx = 0
                     while idx < total_frames and not self._closing_or_stopped():
-                        # Reflejar cambios en tiempo real si el usuario mueve EQ o Bypass durante la prueba
-                        if (
-                            self._last_dsp is not last_dsp_ref
-                            or self._bypassed != last_bypass_ref
-                        ) and self._last_dsp is not None:
-                            last_dsp_ref = self._last_dsp
-                            last_bypass_ref = self._bypassed
-                            chain = build_biquad_chain(
-                                dsp=last_dsp_ref,
-                                fs=float(actual_out_sr),
-                                hpf_enabled=self._last_hpf_enabled,
-                                limiter_enabled=self._last_limiter_enabled,
-                                bass_db=self._last_bass_db,
-                                treble_db=self._last_treble_db,
-                            )
-                            test_proc.update_chain(chain, bypassed=last_bypass_ref)
+                        # Reflejar cambios en vivo de EQ, HPF, Limitador o Bypass A/B durante la prueba
+                        current_sig = (
+                            id(self._last_dsp),
+                            self._bypassed,
+                            self._last_hpf_enabled,
+                            self._last_limiter_enabled,
+                            self._last_bass_db,
+                            self._last_treble_db,
+                        )
+                        if current_sig != last_cfg_sig:
+                            last_cfg_sig = _sync_test_chain()
 
                         end = min(total_frames, idx + self.block_frames)
                         block = noise_stereo[idx:end, :]
@@ -1319,11 +1365,11 @@ class NativeDspEngine:
                     with self._telemetry_lock:
                         self._is_testing_speaker = False
                     self._test_lock.release()
-                    if on_finished is not None:
+                    for cb in callbacks:
                         try:
-                            on_finished(ok, result_msg)
+                            self._invoke_test_callback(cb, ok, result_msg)
                         except Exception as exc:
-                            log_audio(f"Error en callback on_finished de prueba: {exc}", "ERROR", exc_info=True)
+                            log_audio(f"Error en callback on_finish de prueba: {exc}", "ERROR", exc_info=True)
 
         threading.Thread(target=_worker, name="OpenSpeakerPinkTest", daemon=True).start()
         return True

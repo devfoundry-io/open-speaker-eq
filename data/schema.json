@@ -193,6 +193,23 @@
         "notes": {
           "type": "string",
           "maxLength": 600
+        },
+        "recommendedPlacement": {
+          "type": "string",
+          "enum": ["free", "wall", "corner", "outdoor"]
+        },
+        "monoRecommended": {
+          "type": "boolean"
+        },
+        "notchHintsHz": {
+          "type": "array",
+          "maxItems": 6,
+          "uniqueItems": true,
+          "items": {
+            "type": "number",
+            "minimum": 30,
+            "maximum": 16000
+          }
         }
       }
     }

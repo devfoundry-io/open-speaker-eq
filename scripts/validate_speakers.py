@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """
 validate_speakers.py
-Validador automático acústico, estructural y legal para OpenSpeaker EQ.
+Validador automático acústico, estructural y legal para OpenSpeaker EQ v2.0.
 
 Comprueba:
-  1. Validación de esquema JSON y tipos (data/schema.json + campos obligatorios).
+  1. Validación de esquema JSON y tipos (data/schema.json + campos v2 opcionales).
   2. Reglas de seguridad acústica (límites [-12, +6] dB, preamp <= -max_peak, HPF seguro).
-  3. Auditoría legal de marcas registradas según CONTRIBUTING.md.
+  3. Auditoría legal de marcas registradas y menciones prohibidas según CONTRIBUTING.md.
   4. Sincronización exacta de copias en browser-extension/, android-app/ y web-pwa/ (si existe).
 """
 
@@ -27,6 +27,14 @@ except ImportError:
 
 ISO_BANDS_HZ = [31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000]
 VALID_CONFIDENCE = {"estimado", "medido_comunidad", "medido_verificado", "oficial"}
+VALID_CATEGORIES = {
+    "compact_portable",
+    "tower_subwoofer",
+    "party_trolley",
+    "soundbar",
+    "bookshelf",
+}
+VALID_PLACEMENTS = {"free", "wall", "corner", "outdoor"}
 ENCLOSURE_HPF_FACTOR = {
     "passive_radiator_compact": 1.00,
     "bass_reflex_plastic": 0.95,
@@ -39,6 +47,7 @@ RESTRICTED_TRADEMARK_RE = re.compile(
     re.IGNORECASE,
 )
 JBL_RE = re.compile(r"\bjbl\b", re.IGNORECASE)
+FORBIDDEN_PHONE_RE = re.compile(r"\b(redmi|xiaomi|hyperos)\b", re.IGNORECASE)
 QUALIFIER_RE = re.compile(r"\b(tipo|gen[eé]rica|gen[eé]rico|estilo)\b", re.IGNORECASE)
 DRIVER_MM_RE = re.compile(r"(\d+(?:\.\d+)?)\s*mm\b", re.IGNORECASE)
 
@@ -52,7 +61,7 @@ def round_half_db(val: float) -> float:
 
 
 def compute_dsp_metrics(speaker: dict[str, Any]) -> dict[str, Any]:
-    """Replica el algoritmo DSP de eqCalculator.js para validar seguridad física."""
+    """Replica el algoritmo DSP base para validar seguridad física."""
     specs = speaker.get("specs") or {}
     f_min = clamp(float(specs.get("freq_min_hz", speaker.get("hpf_hz", 100))), 30.0, 300.0)
     f_max = clamp(float(specs.get("freq_max_hz", 14000)), 8000.0, 24000.0)
@@ -115,7 +124,11 @@ def compute_dsp_metrics(speaker: dict[str, Any]) -> dict[str, Any]:
 
     max_peak = max([0.0, *base_gains])
     computed_preamp = -round_half_db(max_peak + 1.0)
-    preamp_db = float(speaker["preamp_db"]) if "preamp_db" in speaker and speaker["preamp_db"] is not None else computed_preamp
+    preamp_db = (
+        float(speaker["preamp_db"])
+        if "preamp_db" in speaker and speaker["preamp_db"] is not None
+        else computed_preamp
+    )
 
     return {
         "hpf_hz": hpf_hz,
@@ -161,6 +174,38 @@ def validate_schema_fallback(data: Any) -> list[str]:
     return errors
 
 
+def _validate_v2_optional_fields(sid: Any, spk: dict[str, Any]) -> list[str]:
+    errors: list[str] = []
+    if "recommendedPlacement" in spk and spk["recommendedPlacement"] is not None:
+        placement = spk["recommendedPlacement"]
+        if not isinstance(placement, str) or placement not in VALID_PLACEMENTS:
+            errors.append(
+                f"[{sid}] 'recommendedPlacement' inválido: '{placement}'. Permitidos: {sorted(VALID_PLACEMENTS)}"
+            )
+
+    if "monoRecommended" in spk and spk["monoRecommended"] is not None:
+        if not isinstance(spk["monoRecommended"], bool):
+            errors.append(f"[{sid}] 'monoRecommended' debe ser booleano (true/false).")
+
+    if "notchHintsHz" in spk and spk["notchHintsHz"] is not None:
+        hints = spk["notchHintsHz"]
+        if not isinstance(hints, list) or len(hints) > 6:
+            errors.append(f"[{sid}] 'notchHintsHz' debe ser una lista de máximo 6 frecuencias.")
+        else:
+            seen_hints: set[float] = set()
+            for val in hints:
+                if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(float(val)):
+                    errors.append(f"[{sid}] Valor inválido en 'notchHintsHz': {val!r}")
+                    continue
+                fval = float(val)
+                if fval < 30.0 or fval > 16000.0:
+                    errors.append(f"[{sid}] Frecuencia en 'notchHintsHz' fuera de [30, 16000] Hz: {fval}")
+                if fval in seen_hints:
+                    errors.append(f"[{sid}] Frecuencia duplicada en 'notchHintsHz': {fval}")
+                seen_hints.add(fval)
+    return errors
+
+
 def validate_speaker_database(data: dict[str, Any], schema: dict[str, Any] | None = None) -> list[str]:
     errors: list[str] = []
 
@@ -199,13 +244,15 @@ def validate_speaker_database(data: dict[str, Any], schema: dict[str, Any] | Non
         if not isinstance(model_name, str) or len(model_name.strip()) < 3:
             errors.append(f"[{sid}] Falta 'model_name'/'name' válido.")
 
-        if not isinstance(category, str) or not category:
-            errors.append(f"[{sid}] Falta 'category'.")
+        if not isinstance(category, str) or category not in VALID_CATEGORIES:
+            errors.append(f"[{sid}] Categoría inválida: '{category}'. Permitidas: {sorted(VALID_CATEGORIES)}")
 
         if confidence not in VALID_CONFIDENCE:
             errors.append(
                 f"[{sid}] 'confidence_level' inválido: '{confidence}'. Permitidos: {sorted(VALID_CONFIDENCE)}"
             )
+
+        errors.extend(_validate_v2_optional_fields(sid, spk))
 
         specs = spk.get("specs")
         if not isinstance(specs, dict) and "hpf_hz" not in spk:
@@ -245,13 +292,16 @@ def validate_speaker_database(data: dict[str, Any], schema: dict[str, Any] | Non
         if category in ("tower_subwoofer", "party_trolley"):
             if hpf_hz < 40:
                 errors.append(f"[{sid}] HPF ({hpf_hz} Hz) demasiado bajo para torre/trolley (mínimo seguro: 40 Hz).")
+        elif category in ("soundbar", "bookshelf"):
+            if hpf_hz < 45:
+                errors.append(f"[{sid}] HPF ({hpf_hz} Hz) demasiado bajo para barra/monitor (mínimo seguro: 45 Hz).")
         elif category == "compact_portable" or has_small_driver:
             if hpf_hz < 75:
                 errors.append(
                     f"[{sid}] HPF ({hpf_hz} Hz) inseguro para bocina compacta o driver < 60 mm (mínimo seguro: 75 Hz)."
                 )
 
-        # 3. Auditoría de marcas registradas (CONTRIBUTING.md)
+        # 3. Auditoría de marcas registradas y menciones prohibidas
         is_generic = bool(spk.get("is_generic_category_profile", False))
         brand_str = str(spk.get("brand", ""))
         is_clone_or_generic = is_generic or ("genérica" in brand_str.lower()) or ("oem" in brand_str.lower())
@@ -261,6 +311,11 @@ def validate_speaker_database(data: dict[str, Any], schema: dict[str, Any] | Non
             *[str(a) for a in (spk.get("model_aliases") or [])],
             *[str(k) for k in (spk.get("bluetooth_keywords") or [])],
         ]
+        all_text_fields = [*fields_to_check, str(spk.get("data_source") or ""), str(spk.get("notes") or "")]
+
+        for text_entry in all_text_fields:
+            if FORBIDDEN_PHONE_RE.search(text_entry):
+                errors.append(f"[{sid}] Referencia prohibida a marca/sistema de teléfono en perfil: '{text_entry}'.")
 
         if is_clone_or_generic:
             for field_text in fields_to_check:
@@ -356,7 +411,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     count = len(speakers_data.get("speakers", []))
-    engine = "jsonschema + reglas acústicas" if jsonschema is not None else "stdlib + reglas acústicas"
+    engine = "jsonschema + reglas acústicas v2" if jsonschema is not None else "stdlib + reglas acústicas v2"
     print(f"OK ({engine}): {count} perfiles validados, seguros y sincronizados.")
     return 0
 

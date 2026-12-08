@@ -1,9 +1,9 @@
 """
-Repositorio de perfiles de bocinas, configuración persistente y respaldos JSON.
+Repositorio de perfiles de bocinas, configuración persistente v2.0 y respaldos JSON.
 
 Carga data/speakers.json (tanto en modo PyInstaller congelado como en ejecución directa),
-sanitiza campos nulos o faltantes para evitar fallos en tiempo de ejecución y guarda la
-configuración local en %APPDATA%\\OpenSpeakerEQ\\settings.json mediante escritura atómica.
+sanitiza campos v1/v2 nulos o faltantes para evitar fallos en tiempo de ejecución y guarda
+la configuración local en %APPDATA%\\OpenSpeakerEQ\\settings.json mediante escritura atómica.
 """
 
 from __future__ import annotations
@@ -16,7 +16,14 @@ import unicodedata
 from pathlib import Path
 from typing import Any
 
-from core.eq_calculator import ISO_BANDS_HZ, clamp, safe_float, to_slug
+from core.eq_calculator import (
+    ISO_BANDS_HZ,
+    PLACEMENT_MODES,
+    clamp,
+    normalize_notch_filters,
+    safe_float,
+    to_slug,
+)
 
 EMBEDDED_SPEAKERS: list[dict[str, Any]] = [
     {
@@ -45,6 +52,9 @@ EMBEDDED_SPEAKERS: list[dict[str, Any]] = [
             "enclosure_type": "passive_radiator_compact",
         },
         "connections": ["bluetooth", "aux", "usb", "microsd"],
+        "recommendedPlacement": "free",
+        "monoRecommended": False,
+        "notchHintsHz": [250, 2600],
         "notes": "Las cajas falsas o réplicas suelen copiar especificaciones originales (65 Hz–20 kHz, 2x50 mm, 20 W RMS) sin cumplirlas físicamente. Este perfil protege los conos pequeños cortando subgraves bajo 100 Hz y suavizando resonancias plásticas en 250 Hz y estridencia en 2–4 kHz.",
     },
     {
@@ -73,6 +83,9 @@ EMBEDDED_SPEAKERS: list[dict[str, Any]] = [
             "enclosure_type": "bass_reflex_plastic",
         },
         "connections": ["bluetooth", "aux", "usb", "microsd", "fm", "mic_in"],
+        "recommendedPlacement": "wall",
+        "monoRecommended": False,
+        "notchHintsHz": [250, 3800],
         "notes": "Las cifras PMPO impresas en cajas locales son publicidad y no representan potencia real. Se estima un amplificador Clase D de ~20 W RMS totales con tendencia a resonar en 250 Hz y presentar agudos duros alrededor de 4 kHz.",
     },
     {
@@ -100,6 +113,9 @@ EMBEDDED_SPEAKERS: list[dict[str, Any]] = [
             "enclosure_type": "bass_reflex_plastic_large",
         },
         "connections": ["bluetooth", "aux", "usb", "mic_in"],
+        "recommendedPlacement": "outdoor",
+        "monoRecommended": True,
+        "notchHintsHz": [240, 4000],
         "notes": "Diseñada para alto volumen en exteriores, pero con gabinete plástico grande que suele presentar pico medio-grave en 250 Hz y tweeter piezoeléctrico o de compresión agresivo en 4 kHz.",
     },
     {
@@ -132,7 +148,10 @@ EMBEDDED_SPEAKERS: list[dict[str, Any]] = [
         "channel_mode": "mono",
         "bluetooth_keywords": ["Echo Show", "Echo Show 5"],
         "base_eq_gains": [-5.0, -3.5, 1.5, -2.5, -1.0, -0.5, 0.0, 1.0, 2.0, 2.5],
-        "notes": "Curva base calculada por física acústica del driver de 42 mm y orientación trasera/inferior (sin cámara anecoica), lista para ajuste fino. Dispositivo MONO: mantén el Expansor Estéreo en neutro (100%) para evitar cancelación de fase. El HPF estricto en 100 Hz protege el cono y evita vibración del chasis.",
+        "recommendedPlacement": "wall",
+        "monoRecommended": True,
+        "notchHintsHz": [250, 2200],
+        "notes": "Curva base calculada por física acústica del driver de 42 mm y orientación trasera/inferior (sin cámara anecoica), lista para ajuste fino. Dispositivo MONO: activa el downmix Mono (-3 dB) para evitar cancelación de fase. El HPF estricto en 100 Hz protege el cono y evita vibración del chasis.",
     },
     {
         "id": "generic-hm-805",
@@ -164,9 +183,107 @@ EMBEDDED_SPEAKERS: list[dict[str, Any]] = [
         "channel_mode": "stereo",
         "bluetooth_keywords": ["HM 805", "HM-805", "HM805"],
         "base_eq_gains": [-3.0, -1.5, 1.5, -2.0, 0.0, 0.0, -1.5, -1.0, 1.5, 2.0],
-        "notes": "Curva base estimada por tamaño de gabinete plástico portátil (sin potencia RMS certificada ni medición anecoica). Al existir variaciones de fabricación en el modelo HM 805, se recomienda afinar las bandas de 125 Hz y 2 kHz usando el botón A/B o el calibrador de micrófono.",
+        "recommendedPlacement": "free",
+        "monoRecommended": False,
+        "notchHintsHz": [240, 2100],
+        "notes": "Curva base estimada por tamaño de gabinete plástico portátil (sin potencia RMS certificada ni medición anecoica). Al existir variaciones de fabricación en el modelo HM 805, se recomienda afinar las bandas de 125 Hz y 2 kHz usando el comparador A/B/C o el asistente auditivo.",
+    },
+    {
+        "id": "compact-tv-soundbar",
+        "model_name": "Barra de sonido compacta para TV / escritorio (genérica)",
+        "brand": "Genérica (Categoría Base)",
+        "category": "soundbar",
+        "is_generic_category_profile": True,
+        "confidence_level": "estimado",
+        "data_source": "Estimación acústica comunitaria para barras de sonido compactas 2.0 de escritorio o televisor con transductores de rango medio (sin medición anecoica).",
+        "claimed_pmpo_label": "Etiquetas comerciales comunes: 100W–600W PMPO (marketing, ignorado en DSP)",
+        "model_aliases": [
+            "Soundbar compacta Bluetooth/AUX (genérica)",
+            "Barra de sonido para TV o monitor 2.0",
+            "Soundbar económica de escritorio USB/AUX",
+        ],
+        "specs": {
+            "freq_min_hz": 85,
+            "freq_max_hz": 17000,
+            "impedance_ohms": 4,
+            "power_rms_watts": 24,
+            "power_peak_watts": 40,
+            "sensitivity_db": None,
+            "driver_type": "2_way_woofer_tweeter",
+            "enclosure_type": "bass_reflex_plastic",
+        },
+        "connections": ["bluetooth", "aux", "usb"],
+        "channel_mode": "stereo",
+        "recommendedPlacement": "wall",
+        "monoRecommended": False,
+        "notchHintsHz": [220, 3200],
+        "notes": "Las barras compactas colocadas debajo del televisor o junto a la pared tienden a reforzar en exceso los 180–250 Hz y a sonar sibilantes cerca de 3.2 kHz. El HPF protector en 81 Hz mantiene limpios los diálogos sin exigir subgraves imposibles.",
+    },
+    {
+        "id": "desktop-2-0-monitors",
+        "model_name": "Monitores de escritorio 2.0 multimedia (genéricos)",
+        "brand": "Genérica (Categoría Base)",
+        "category": "bookshelf",
+        "is_generic_category_profile": True,
+        "confidence_level": "estimado",
+        "data_source": "Estimación acústica comunitaria para pares de monitores activos 2.0 compactos de escritorio con woofers de 3 a 4 pulgadas (sin cámara anecoica).",
+        "claimed_pmpo_label": "Etiquetas comerciales comunes: 50W–300W PMPO (marketing, ignorado en DSP)",
+        "model_aliases": [
+            "Parlantes 2.0 de escritorio USB/AUX/Bluetooth (genéricos)",
+            "Monitores multimedia económicos para PC",
+            "Bocinas estéreo compactas de escritorio",
+        ],
+        "specs": {
+            "freq_min_hz": 70,
+            "freq_max_hz": 19000,
+            "impedance_ohms": 4,
+            "power_rms_watts": 20,
+            "power_peak_watts": 36,
+            "sensitivity_db": None,
+            "driver_type": "2_way_woofer_tweeter",
+            "enclosure_type": "bass_reflex_plastic",
+        },
+        "connections": ["aux", "bluetooth", "usb"],
+        "channel_mode": "stereo",
+        "recommendedPlacement": "free",
+        "monoRecommended": False,
+        "notchHintsHz": [160, 2800],
+        "notes": "Pensada para escucha cercana en escritorio. Controla el acople acústico en la mesa alrededor de 160–250 Hz, suaviza el cruce agudo en 2.8–4 kHz para evitar fatiga y conserva la separación estéreo L/R natural.",
+    },
+    {
+        "id": "cylindrical-portable-360",
+        "model_name": "Bocina portátil cilíndrica 360° con difusor cónico (genérica)",
+        "brand": "Genérica (Categoría Base)",
+        "category": "compact_portable",
+        "is_generic_category_profile": True,
+        "confidence_level": "estimado",
+        "data_source": "Estimación física acústica para bocinas portátiles cilíndricas verticales con radiador pasivo inferior y difusor omnidireccional de 360 grados.",
+        "claimed_pmpo_label": "Etiquetas comerciales comunes: 15W–40W comerciales (ignorado en DSP)",
+        "model_aliases": [
+            "Bocina cilíndrica vertical 360 grados (genérica)",
+            "Parlante portátil omnidireccional tipo botella",
+            "Bocina Bluetooth 360 con radiador inferior",
+        ],
+        "specs": {
+            "freq_min_hz": 95,
+            "freq_max_hz": 15000,
+            "impedance_ohms": 4,
+            "power_rms_watts": 8,
+            "power_peak_watts": 14,
+            "sensitivity_db": None,
+            "driver_type": "full_range",
+            "enclosure_type": "passive_radiator_compact",
+        },
+        "connections": ["bluetooth", "aux", "usb", "microsd"],
+        "channel_mode": "mono",
+        "recommendedPlacement": "outdoor",
+        "monoRecommended": True,
+        "notchHintsHz": [280, 2400],
+        "notes": "El diseño vertical 360° utiliza comúnmente un único transductor interno (Downmix Mono -3 dB recomendado) y presenta resonancia del tubo plástico entre 250 y 300 Hz más pérdida de agudos por difracción superior.",
     },
 ]
+
+VALID_SPATIAL_MODES = ("dual_stereo", "dual_mono", "stereo_pair_lr")
 
 
 def _normalize_search_text(text: str) -> str:
@@ -245,6 +362,23 @@ def sanitize_speaker(raw: Any) -> dict[str, Any] | None:
     ):
         enclosure_type = "passive_radiator_compact"
 
+    raw_placement = str(raw.get("recommendedPlacement") or "free").strip()
+    recommended_placement = raw_placement if raw_placement in PLACEMENT_MODES else "free"
+
+    channel_mode = raw.get("channel_mode")
+    if "monoRecommended" in raw and raw.get("monoRecommended") is not None:
+        mono_recommended = bool(raw.get("monoRecommended"))
+    else:
+        mono_recommended = channel_mode == "mono"
+
+    raw_hints = raw.get("notchHintsHz")
+    notch_hints: list[float] = []
+    if isinstance(raw_hints, list):
+        for item in raw_hints[:6]:
+            hz = safe_float(item, float("nan"))
+            if 30.0 <= hz <= 16000.0 and hz not in notch_hints:
+                notch_hints.append(round(hz, 1))
+
     sanitized: dict[str, Any] = {
         "id": sid,
         "model_name": model_name,
@@ -277,7 +411,10 @@ def sanitize_speaker(raw: Any) -> dict[str, Any] | None:
             str(c) for c in (raw.get("connections") or ["bluetooth"]) if isinstance(c, str)
         ]
         or ["bluetooth"],
-        "channel_mode": raw.get("channel_mode"),
+        "channel_mode": channel_mode,
+        "recommendedPlacement": recommended_placement,
+        "monoRecommended": mono_recommended,
+        "notchHintsHz": notch_hints,
         "notes": str(raw.get("notes") or ""),
     }
 
@@ -290,24 +427,54 @@ def sanitize_speaker(raw: Any) -> dict[str, Any] | None:
     return sanitized
 
 
+def default_dual_output_settings() -> dict[str, Any]:
+    return {
+        "enabled": False,
+        "secondary_device_name": "",
+        "delay_ms": 0.0,
+        "spatial_mode": "dual_stereo",
+        "independent_eq": False,
+        "speaker_b_id": "cat-compact-passive-radiator",
+        "preset_b_id": "flat_target",
+        "placement_b_mode": "free",
+        "trim_a_db": 0.0,
+        "trim_b_db": 0.0,
+        "drift_lock_enabled": True,
+    }
+
+
 def default_settings() -> dict[str, Any]:
     return {
         "speaker_id": "cat-compact-passive-radiator",
         "compare_speaker_id": "",
         "preset_id": "flat_target",
+        "placement_mode": "free",
         "user_offsets_db": [0.0] * 10,
+        "mic_offsets_db": [0.0] * 10,
+        "notch_filters": [],
         "bass_boost_pct": 0,
         "vocal_clarity_pct": 0,
         "safe_loudness_pct": 0,
         "bass_db": 0.0,
         "treble_db": 0.0,
+        "mono_mode": False,
+        "balance_lr": 0.0,
+        "swap_lr": False,
+        "invert_left": False,
+        "invert_right": False,
         "hpf_enabled": True,
         "limiter_enabled": True,
         "bypassed": False,
+        "rta_enabled": True,
+        "auto_device_profile": True,
+        "loudness_matched_ab": True,
+        "active_compare_slot": "A",
+        "ab_slots": {},
         "minimize_to_tray": True,
         "audio_mode": "smart_global",
         "output_device_name": "",
         "input_device_name": "",
+        "dual_output": default_dual_output_settings(),
         "saved_profiles": [],
         "custom_speakers": [],
     }
@@ -385,6 +552,27 @@ class SpeakerRepository:
         return matched
 
     @staticmethod
+    def _sanitize_dual_output(raw: Any) -> dict[str, Any]:
+        base = default_dual_output_settings()
+        if not isinstance(raw, dict):
+            return base
+        merged = {**base, **raw}
+        merged["enabled"] = bool(merged.get("enabled", False))
+        merged["secondary_device_name"] = str(merged.get("secondary_device_name") or "").strip()
+        merged["delay_ms"] = round(clamp(safe_float(merged.get("delay_ms"), 0.0), 0.0, 400.0) * 2.0) / 2.0
+        raw_spatial = str(merged.get("spatial_mode") or "dual_stereo").strip()
+        merged["spatial_mode"] = raw_spatial if raw_spatial in VALID_SPATIAL_MODES else "dual_stereo"
+        merged["independent_eq"] = bool(merged.get("independent_eq", False))
+        merged["speaker_b_id"] = str(merged.get("speaker_b_id") or "cat-compact-passive-radiator").strip()
+        merged["preset_b_id"] = str(merged.get("preset_b_id") or "flat_target").strip()
+        raw_pb = str(merged.get("placement_b_mode") or "free").strip()
+        merged["placement_b_mode"] = raw_pb if raw_pb in PLACEMENT_MODES else "free"
+        merged["trim_a_db"] = round(clamp(safe_float(merged.get("trim_a_db"), 0.0), -12.0, 0.0) * 2.0) / 2.0
+        merged["trim_b_db"] = round(clamp(safe_float(merged.get("trim_b_db"), 0.0), -12.0, 0.0) * 2.0) / 2.0
+        merged["drift_lock_enabled"] = bool(merged.get("drift_lock_enabled", True))
+        return merged
+
+    @staticmethod
     def _sanitize_settings(raw: dict[str, Any]) -> dict[str, Any]:
         base = default_settings()
         merged = {**base, **raw}
@@ -397,20 +585,48 @@ class SpeakerRepository:
         else:
             merged["user_offsets_db"] = [0.0] * 10
 
+        raw_mic = merged.get("mic_offsets_db")
+        if isinstance(raw_mic, list) and len(raw_mic) == 10:
+            merged["mic_offsets_db"] = [
+                clamp(safe_float(v, 0.0), -12.0, 12.0) for v in raw_mic
+            ]
+        else:
+            merged["mic_offsets_db"] = [0.0] * 10
+
+        raw_place = str(merged.get("placement_mode") or "free").strip()
+        merged["placement_mode"] = raw_place if raw_place in PLACEMENT_MODES else "free"
+        merged["notch_filters"] = normalize_notch_filters(merged.get("notch_filters"))
+
         merged["bass_boost_pct"] = int(clamp(safe_float(merged.get("bass_boost_pct"), 0.0), 0.0, 100.0))
         merged["vocal_clarity_pct"] = int(clamp(safe_float(merged.get("vocal_clarity_pct"), 0.0), 0.0, 100.0))
         merged["safe_loudness_pct"] = int(clamp(safe_float(merged.get("safe_loudness_pct"), 0.0), 0.0, 100.0))
         merged["bass_db"] = clamp(safe_float(merged.get("bass_db"), 0.0), -6.0, 6.0)
         merged["treble_db"] = clamp(safe_float(merged.get("treble_db"), 0.0), -6.0, 6.0)
+
+        merged["mono_mode"] = bool(merged.get("mono_mode", False))
+        merged["balance_lr"] = round(clamp(safe_float(merged.get("balance_lr"), 0.0), -1.0, 1.0), 3)
+        merged["swap_lr"] = bool(merged.get("swap_lr", False))
+        merged["invert_left"] = bool(merged.get("invert_left", False))
+        merged["invert_right"] = bool(merged.get("invert_right", False))
+
         merged["hpf_enabled"] = bool(merged.get("hpf_enabled", True))
         merged["limiter_enabled"] = bool(merged.get("limiter_enabled", True))
         merged["bypassed"] = bool(merged.get("bypassed", False))
+        merged["rta_enabled"] = bool(merged.get("rta_enabled", True))
+        merged["auto_device_profile"] = bool(merged.get("auto_device_profile", True))
+        merged["loudness_matched_ab"] = bool(merged.get("loudness_matched_ab", True))
+        slot = str(merged.get("active_compare_slot") or "A").strip()
+        merged["active_compare_slot"] = slot if slot in ("A", "B", "bypass") else "A"
+        if not isinstance(merged.get("ab_slots"), dict):
+            merged["ab_slots"] = {}
+
         merged["minimize_to_tray"] = bool(merged.get("minimize_to_tray", True))
 
         raw_mode = str(merged.get("audio_mode") or "smart_global").strip()
         merged["audio_mode"] = "device_bridge" if raw_mode == "device_bridge" else "smart_global"
         merged["output_device_name"] = str(merged.get("output_device_name") or "").strip()
         merged["input_device_name"] = str(merged.get("input_device_name") or "").strip()
+        merged["dual_output"] = SpeakerRepository._sanitize_dual_output(merged.get("dual_output"))
 
         if not isinstance(merged.get("saved_profiles"), list):
             merged["saved_profiles"] = []
@@ -438,7 +654,7 @@ class SpeakerRepository:
     def export_backup_json(self, target_path: Path, settings: dict[str, Any]) -> None:
         backup = {
             "app": "OpenSpeaker EQ Desktop",
-            "schema_version": "1.0.0",
+            "schema_version": "2.0.0",
             "settings": settings,
         }
         payload = json.dumps(backup, ensure_ascii=False, indent=2)

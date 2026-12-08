@@ -1,19 +1,24 @@
 """
-Motor matemático DSP puro (sin dependencias externas) para OpenSpeaker EQ Desktop.
+Motor matemático DSP puro (sin dependencias externas) para OpenSpeaker EQ Desktop v2.0.
 Incluye:
   - Paridad acústica exacta con web-pwa/js/eqCalculator.js y AutoEQ/REW (.txt).
-  - Cálculo de coeficientes Biquad IIR (Robert Bristow-Johnson Audio EQ Cookbook)
-    normalizados a la frecuencia de muestreo real (44100 / 48000 Hz) para el motor
-    WASAPI de streaming en tiempo real.
+  - Compensación de Posición Acústica (Libre, Pared -2.5 dB, Esquina -4.5 dB, Exterior +2.0 dB).
+  - Downmix Estéreo a Mono Inteligente (-3 dB / 0.7071 sin saturación).
+  - Matriz de enrutamiento por canal: Balance L/R, Swap L/R e Inversión de Polaridad (180°).
+  - Comparador A/B/C igualado en volumen perceptual (Loudness-Matched RMS sin clipping).
+  - Filtros Notch para neutralizar resonancias de gabinete plástico.
+  - Cálculo cacheado de coeficientes Biquad IIR (RBJ Audio EQ Cookbook) en 23 slots fijos.
 
 Reglas estrictas:
   - Nunca usar cifras comerciales PMPO en ningún cálculo DSP.
   - Pre-ganancia negativa recalculada automáticamente para evitar clipping digital.
-  - Cadena de seguridad: Pre-Gain -> HPF 24 dB/oct -> EQ 10 bandas -> Efectos -> Limitador.
+  - Cadena de seguridad:
+      Pre-Gain -> HPF 24 dB/oct -> EQ 10 bandas + Notch + Boundary -> Balance/Mono/Fase -> Efectos -> Limitador.
 """
 
 from __future__ import annotations
 
+from functools import lru_cache
 import math
 import re
 import unicodedata
@@ -23,11 +28,51 @@ ISO_BANDS_HZ: tuple[int, ...] = (31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 
 EQ_FILTER_Q: float = 1.414
 DEFAULT_SAMPLE_RATE_HZ: float = 48000.0
 IDENTITY_BIQUAD: tuple[float, float, float, float, float] = (1.0, 0.0, 0.0, 0.0, 0.0)
+MONO_SUM_GAIN: float = 0.7071067811865476  # 1 / sqrt(2) = -3.01 dB sin saturación
+MAX_NOTCH_FILTERS: int = 4
+FIXED_BIQUAD_SLOT_COUNT: int = 23  # 2 HPF + 10 ISO + 1 SafeBass + 3 Vocal + 2 Shelves + 1 Boundary + 4 Notch
 
 ENCLOSURE_HPF_FACTOR: dict[str, float] = {
     "passive_radiator_compact": 1.00,
     "bass_reflex_plastic": 0.95,
     "bass_reflex_plastic_large": 0.90,
+}
+
+PLACEMENT_ORDER: tuple[str, ...] = ("free", "wall", "corner", "outdoor")
+
+PLACEMENT_MODES: dict[str, dict[str, Any]] = {
+    "free": {
+        "id": "free",
+        "label": "Libre / Escritorio",
+        "short_label": "Libre",
+        "gain_db": 0.0,
+        "freq_hz": 180.0,
+        "kind": "none",
+    },
+    "wall": {
+        "id": "wall",
+        "label": "Contra Pared (-2.5 dB <180 Hz)",
+        "short_label": "Pared",
+        "gain_db": -2.5,
+        "freq_hz": 180.0,
+        "kind": "low_shelf",
+    },
+    "corner": {
+        "id": "corner",
+        "label": "En Esquina (-4.5 dB <180 Hz)",
+        "short_label": "Esquina",
+        "gain_db": -4.5,
+        "freq_hz": 180.0,
+        "kind": "low_shelf",
+    },
+    "outdoor": {
+        "id": "outdoor",
+        "label": "Exterior (+2.0 dB sobre fMin)",
+        "short_label": "Exterior",
+        "gain_db": 2.0,
+        "freq_hz": 180.0,
+        "kind": "safe_boost",
+    },
 }
 
 PRESET_ORDER: tuple[str, ...] = (
@@ -87,6 +132,17 @@ _FILTER_RE = re.compile(
     r"Gain\s+([-+]?\d+(?:[.,]\d+)?)\s*(?:dB)?(?:\s+Q\s+(\d+(?:[.,]\d+)?))?",
     re.IGNORECASE,
 )
+
+# Rejilla perceptual precalculada (60 Hz - 14 kHz, 32 puntos log) para Loudness-Match sin asignaciones
+_PERCEPTUAL_FREQS_HZ: tuple[float, ...] = tuple(
+    60.0 * ((14000.0 / 60.0) ** (i / 31.0)) for i in range(32)
+)
+_PERCEPTUAL_WEIGHTS: tuple[float, ...] = tuple(
+    # Mayor peso en banda vocal/presencia (250 Hz - 5 kHz) y espectro de ruido rosa
+    (0.65 + 0.55 * math.exp(-0.5 * ((math.log2(f / 1400.0) / 1.45) ** 2)))
+    for f in _PERCEPTUAL_FREQS_HZ
+)
+_PERCEPTUAL_WEIGHT_SUM: float = sum(_PERCEPTUAL_WEIGHTS)
 
 
 def safe_float(value: Any, fallback: float = 0.0) -> float:
@@ -155,6 +211,81 @@ def _normalize_band_list(values: Sequence[Any] | None, length: int = 10) -> list
     return [safe_float(v, 0.0) for v in values]
 
 
+def normalize_notch_filters(
+    notch_filters: Sequence[dict[str, Any]] | None,
+    f_max: float = 20000.0,
+) -> list[dict[str, float]]:
+    """Valida hasta MAX_NOTCH_FILTERS filtros notch (-12 a 0 dB, Q 1..16)."""
+    if not isinstance(notch_filters, (list, tuple)):
+        return []
+    upper_fc = clamp(safe_float(f_max, 16000.0), 400.0, 16000.0)
+    cleaned: list[dict[str, float]] = []
+    for item in notch_filters:
+        if not isinstance(item, dict):
+            continue
+        if item.get("enabled", True) is False:
+            continue
+        fc = clamp(safe_float(item.get("fc", item.get("freq_hz", 0.0)), 0.0), 30.0, upper_fc)
+        gain_db = clamp(safe_float(item.get("gain_db"), -4.0), -12.0, 0.0)
+        q_val = clamp(safe_float(item.get("q"), 6.0), 1.0, 16.0)
+        if abs(gain_db) < 0.05:
+            continue
+        cleaned.append(
+            {
+                "fc": round(fc, 1),
+                "gain_db": round_to_half_db(gain_db),
+                "q": round(q_val, 2),
+            }
+        )
+        if len(cleaned) >= MAX_NOTCH_FILTERS:
+            break
+    return cleaned
+
+
+def downmix_stereo_to_mono_sample(left: float, right: float) -> float:
+    """Suma estéreo a mono segura (-3 dB / 0.7071) evitando saturación en señales correladas."""
+    return (safe_float(left, 0.0) + safe_float(right, 0.0)) * MONO_SUM_GAIN
+
+
+def compute_channel_routing(
+    mono_mode: bool = False,
+    balance_lr: float = 0.0,
+    swap_lr: bool = False,
+    invert_left: bool = False,
+    invert_right: bool = False,
+    invert_polarity: bool = False,
+) -> dict[str, Any]:
+    """
+    Calcula la matriz de enrutamiento L/R segura (ganancia <= 1.0 por canal):
+      - Mono (-3 dB): (L + R) * 0.7071
+      - Balance (-1.0 izquierda .. +1.0 derecha): atenúa solo el canal opuesto
+      - Swap L/R: intercambia canales antes de balance/polaridad
+      - Polaridad 180°: invierte signo (-1.0) de uno o ambos canales
+    """
+    bal = clamp(safe_float(balance_lr, 0.0), -1.0, 1.0)
+    if abs(bal) < 0.01:
+        bal = 0.0
+    left_trim = 1.0 if bal <= 0.0 else max(0.0, 1.0 - bal)
+    right_trim = 1.0 if bal >= 0.0 else max(0.0, 1.0 + bal)
+
+    inv_l = bool(invert_left) ^ bool(invert_polarity)
+    inv_r = bool(invert_right) ^ bool(invert_polarity)
+
+    return {
+        "mono_mode": bool(mono_mode),
+        "mono_sum_gain": MONO_SUM_GAIN,
+        "balance_lr": round(bal, 3),
+        "swap_lr": bool(swap_lr),
+        "invert_left": inv_l,
+        "invert_right": inv_r,
+        "invert_polarity": bool(invert_polarity),
+        "left_gain": round(left_trim, 6),
+        "right_gain": round(right_trim, 6),
+        "polarity_left": -1.0 if inv_l else 1.0,
+        "polarity_right": -1.0 if inv_r else 1.0,
+    }
+
+
 def calculate_dsp_profile(
     speaker: dict[str, Any] | None,
     preset_id: str = "flat_target",
@@ -166,6 +297,14 @@ def calculate_dsp_profile(
     psycho_bass_pct: float = 0.0,
     bass_db: float = 0.0,
     treble_db: float = 0.0,
+    placement_mode: str = "free",
+    notch_filters: Sequence[dict[str, Any]] | None = None,
+    mono_mode: bool | None = None,
+    balance_lr: float = 0.0,
+    swap_lr: bool = False,
+    invert_left: bool = False,
+    invert_right: bool = False,
+    invert_polarity: bool = False,
 ) -> dict[str, Any]:
     """Calcula la cadena DSP segura completa para una bocina y parámetros de usuario."""
     spk = speaker if isinstance(speaker, dict) else {}
@@ -261,7 +400,7 @@ def calculate_dsp_profile(
         for i in range(len(ISO_BANDS_HZ))
     ]
 
-    # 8. Efectos DSP seguros
+    # 8. Efectos DSP seguros + Compensación de Posición Acústica (Boundary Gain)
     bass_pct = clamp(bass_boost_pct, 0.0, 100.0)
     safe_bass_hz = round_js(clamp(1.35 * f_min, 80.0, 160.0))
     safe_bass_gain_db = round_to_half_db((bass_pct / 100.0) * 6.0)
@@ -279,6 +418,17 @@ def calculate_dsp_profile(
     bass_shelf_db = clamp(bass_db, -6.0, 6.0)
     treble_shelf_db = clamp(treble_db, -6.0, 6.0)
 
+    placement_key = placement_mode if placement_mode in PLACEMENT_MODES else "free"
+    placement_cfg = PLACEMENT_MODES[placement_key]
+    placement_gain_db = float(placement_cfg["gain_db"])
+    placement_freq_hz = (
+        float(round_js(clamp(1.45 * f_min, max(85.0, float(hpf_hz)), 240.0)))
+        if placement_key == "outdoor"
+        else float(placement_cfg["freq_hz"])
+    )
+
+    clean_notches = normalize_notch_filters(notch_filters, f_max=f_max)
+
     effect_band_offsets: list[float] = []
     for freq in ISO_BANDS_HZ:
         delta = 0.0
@@ -287,6 +437,12 @@ def calculate_dsp_profile(
         if vocal_pct > 0:
             delta += vocal_clarity_cut_db * _bell_weight(float(freq), 250.0, 0.45)
             delta += vocal_clarity_boost_db * _bell_weight(float(freq), 1750.0, 0.72)
+        if placement_key in ("wall", "corner"):
+            delta += eval_shelf_db(float(freq), placement_freq_hz, 0.7071, placement_gain_db, "low")
+        elif placement_key == "outdoor" and freq >= max(70.0, float(hpf_hz) * 0.85):
+            delta += placement_gain_db * _bell_weight(float(freq), placement_freq_hz, 0.60)
+        for notch in clean_notches:
+            delta += eval_peaking_db(float(freq), notch["fc"], notch["q"], notch["gain_db"])
         effect_band_offsets.append(round_to_half_db(delta))
 
     combined_gains = [
@@ -296,12 +452,14 @@ def calculate_dsp_profile(
 
     # 9. Pre-Ganancia segura anti-clipping
     max_band_boost = max([0.0, *final_gains])
+    outdoor_boost_db = placement_gain_db if placement_key == "outdoor" else 0.0
     if (
         safe_bass_gain_db > 0
         or vocal_clarity_boost_db > 0
         or psycho_headroom_db > 0
         or bass_shelf_db > 0
         or treble_shelf_db > 0
+        or outdoor_boost_db > 0
     ):
         nearest_idx = 0
         min_bass_dist = float("inf")
@@ -311,8 +469,24 @@ def calculate_dsp_profile(
                 min_bass_dist = dist
                 nearest_idx = idx
 
+        nearest_outdoor_idx = 0
+        min_outdoor_dist = float("inf")
+        for idx, freq in enumerate(ISO_BANDS_HZ):
+            dist = abs(float(freq) - float(placement_freq_hz))
+            if dist < min_outdoor_dist:
+                min_outdoor_dist = dist
+                nearest_outdoor_idx = idx
+
         peak_at_safe_bass = (
-            safe_bass_gain_db + max(0.0, final_gains[nearest_idx]) + max(0.0, bass_shelf_db)
+            safe_bass_gain_db
+            + max(0.0, final_gains[nearest_idx])
+            + max(0.0, bass_shelf_db)
+            + outdoor_boost_db
+        )
+        peak_at_outdoor = (
+            outdoor_boost_db + max(0.0, final_gains[nearest_outdoor_idx]) + max(0.0, bass_shelf_db)
+            if outdoor_boost_db > 0
+            else 0.0
         )
         peak_at_psycho = (
             psycho_headroom_db + max(0.0, combined_gains[2], combined_gains[3])
@@ -327,6 +501,7 @@ def calculate_dsp_profile(
             max_band_boost,
             *combined_gains,
             peak_at_safe_bass,
+            peak_at_outdoor,
             peak_at_psycho,
             peak_at_vocal,
             peak_at_shelf_low,
@@ -363,6 +538,17 @@ def calculate_dsp_profile(
         "knee_db": 0.0,
     }
 
+    mono_recommended = bool(spk.get("monoRecommended") or spk.get("channel_mode") == "mono")
+    effective_mono = bool(mono_mode) if mono_mode is not None else False
+    routing = compute_channel_routing(
+        mono_mode=effective_mono,
+        balance_lr=balance_lr,
+        swap_lr=swap_lr,
+        invert_left=invert_left,
+        invert_right=invert_right,
+        invert_polarity=invert_polarity,
+    )
+
     return {
         "bands_hz": list(ISO_BANDS_HZ),
         "q_factor": EQ_FILTER_Q,
@@ -376,6 +562,18 @@ def calculate_dsp_profile(
         "final_gains": final_gains,
         "combined_gains": combined_gains,
         "effect_band_offsets": effect_band_offsets,
+        "placement": {
+            "id": placement_key,
+            "label": placement_cfg["label"],
+            "short_label": placement_cfg["short_label"],
+            "kind": placement_cfg["kind"],
+            "freq_hz": placement_freq_hz,
+            "gain_db": placement_gain_db,
+        },
+        "notch_filters": clean_notches,
+        "mono_recommended": mono_recommended,
+        "recommended_placement": str(spk.get("recommendedPlacement") or "free"),
+        "routing": routing,
         "effects": {
             "bass_boost_pct": int(round_js(bass_pct)),
             "safe_bass_hz": safe_bass_hz,
@@ -385,6 +583,8 @@ def calculate_dsp_profile(
             "vocal_clarity_cut_db": vocal_clarity_cut_db,
             "safe_loudness_pct": int(round_js(loud_pct)),
             "safe_loudness_gain_db": safe_loudness_gain_db,
+            "psycho_bass_pct": int(round_js(psycho_pct)),
+            "psycho_headroom_db": psycho_headroom_db,
         },
         "compressor": compressor,
         "pre_gain_db": pre_gain_db,
@@ -394,23 +594,19 @@ def calculate_dsp_profile(
 
 
 # ----------------------------------------------------------------------
-# Diseño de Coeficientes Biquad IIR (RBJ Audio EQ Cookbook)
+# Diseño Cacheado de Coeficientes Biquad IIR (RBJ Audio EQ Cookbook)
 # Devuelve tupla normalizada (b0, b1, b2, a1, a2) con a0 = 1.0
 # ----------------------------------------------------------------------
 
-def design_biquad_highpass(
-    fc: float,
-    q: float = 0.7071,
-    fs: float = DEFAULT_SAMPLE_RATE_HZ,
+@lru_cache(maxsize=1024)
+def _design_biquad_highpass_cached(
+    fc_q: float,
+    q_q: float,
+    fs_q: float,
 ) -> tuple[float, float, float, float, float]:
-    """Coeficientes RBJ High-Pass Filter normalizados a la frecuencia de muestreo fs."""
-    safe_fs = max(8000.0, safe_float(fs, DEFAULT_SAMPLE_RATE_HZ))
-    safe_fc = clamp(safe_float(fc, 100.0), 15.0, safe_fs * 0.45)
-    safe_q = clamp(safe_float(q, 0.7071), 0.2, 10.0)
-
-    w0 = (2.0 * math.pi * safe_fc) / safe_fs
+    w0 = (2.0 * math.pi * fc_q) / fs_q
     cos_w0 = math.cos(w0)
-    alpha = math.sin(w0) / (2.0 * safe_q)
+    alpha = math.sin(w0) / (2.0 * q_q)
 
     b0 = (1.0 + cos_w0) * 0.5
     b1 = -(1.0 + cos_w0)
@@ -421,23 +617,29 @@ def design_biquad_highpass(
     return (b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0)
 
 
-def design_biquad_peaking(
+def design_biquad_highpass(
     fc: float,
-    q: float,
-    gain_db: float,
+    q: float = 0.7071,
     fs: float = DEFAULT_SAMPLE_RATE_HZ,
 ) -> tuple[float, float, float, float, float]:
-    """Coeficientes RBJ Peaking EQ normalizados a fs."""
-    if abs(gain_db) < 0.005:
-        return IDENTITY_BIQUAD
+    """Coeficientes RBJ High-Pass Filter normalizados a la frecuencia de muestreo fs."""
     safe_fs = max(8000.0, safe_float(fs, DEFAULT_SAMPLE_RATE_HZ))
-    safe_fc = clamp(safe_float(fc, 1000.0), 10.0, safe_fs * 0.48)
-    safe_q = clamp(safe_float(q, EQ_FILTER_Q), 0.1, 25.0)
-    amp = 10.0 ** (clamp(gain_db, -30.0, 30.0) / 40.0)
+    safe_fc = clamp(safe_float(fc, 100.0), 15.0, safe_fs * 0.45)
+    safe_q = clamp(safe_float(q, 0.7071), 0.2, 10.0)
+    return _design_biquad_highpass_cached(round(safe_fc, 3), round(safe_q, 4), round(safe_fs, 2))
 
-    w0 = (2.0 * math.pi * safe_fc) / safe_fs
+
+@lru_cache(maxsize=2048)
+def _design_biquad_peaking_cached(
+    fc_q: float,
+    q_q: float,
+    gain_q: float,
+    fs_q: float,
+) -> tuple[float, float, float, float, float]:
+    amp = 10.0 ** (gain_q / 40.0)
+    w0 = (2.0 * math.pi * fc_q) / fs_q
     cos_w0 = math.cos(w0)
-    alpha = math.sin(w0) / (2.0 * safe_q)
+    alpha = math.sin(w0) / (2.0 * q_q)
 
     b0 = 1.0 + alpha * amp
     b1 = -2.0 * cos_w0
@@ -448,24 +650,35 @@ def design_biquad_peaking(
     return (b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0)
 
 
-def design_biquad_low_shelf(
+def design_biquad_peaking(
     fc: float,
-    slope_q: float,
+    q: float,
     gain_db: float,
     fs: float = DEFAULT_SAMPLE_RATE_HZ,
 ) -> tuple[float, float, float, float, float]:
-    """Coeficientes RBJ Low-Shelf normalizados a fs."""
-    if abs(gain_db) < 0.005:
+    """Coeficientes RBJ Peaking EQ normalizados a fs."""
+    clean_gain = safe_float(gain_db, 0.0)
+    if abs(clean_gain) < 0.005:
         return IDENTITY_BIQUAD
     safe_fs = max(8000.0, safe_float(fs, DEFAULT_SAMPLE_RATE_HZ))
-    safe_fc = clamp(safe_float(fc, 140.0), 15.0, safe_fs * 0.45)
-    s = clamp(safe_float(slope_q, 0.7071), 0.2, 2.0)
-    amp = 10.0 ** (clamp(gain_db, -30.0, 30.0) / 40.0)
+    safe_fc = clamp(safe_float(fc, 1000.0), 10.0, safe_fs * 0.48)
+    safe_q = clamp(safe_float(q, EQ_FILTER_Q), 0.1, 25.0)
+    safe_gain = clamp(clean_gain, -30.0, 30.0)
+    return _design_biquad_peaking_cached(round(safe_fc, 2), round(safe_q, 4), round(safe_gain, 3), round(safe_fs, 2))
 
-    w0 = (2.0 * math.pi * safe_fc) / safe_fs
+
+@lru_cache(maxsize=512)
+def _design_biquad_low_shelf_cached(
+    fc_q: float,
+    s_q: float,
+    gain_q: float,
+    fs_q: float,
+) -> tuple[float, float, float, float, float]:
+    amp = 10.0 ** (gain_q / 40.0)
+    w0 = (2.0 * math.pi * fc_q) / fs_q
     cos_w0 = math.cos(w0)
     sin_w0 = math.sin(w0)
-    sqrt_term = max(0.01, (amp + 1.0 / amp) * (1.0 / s - 1.0) + 2.0)
+    sqrt_term = max(0.01, (amp + 1.0 / amp) * (1.0 / s_q - 1.0) + 2.0)
     alpha = (sin_w0 / 2.0) * math.sqrt(sqrt_term)
     two_sqrt_a_alpha = 2.0 * math.sqrt(amp) * alpha
 
@@ -478,24 +691,35 @@ def design_biquad_low_shelf(
     return (b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0)
 
 
-def design_biquad_high_shelf(
+def design_biquad_low_shelf(
     fc: float,
     slope_q: float,
     gain_db: float,
     fs: float = DEFAULT_SAMPLE_RATE_HZ,
 ) -> tuple[float, float, float, float, float]:
-    """Coeficientes RBJ High-Shelf normalizados a fs."""
-    if abs(gain_db) < 0.005:
+    """Coeficientes RBJ Low-Shelf normalizados a fs."""
+    clean_gain = safe_float(gain_db, 0.0)
+    if abs(clean_gain) < 0.005:
         return IDENTITY_BIQUAD
     safe_fs = max(8000.0, safe_float(fs, DEFAULT_SAMPLE_RATE_HZ))
-    safe_fc = clamp(safe_float(fc, 6000.0), 100.0, safe_fs * 0.48)
+    safe_fc = clamp(safe_float(fc, 140.0), 15.0, safe_fs * 0.45)
     s = clamp(safe_float(slope_q, 0.7071), 0.2, 2.0)
-    amp = 10.0 ** (clamp(gain_db, -30.0, 30.0) / 40.0)
+    safe_gain = clamp(clean_gain, -30.0, 30.0)
+    return _design_biquad_low_shelf_cached(round(safe_fc, 2), round(s, 4), round(safe_gain, 3), round(safe_fs, 2))
 
-    w0 = (2.0 * math.pi * safe_fc) / safe_fs
+
+@lru_cache(maxsize=512)
+def _design_biquad_high_shelf_cached(
+    fc_q: float,
+    s_q: float,
+    gain_q: float,
+    fs_q: float,
+) -> tuple[float, float, float, float, float]:
+    amp = 10.0 ** (gain_q / 40.0)
+    w0 = (2.0 * math.pi * fc_q) / fs_q
     cos_w0 = math.cos(w0)
     sin_w0 = math.sin(w0)
-    sqrt_term = max(0.01, (amp + 1.0 / amp) * (1.0 / s - 1.0) + 2.0)
+    sqrt_term = max(0.01, (amp + 1.0 / amp) * (1.0 / s_q - 1.0) + 2.0)
     alpha = (sin_w0 / 2.0) * math.sqrt(sqrt_term)
     two_sqrt_a_alpha = 2.0 * math.sqrt(amp) * alpha
 
@@ -508,6 +732,23 @@ def design_biquad_high_shelf(
     return (b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0)
 
 
+def design_biquad_high_shelf(
+    fc: float,
+    slope_q: float,
+    gain_db: float,
+    fs: float = DEFAULT_SAMPLE_RATE_HZ,
+) -> tuple[float, float, float, float, float]:
+    """Coeficientes RBJ High-Shelf normalizados a fs."""
+    clean_gain = safe_float(gain_db, 0.0)
+    if abs(clean_gain) < 0.005:
+        return IDENTITY_BIQUAD
+    safe_fs = max(8000.0, safe_float(fs, DEFAULT_SAMPLE_RATE_HZ))
+    safe_fc = clamp(safe_float(fc, 6000.0), 100.0, safe_fs * 0.48)
+    s = clamp(safe_float(slope_q, 0.7071), 0.2, 2.0)
+    safe_gain = clamp(clean_gain, -30.0, 30.0)
+    return _design_biquad_high_shelf_cached(round(safe_fc, 2), round(s, 4), round(safe_gain, 3), round(safe_fs, 2))
+
+
 def build_biquad_chain(
     dsp: dict[str, Any],
     fs: float = DEFAULT_SAMPLE_RATE_HZ,
@@ -515,17 +756,24 @@ def build_biquad_chain(
     limiter_enabled: bool = True,
     bass_db: float = 0.0,
     treble_db: float = 0.0,
+    mono_mode: bool | None = None,
+    balance_lr: float | None = None,
+    swap_lr: bool | None = None,
+    invert_left: bool | None = None,
+    invert_right: bool | None = None,
 ) -> dict[str, Any]:
     """
-    Construye la cadena fija de etapas Biquad en tiempo real para el motor WASAPI:
-      - 2 etapas HPF 12 dB/oct en cascada (= 24 dB/oct Linkwitz/Butterworth)
-      - 10 etapas Peaking EQ ISO (31 Hz - 16 kHz, Q=1.414)
-      - 1 etapa Refuerzo de Bajos Seguro (max(1.35 * fMin, HPF, 85 Hz))
-      - 3 etapas Claridad Vocal (limpieza 250 Hz + presencia 2500 Hz + brillo 4500 Hz)
-      - 2 etapas Shelf opcionales (graves 140 Hz / agudos 6000 Hz)
+    Construye la cadena fija de 23 etapas Biquad en tiempo real para el motor WASAPI:
+      - [0..1]   2 etapas HPF 12 dB/oct en cascada (= 24 dB/oct Butterworth)
+      - [2..11]  10 etapas Peaking EQ ISO (31 Hz - 16 kHz, Q=1.414)
+      - [12]     1 etapa Refuerzo de Bajos Seguro (max(1.35 * fMin, HPF, 85 Hz))
+      - [13..15] 3 etapas Claridad Vocal (250 Hz + 2500 Hz + 4500 Hz)
+      - [16..17] 2 etapas Shelf opcionales (graves 140 Hz / agudos 6000 Hz)
+      - [18]     1 etapa Compensación de Posición Acústica (Pared/Esquina/Exterior)
+      - [19..22] 4 slots fijos de Filtros Notch de resonancias de gabinete
 
-    Mantener un número fijo de 18 slots (con IDENTITY_BIQUAD cuando están en 0 dB)
-    preserva exactamente los registros de estado z1/z2 entre cambios de slider.
+    Mantener un número fijo de 23 slots (con IDENTITY_BIQUAD cuando están en 0 dB)
+    preserva exactamente los registros de estado z1/z2 entre cambios de slider sin clics.
     """
     safe_fs = max(8000.0, safe_float(fs, DEFAULT_SAMPLE_RATE_HZ))
     hpf_hz = safe_float(dsp.get("hpf_hz"), 100.0)
@@ -533,6 +781,8 @@ def build_biquad_chain(
     bands = dsp.get("bands_hz") or list(ISO_BANDS_HZ)
     gains = dsp.get("final_gains") or [0.0] * 10
     fx = dsp.get("effects") or {}
+    placement = dsp.get("placement") or {}
+    notches = normalize_notch_filters(dsp.get("notch_filters"), f_max=safe_fs * 0.45)
 
     biquads: list[tuple[float, float, float, float, float]] = []
 
@@ -546,8 +796,10 @@ def build_biquad_chain(
         biquads.append(IDENTITY_BIQUAD)
 
     # 2. 10 bandas ISO paramétricas
-    for band_f, gain_db in zip(bands, gains):
-        biquads.append(design_biquad_peaking(float(band_f), q_factor, safe_float(gain_db, 0.0), safe_fs))
+    for idx in range(len(ISO_BANDS_HZ)):
+        band_f = float(bands[idx]) if idx < len(bands) else float(ISO_BANDS_HZ[idx])
+        gain_db = safe_float(gains[idx], 0.0) if idx < len(gains) else 0.0
+        biquads.append(design_biquad_peaking(band_f, q_factor, gain_db, safe_fs))
 
     # 3. Refuerzo de Bajos Seguro (nunca por debajo del corte HPF ni de 85 Hz)
     safe_bass_gain = safe_float(fx.get("safe_bass_gain_db"), 0.0)
@@ -568,17 +820,50 @@ def build_biquad_chain(
     biquads.append(design_biquad_low_shelf(140.0, 0.7071, bass_shelf, safe_fs))
     biquads.append(design_biquad_high_shelf(6000.0, 0.7071, treble_shelf, safe_fs))
 
+    # 6. Compensación de posición acústica (Boundary Gain)
+    p_kind = str(placement.get("kind") or "none")
+    p_freq = safe_float(placement.get("freq_hz"), 180.0)
+    p_gain = safe_float(placement.get("gain_db"), 0.0)
+    if p_kind == "low_shelf" and abs(p_gain) >= 0.01:
+        biquads.append(design_biquad_low_shelf(p_freq, 0.7071, p_gain, safe_fs))
+    elif p_kind == "safe_boost" and abs(p_gain) >= 0.01:
+        safe_out_fc = max(p_freq, 85.0, hpf_hz if hpf_enabled else 0.0)
+        biquads.append(design_biquad_peaking(safe_out_fc, 1.05, p_gain, safe_fs))
+    else:
+        biquads.append(IDENTITY_BIQUAD)
+
+    # 7. 4 slots fijos para Filtros Notch
+    for slot_idx in range(MAX_NOTCH_FILTERS):
+        if slot_idx < len(notches):
+            nf = notches[slot_idx]
+            biquads.append(design_biquad_peaking(nf["fc"], nf["q"], nf["gain_db"], safe_fs))
+        else:
+            biquads.append(IDENTITY_BIQUAD)
+
     limiter_info = dsp.get("limiter") or {}
     comp_info = dsp.get("compressor") or {}
     ceiling_db = -0.5
     if limiter_enabled:
         ceiling_db = min(ceiling_db, safe_float(limiter_info.get("threshold_db"), -1.0))
 
+    base_routing = dsp.get("routing") or {}
+    routing = compute_channel_routing(
+        mono_mode=bool(base_routing.get("mono_mode", False)) if mono_mode is None else bool(mono_mode),
+        balance_lr=safe_float(base_routing.get("balance_lr"), 0.0) if balance_lr is None else balance_lr,
+        swap_lr=bool(base_routing.get("swap_lr", False)) if swap_lr is None else bool(swap_lr),
+        invert_left=bool(base_routing.get("invert_left", False)) if invert_left is None else bool(invert_left),
+        invert_right=bool(base_routing.get("invert_right", False)) if invert_right is None else bool(invert_right),
+    )
+
+    biquads_tuple = tuple(biquads)
     return {
         "sample_rate_hz": safe_fs,
         "pre_gain_db": safe_float(dsp.get("pre_gain_db"), 0.0),
         "pre_gain_linear": safe_float(dsp.get("pre_gain_linear"), 1.0),
         "biquads": biquads,
+        "biquads_tuple": biquads_tuple,
+        "routing": routing,
+        "notch_filters": notches,
         "compressor": {
             "enabled": bool(comp_info.get("enabled", False)),
             "threshold_db": safe_float(comp_info.get("threshold_db"), -22.0),
@@ -657,7 +942,7 @@ def evaluate_combined_response_db(
     treble_db: float = 0.0,
     fs: float = DEFAULT_SAMPLE_RATE_HZ,
 ) -> list[float]:
-    """Evalúa la respuesta de frecuencia exacta de la cadena Biquad en tiempo real."""
+    """Evalúa la respuesta de frecuencia exacta de toda la cadena Biquad (incl. Boundary y Notch)."""
     chain = build_biquad_chain(
         dsp=dsp,
         fs=fs,
@@ -668,13 +953,93 @@ def evaluate_combined_response_db(
     )
     active_biquads = [b for b in chain["biquads"] if b != IDENTITY_BIQUAD]
     out: list[float] = []
+    sample_rate = chain["sample_rate_hz"]
     for raw_f in freqs_hz:
         f = max(1.0, safe_float(raw_f, 20.0))
         db = 0.0
         for coeffs in active_biquads:
-            db += _eval_biquad_magnitude_db(f, chain["sample_rate_hz"], *coeffs)
+            db += _eval_biquad_magnitude_db(f, sample_rate, *coeffs)
         out.append(max(-80.0, db))
     return out
+
+
+def estimate_perceived_loudness_db(
+    dsp: dict[str, Any] | None,
+    hpf_enabled: bool = True,
+    bass_db: float = 0.0,
+    treble_db: float = 0.0,
+    fs: float = DEFAULT_SAMPLE_RATE_HZ,
+) -> float:
+    """
+    Estima la sonoridad RMS perceptual (dB) de una configuración DSP respecto a señal plana 0 dB,
+    ponderando la banda vocal/musical principal (60 Hz - 14 kHz) e incluyendo pre-ganancia y makeup.
+    """
+    if not isinstance(dsp, dict) or not dsp:
+        return 0.0
+    pre_db = safe_float(dsp.get("pre_gain_db"), 0.0)
+    comp = dsp.get("compressor") or {}
+    makeup_db = safe_float(comp.get("makeup_db"), 0.0) * 0.45 if comp.get("enabled") else 0.0
+
+    resp_db = evaluate_combined_response_db(
+        _PERCEPTUAL_FREQS_HZ,
+        dsp=dsp,
+        hpf_enabled=hpf_enabled,
+        bass_db=bass_db,
+        treble_db=treble_db,
+        fs=fs,
+    )
+    energy_sum = 0.0
+    for r_db, weight in zip(resp_db, _PERCEPTUAL_WEIGHTS):
+        lin_sq = 10.0 ** (clamp(r_db, -48.0, 24.0) / 10.0)
+        energy_sum += weight * lin_sq
+
+    avg_energy = max(1e-6, energy_sum / _PERCEPTUAL_WEIGHT_SUM)
+    eq_rms_db = 10.0 * math.log10(avg_energy)
+    return round(clamp(pre_db + makeup_db + eq_rms_db, -24.0, 12.0), 2)
+
+
+def compute_loudness_matched_trims(
+    slots: dict[str, dict[str, Any] | None],
+    fs: float = DEFAULT_SAMPLE_RATE_HZ,
+) -> dict[str, float]:
+    """
+    Calcula atenuaciones seguras (<= 0.0 dB) por memoria (Slot A, Slot B, Original/Bypass)
+    para igualar exactamente la sonoridad perceptual sin introducir clipping digital.
+    """
+    if not slots:
+        return {}
+
+    loudness_map: dict[str, float] = {}
+    for slot_key, cfg in slots.items():
+        if cfg is None or cfg.get("bypassed"):
+            loudness_map[slot_key] = 0.0
+            continue
+        dsp = cfg.get("dsp") if "dsp" in cfg else cfg
+        loudness_map[slot_key] = estimate_perceived_loudness_db(
+            dsp if isinstance(dsp, dict) else None,
+            hpf_enabled=bool(cfg.get("hpf_enabled", True)),
+            bass_db=safe_float(cfg.get("bass_db"), 0.0),
+            treble_db=safe_float(cfg.get("treble_db"), 0.0),
+            fs=fs,
+        )
+
+    target_loudness = min(loudness_map.values())
+    trims: dict[str, float] = {}
+    for slot_key, l_db in loudness_map.items():
+        trim_db = clamp(round(target_loudness - l_db, 2), -18.0, 0.0)
+        if abs(trim_db) < 0.05:
+            trim_db = 0.0
+        trims[slot_key] = trim_db
+    return trims
+
+
+def compute_loudness_matched_linear(
+    slots: dict[str, dict[str, Any] | None],
+    fs: float = DEFAULT_SAMPLE_RATE_HZ,
+) -> dict[str, float]:
+    """Devuelve factores lineales (<= 1.0) para igualar volumen en el motor de audio."""
+    trims = compute_loudness_matched_trims(slots, fs=fs)
+    return {key: round(10.0 ** (db / 20.0), 6) for key, db in trims.items()}
 
 
 def compare_dsp_profiles(
@@ -749,6 +1114,10 @@ def compare_dsp_profiles(
             hpf_phrase = f"con el mismo corte HPF ({active_hpf} Hz)."
         tonal_summary = f"{band_phrase} {hpf_phrase}"
 
+    loudness_trims = compute_loudness_matched_trims(
+        {"A": {"dsp": active_dsp}, "B": {"dsp": compare_dsp}, "bypass": None}
+    )
+
     return {
         "compare_speaker": compare_speaker,
         "compare_dsp": compare_dsp,
@@ -759,6 +1128,7 @@ def compare_dsp_profiles(
         "hpf_text": hpf_text,
         "pre_gain_text": pre_gain_text,
         "tonal_summary": tonal_summary,
+        "loudness_matched_trims_db": loudness_trims,
     }
 
 

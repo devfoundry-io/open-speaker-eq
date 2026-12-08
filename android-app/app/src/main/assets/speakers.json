@@ -1,7 +1,7 @@
 {
-  "schema_version": "1.0.0",
+  "schema_version": "2.0.0",
   "license": "CC-BY-4.0",
-  "updated_at": "2026-12-06",
+  "updated_at": "2026-12-08",
   "speakers": [
     {
       "id": "cat-compact-passive-radiator",
@@ -29,6 +29,9 @@
         "enclosure_type": "passive_radiator_compact"
       },
       "connections": ["bluetooth", "aux", "usb", "microsd"],
+      "recommendedPlacement": "free",
+      "monoRecommended": false,
+      "notchHintsHz": [250, 2600],
       "notes": "Las cajas falsas o réplicas suelen copiar especificaciones originales (65 Hz–20 kHz, 2x50 mm, 20 W RMS) sin cumplirlas físicamente. Este perfil protege los conos pequeños cortando subgraves bajo 100 Hz y suavizando resonancias plásticas en 250 Hz y estridencia en 2–4 kHz."
     },
     {
@@ -57,6 +60,9 @@
         "enclosure_type": "bass_reflex_plastic"
       },
       "connections": ["bluetooth", "aux", "usb", "microsd", "fm", "mic_in"],
+      "recommendedPlacement": "wall",
+      "monoRecommended": false,
+      "notchHintsHz": [250, 3800],
       "notes": "Las cifras PMPO impresas en cajas locales son publicidad y no representan potencia real. Se estima un amplificador Clase D de ~20 W RMS totales con tendencia a resonar en 250 Hz y presentar agudos duros alrededor de 4 kHz."
     },
     {
@@ -84,6 +90,9 @@
         "enclosure_type": "bass_reflex_plastic_large"
       },
       "connections": ["bluetooth", "aux", "usb", "mic_in"],
+      "recommendedPlacement": "outdoor",
+      "monoRecommended": true,
+      "notchHintsHz": [240, 4000],
       "notes": "Diseñada para alto volumen en exteriores, pero con gabinete plástico grande que suele presentar pico medio-grave en 250 Hz y tweeter piezoeléctrico o de compresión agresivo en 4 kHz."
     },
     {
@@ -116,7 +125,10 @@
       "channel_mode": "mono",
       "bluetooth_keywords": ["Echo Show", "Echo Show 5"],
       "base_eq_gains": [-5.0, -3.5, 1.5, -2.5, -1.0, -0.5, 0.0, 1.0, 2.0, 2.5],
-      "notes": "Curva base calculada por física acústica del driver de 42 mm y orientación trasera/inferior (sin cámara anecoica), lista para ajuste fino. Dispositivo MONO: mantén el Expansor Estéreo en neutro (100%) para evitar cancelación de fase. El HPF estricto en 100 Hz protege el cono y evita vibración del chasis."
+      "recommendedPlacement": "wall",
+      "monoRecommended": true,
+      "notchHintsHz": [250, 2200],
+      "notes": "Curva base calculada por física acústica del driver de 42 mm y orientación trasera/inferior (sin cámara anecoica), lista para ajuste fino. Dispositivo MONO: activa el downmix Mono (-3 dB) para evitar cancelación de fase. El HPF estricto en 100 Hz protege el cono y evita vibración del chasis."
     },
     {
       "id": "generic-hm-805",
@@ -148,7 +160,103 @@
       "channel_mode": "stereo",
       "bluetooth_keywords": ["HM 805", "HM-805", "HM805"],
       "base_eq_gains": [-3.0, -1.5, 1.5, -2.0, 0.0, 0.0, -1.5, -1.0, 1.5, 2.0],
-      "notes": "Curva base estimada por tamaño de gabinete plástico portátil (sin potencia RMS certificada ni medición anecoica). Al existir variaciones de fabricación en el modelo HM 805, se recomienda afinar las bandas de 125 Hz y 2 kHz usando el botón A/B o el calibrador de micrófono."
+      "recommendedPlacement": "free",
+      "monoRecommended": false,
+      "notchHintsHz": [240, 2100],
+      "notes": "Curva base estimada por tamaño de gabinete plástico portátil (sin potencia RMS certificada ni medición anecoica). Al existir variaciones de fabricación en el modelo HM 805, se recomienda afinar las bandas de 125 Hz y 2 kHz usando el comparador A/B/C o el asistente auditivo."
+    },
+    {
+      "id": "compact-tv-soundbar",
+      "model_name": "Barra de sonido compacta para TV / escritorio (genérica)",
+      "brand": "Genérica (Categoría Base)",
+      "category": "soundbar",
+      "is_generic_category_profile": true,
+      "confidence_level": "estimado",
+      "data_source": "Estimación acústica comunitaria para barras de sonido compactas 2.0 de escritorio o televisor con transductores de rango medio (sin medición anecoica).",
+      "claimed_pmpo_label": "Etiquetas comerciales comunes: 100W–600W PMPO (marketing, ignorado en DSP)",
+      "model_aliases": [
+        "Soundbar compacta Bluetooth/AUX (genérica)",
+        "Barra de sonido para TV o monitor 2.0",
+        "Soundbar económica de escritorio USB/AUX"
+      ],
+      "specs": {
+        "freq_min_hz": 85,
+        "freq_max_hz": 17000,
+        "impedance_ohms": 4,
+        "power_rms_watts": 24,
+        "power_peak_watts": 40,
+        "sensitivity_db": null,
+        "driver_type": "2_way_woofer_tweeter",
+        "enclosure_type": "bass_reflex_plastic"
+      },
+      "connections": ["bluetooth", "aux", "usb"],
+      "channel_mode": "stereo",
+      "recommendedPlacement": "wall",
+      "monoRecommended": false,
+      "notchHintsHz": [220, 3200],
+      "notes": "Las barras compactas colocadas debajo del televisor o junto a la pared tienden a reforzar en exceso los 180–250 Hz y a sonar sibilantes cerca de 3.2 kHz. El HPF protector en 81 Hz mantiene limpios los diálogos sin exigir subgraves imposibles."
+    },
+    {
+      "id": "desktop-2-0-monitors",
+      "model_name": "Monitores de escritorio 2.0 multimedia (genéricos)",
+      "brand": "Genérica (Categoría Base)",
+      "category": "bookshelf",
+      "is_generic_category_profile": true,
+      "confidence_level": "estimado",
+      "data_source": "Estimación acústica comunitaria para pares de monitores activos 2.0 compactos de escritorio con woofers de 3 a 4 pulgadas (sin cámara anecoica).",
+      "claimed_pmpo_label": "Etiquetas comerciales comunes: 50W–300W PMPO (marketing, ignorado en DSP)",
+      "model_aliases": [
+        "Parlantes 2.0 de escritorio USB/AUX/Bluetooth (genéricos)",
+        "Monitores multimedia económicos para PC",
+        "Bocinas estéreo compactas de escritorio"
+      ],
+      "specs": {
+        "freq_min_hz": 70,
+        "freq_max_hz": 19000,
+        "impedance_ohms": 4,
+        "power_rms_watts": 20,
+        "power_peak_watts": 36,
+        "sensitivity_db": null,
+        "driver_type": "2_way_woofer_tweeter",
+        "enclosure_type": "bass_reflex_plastic"
+      },
+      "connections": ["aux", "bluetooth", "usb"],
+      "channel_mode": "stereo",
+      "recommendedPlacement": "free",
+      "monoRecommended": false,
+      "notchHintsHz": [160, 2800],
+      "notes": "Pensada para escucha cercana en escritorio. Controla el acople acústico en la mesa alrededor de 160–250 Hz, suaviza el cruce agudo en 2.8–4 kHz para evitar fatiga y conserva la separación estéreo L/R natural."
+    },
+    {
+      "id": "cylindrical-portable-360",
+      "model_name": "Bocina portátil cilíndrica 360° con difusor cónico (genérica)",
+      "brand": "Genérica (Categoría Base)",
+      "category": "compact_portable",
+      "is_generic_category_profile": true,
+      "confidence_level": "estimado",
+      "data_source": "Estimación física acústica para bocinas portátiles cilíndricas verticales con radiador pasivo inferior y difusor omnidireccional de 360 grados.",
+      "claimed_pmpo_label": "Etiquetas comerciales comunes: 15W–40W comerciales (ignorado en DSP)",
+      "model_aliases": [
+        "Bocina cilíndrica vertical 360 grados (genérica)",
+        "Parlante portátil omnidireccional tipo botella",
+        "Bocina Bluetooth 360 con radiador inferior"
+      ],
+      "specs": {
+        "freq_min_hz": 95,
+        "freq_max_hz": 15000,
+        "impedance_ohms": 4,
+        "power_rms_watts": 8,
+        "power_peak_watts": 14,
+        "sensitivity_db": null,
+        "driver_type": "full_range",
+        "enclosure_type": "passive_radiator_compact"
+      },
+      "connections": ["bluetooth", "aux", "usb", "microsd"],
+      "channel_mode": "mono",
+      "recommendedPlacement": "outdoor",
+      "monoRecommended": true,
+      "notchHintsHz": [280, 2400],
+      "notes": "El diseño vertical 360° utiliza comúnmente un único transductor interno (Downmix Mono -3 dB recomendado) y presenta resonancia del tubo plástico entre 250 y 300 Hz más pérdida de agudos por difracción superior."
     }
   ]
 }

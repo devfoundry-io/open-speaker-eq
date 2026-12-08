@@ -12,21 +12,34 @@ const speakersDb = JSON.parse(
   fs.readFileSync(path.resolve(process.cwd(), 'data/speakers.json'), 'utf-8')
 );
 
-test('data/speakers.json contains the 3 base generic profiles plus Echo Show 5 (2021) and HM 805 with valid metadata', () => {
-  assert.equal(speakersDb.speakers.length, 5);
+test('data/speakers.json contains the 6 base generic profiles plus Echo Show 5 (2021) and HM 805 with valid v2 metadata', () => {
+  assert.equal(speakersDb.speakers.length, 8);
   const ids = speakersDb.speakers.map((s: { id: string }) => s.id);
   assert.deepEqual(ids, [
     'cat-compact-passive-radiator',
     'cat-tower-subwoofer',
     'cat-party-trolley',
     'amazon-echo-show-5-2021',
-    'generic-hm-805'
+    'generic-hm-805',
+    'compact-tv-soundbar',
+    'desktop-2-0-monitors',
+    'cylindrical-portable-360'
   ]);
 
+  const validPlacements = new Set(['free', 'wall', 'corner', 'outdoor']);
   for (const spk of speakersDb.speakers) {
     assert.equal(spk.confidence_level, 'estimado');
     const allLabels = [spk.model_name, spk.brand, ...(spk.model_aliases || [])].join(' ');
     assert.equal(/\bjbl\b/i.test(allLabels), false, `Forbidden brand detected in ${spk.id}`);
+    if (spk.recommendedPlacement !== undefined) {
+      assert.equal(validPlacements.has(spk.recommendedPlacement), true, `Invalid placement in ${spk.id}`);
+    }
+    if (spk.monoRecommended !== undefined) {
+      assert.equal(typeof spk.monoRecommended, 'boolean', `Invalid monoRecommended in ${spk.id}`);
+    }
+    if (spk.notchHintsHz !== undefined) {
+      assert.equal(Array.isArray(spk.notchHintsHz), true, `Invalid notchHintsHz in ${spk.id}`);
+    }
   }
 });
 

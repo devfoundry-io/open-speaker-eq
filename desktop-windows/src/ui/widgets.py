@@ -7,9 +7,36 @@ arranque instantáneo y mínimo consumo de RAM (< 35 MB).
 from __future__ import annotations
 
 import tkinter as tk
-from typing import Callable, Tuple
+from typing import Any, Callable, Tuple
 
 from ui.theme import COLORS, FONTS
+
+
+def _resolve_outer_bg(master: tk.Misc, parent_bg: str | None = None) -> str:
+    """Obtiene de forma segura el color de fondo del contenedor padre."""
+    if parent_bg:
+        return str(parent_bg)
+    try:
+        bg = master.cget("bg")
+        if bg:
+            return str(bg)
+    except Exception:
+        pass
+    return COLORS["bg_app"]
+
+
+def _parse_padding(padding: Any, default_x: int, default_y: int) -> tuple[int, int]:
+    """Normaliza parámetros de padding como entero o tupla/lista (px, py)."""
+    if isinstance(padding, (tuple, list)):
+        if len(padding) >= 2:
+            return int(padding[0]), int(padding[1])
+        if len(padding) == 1:
+            val = int(padding[0])
+            return val, val
+    elif isinstance(padding, (int, float)):
+        val = int(padding)
+        return val, val
+    return default_x, default_y
 
 
 def draw_rounded_rect(
@@ -76,22 +103,47 @@ class RoundedCard(tk.Canvas):
         fill: str | None = None,
         border_color: str | None = None,
         parent_bg: str | None = None,
-        padding: tuple[int, int] = (14, 12),
+        padding: tuple[int, int] | int = (14, 12),
         auto_height: bool = True,
         height: int | None = None,
+        width: int | None = None,
+        **kwargs: Any,
     ) -> None:
-        outer_bg = parent_bg or str(master.cget("bg"))
-        super().__init__(
-            master,
-            bg=outer_bg,
-            highlightthickness=0,
-            bd=0,
-            height=height if height is not None else 120,
-        )
-        self.radius = radius
+        # Alias retrocompatibles para evitar TypeError
+        corner_radius = kwargs.pop("corner_radius", None)
+        if corner_radius is not None:
+            radius = int(corner_radius)
+        bg_alias = kwargs.pop("bg_color", None) or kwargs.pop("bg", None)
+        if fill is None and bg_alias is not None:
+            fill = str(bg_alias)
+        outline_alias = kwargs.pop("outline", None)
+        if border_color is None and outline_alias is not None:
+            border_color = str(outline_alias)
+        self.border_width = float(kwargs.pop("border_width", 1.0))
+
+        padx_alias = kwargs.pop("padx", None)
+        pady_alias = kwargs.pop("pady", None)
+        pad_x, pad_y = _parse_padding(padding, 14, 12)
+        if padx_alias is not None:
+            pad_x = int(padx_alias)
+        if pady_alias is not None:
+            pad_y = int(pady_alias)
+
+        outer_bg = _resolve_outer_bg(master, parent_bg)
+        canvas_kwargs: dict[str, Any] = {
+            "bg": outer_bg,
+            "highlightthickness": 0,
+            "bd": 0,
+            "height": height if height is not None else 120,
+        }
+        if width is not None:
+            canvas_kwargs["width"] = int(width)
+
+        super().__init__(master, **canvas_kwargs)
+        self.radius = int(radius)
         self.fill = fill or COLORS["bg_card"]
         self.border_color = border_color or COLORS["border_subtle"]
-        self.pad_x, self.pad_y = padding
+        self.pad_x, self.pad_y = pad_x, pad_y
         self.auto_height = auto_height and (height is None)
         self._last_size: tuple[int, int] = (0, 0)
 
@@ -113,7 +165,7 @@ class RoundedCard(tk.Canvas):
         req_h = max(32, self.body.winfo_reqheight() + self.pad_y * 2)
         current_h = int(float(self.cget("height")))
         if abs(req_h - current_h) >= 2:
-            self.configure(height=req_h)
+            super().configure(height=req_h)
 
     def _on_canvas_configure(self, event: tk.Event) -> None:
         w = max(24, int(event.width))
@@ -138,22 +190,25 @@ class RoundedCard(tk.Canvas):
             radius=self.radius,
             fill=self.fill,
             outline=self.border_color,
-            width=1.0,
+            width=self.border_width,
             tags="card_bg",
         )
         self.tag_lower("card_bg")
 
 
 class RoundedButton(tk.Canvas):
-    """Botón redondeado moderno con estados reales (normal, hover, active/selected, disabled)."""
+    """
+    Botón redondeado moderno con estados reales (normal, hover, active/selected, disabled)
+    y tolerancia completa de alias de firma y .configure(...).
+    """
 
     def __init__(
         self,
         master: tk.Misc,
-        text: str,
+        text: str = "",
         command: Callable[[], None] | None = None,
         radius: int = 10,
-        height: int = 34,
+        height: int | None = None,
         width: int | None = None,
         font: tuple | None = None,
         bg_normal: str | None = None,
@@ -166,32 +221,61 @@ class RoundedButton(tk.Canvas):
         disabled: bool = False,
         parent_bg: str | None = None,
         padx: int = 14,
+        **kwargs: Any,
     ) -> None:
-        outer_bg = parent_bg or str(master.cget("bg"))
-        self.text = text
+        # Absorción retrocompatible de alias comunes
+        bg_alias = kwargs.pop("bg_color", None) or kwargs.pop("bg", None)
+        fg_alias = kwargs.pop("fg_color", None) or kwargs.pop("fg", None)
+        hover_alias = kwargs.pop("hover_color", None) or kwargs.pop("hover_bg", None)
+        active_bg_alias = kwargs.pop("active_color", None) or kwargs.pop("active_bg", None)
+        active_fg_alias = kwargs.pop("active_fg", None)
+        outline_alias = kwargs.pop("outline", None)
+        corner_alias = kwargs.pop("corner_radius", None)
+        padding_alias = kwargs.pop("padding", None)
+        state_alias = kwargs.pop("state", None)
+
+        if corner_alias is not None:
+            radius = int(corner_alias)
+
+        pad_x, pad_y = _parse_padding(padding_alias, int(padx), 6)
+        if padding_alias is None:
+            pad_x = int(padx)
+            pad_y = 6
+
+        if height is None:
+            resolved_height = max(24, 18 + pad_y * 2) if padding_alias is not None else 34
+        else:
+            resolved_height = int(height)
+
+        if state_alias == "disabled":
+            disabled = True
+
+        outer_bg = _resolve_outer_bg(master, parent_bg)
+        self.text = str(text)
         self.command = command
-        self.radius = radius
+        self.radius = int(radius)
         self.font = font or FONTS["body_bold"]
-        self.bg_normal = bg_normal or COLORS["bg_control"]
-        self.bg_hover = bg_hover or COLORS["bg_control_hover"]
-        self.bg_active = bg_active or COLORS["accent_cyan"]
-        self.fg_normal = fg_normal or COLORS["text_primary"]
-        self.fg_active = fg_active or COLORS["bg_app"]
-        self.border_color = border_color or COLORS["border_subtle"]
-        self.selected = selected
-        self.disabled = disabled
+        self.bg_normal = bg_normal or bg_alias or COLORS["bg_control"]
+        self.bg_hover = bg_hover or hover_alias or COLORS["bg_control_hover"]
+        self.bg_active = bg_active or active_bg_alias or COLORS["accent_cyan"]
+        self.fg_normal = fg_normal or fg_alias or COLORS["text_primary"]
+        self.fg_active = fg_active or active_fg_alias or COLORS["bg_app"]
+        self.border_color = border_color or outline_alias or COLORS["border_subtle"]
+        self.selected = bool(selected)
+        self.disabled = bool(disabled)
+        self._pad_x = pad_x
         self._hovered = False
         self._pressed = False
 
-        init_w = width if width is not None else max(84, len(text) * 8 + padx * 2)
+        init_w = int(width) if width is not None else max(84, int(len(self.text) * 7.6 + pad_x * 2))
         super().__init__(
             master,
             bg=outer_bg,
             width=init_w,
-            height=height,
+            height=resolved_height,
             highlightthickness=0,
             bd=0,
-            cursor="arrow" if disabled else "hand2",
+            cursor="arrow" if self.disabled else "hand2",
         )
 
         self.bind("<Configure>", lambda _e: self._draw())
@@ -201,8 +285,106 @@ class RoundedButton(tk.Canvas):
         self.bind("<ButtonRelease-1>", self._on_release)
         self._draw()
 
+    def configure(self, cnf: dict[str, Any] | None = None, **kwargs: Any) -> Any:
+        merged: dict[str, Any] = {}
+        if isinstance(cnf, dict):
+            merged.update(cnf)
+        merged.update(kwargs)
+
+        if not merged:
+            return super().configure()
+
+        redraw_needed = False
+
+        if "text" in merged:
+            self.text = str(merged.pop("text"))
+            redraw_needed = True
+        if "command" in merged:
+            self.command = merged.pop("command")
+        if "font" in merged:
+            self.font = merged.pop("font") or FONTS["body_bold"]
+            redraw_needed = True
+        if "radius" in merged or "corner_radius" in merged:
+            r_val = merged.pop("corner_radius", None)
+            if "radius" in merged:
+                r_val = merged.pop("radius")
+            if r_val is not None:
+                self.radius = int(r_val)
+                redraw_needed = True
+
+        for key in ("bg_normal", "bg_color", "bg"):
+            if key in merged:
+                val = merged.pop(key)
+                if val is not None:
+                    self.bg_normal = str(val)
+                    redraw_needed = True
+
+        for key in ("bg_hover", "hover_bg", "hover_color"):
+            if key in merged:
+                val = merged.pop(key)
+                if val is not None:
+                    self.bg_hover = str(val)
+                    redraw_needed = True
+
+        for key in ("bg_active", "active_bg", "active_color"):
+            if key in merged:
+                val = merged.pop(key)
+                if val is not None:
+                    self.bg_active = str(val)
+                    redraw_needed = True
+
+        for key in ("fg_normal", "fg_color", "fg"):
+            if key in merged:
+                val = merged.pop(key)
+                if val is not None:
+                    self.fg_normal = str(val)
+                    redraw_needed = True
+
+        for key in ("fg_active", "active_fg"):
+            if key in merged:
+                val = merged.pop(key)
+                if val is not None:
+                    self.fg_active = str(val)
+                    redraw_needed = True
+
+        for key in ("border_color", "outline"):
+            if key in merged:
+                val = merged.pop(key)
+                if val is not None:
+                    self.border_color = str(val)
+                    redraw_needed = True
+
+        if "selected" in merged:
+            self.selected = bool(merged.pop("selected"))
+            redraw_needed = True
+
+        if "disabled" in merged:
+            self.disabled = bool(merged.pop("disabled"))
+            merged["cursor"] = "arrow" if self.disabled else "hand2"
+            redraw_needed = True
+
+        if "state" in merged:
+            st = str(merged.pop("state")).lower()
+            self.disabled = st == "disabled"
+            merged["cursor"] = "arrow" if self.disabled else "hand2"
+            redraw_needed = True
+
+        if "parent_bg" in merged:
+            pbg = merged.pop("parent_bg")
+            if pbg is not None:
+                merged["bg"] = str(pbg)
+
+        merged.pop("padding", None)
+
+        res = super().configure(**merged) if merged else None
+        if redraw_needed:
+            self._draw()
+        return res
+
+    config = configure
+
     def set_text(self, text: str) -> None:
-        self.text = text
+        self.text = str(text)
         self._draw()
 
     def set_selected(self, selected: bool) -> None:
@@ -211,7 +393,7 @@ class RoundedButton(tk.Canvas):
 
     def set_disabled(self, disabled: bool) -> None:
         self.disabled = bool(disabled)
-        self.configure(cursor="arrow" if self.disabled else "hand2")
+        super().configure(cursor="arrow" if self.disabled else "hand2")
         self._draw()
 
     def set_palette(
@@ -310,12 +492,12 @@ class RoundedButton(tk.Canvas):
 
 
 class RoundedPillBadge(tk.Canvas):
-    """Insignia tipo píldora redondeada (radius=12) para estado APO, confianza y métricas."""
+    """Insignia tipo píldora redondeada (radius=12) para estado DSP, confianza y métricas."""
 
     def __init__(
         self,
         master: tk.Misc,
-        text: str,
+        text: str = "",
         bg_pill: str | None = None,
         fg_pill: str | None = None,
         border_color: str | None = None,
@@ -325,22 +507,35 @@ class RoundedPillBadge(tk.Canvas):
         min_width: int = 84,
         font: tuple | None = None,
         parent_bg: str | None = None,
+        **kwargs: Any,
     ) -> None:
-        outer_bg = parent_bg or str(master.cget("bg"))
-        self.text = text
-        self.bg_pill = bg_pill or COLORS["bg_control"]
-        self.fg_pill = fg_pill or COLORS["text_secondary"]
-        self.border_color = border_color or COLORS["border_subtle"]
+        bg_alias = kwargs.pop("bg_color", None) or kwargs.pop("bg", None)
+        fg_alias = kwargs.pop("fg_color", None) or kwargs.pop("fg", None)
+        outline_alias = kwargs.pop("outline", None)
+        corner_alias = kwargs.pop("corner_radius", None)
+        width_alias = kwargs.pop("width", None)
+        kwargs.pop("padding", None)
+
+        if corner_alias is not None:
+            radius = int(corner_alias)
+        if width_alias is not None:
+            min_width = max(int(min_width), int(width_alias))
+
+        outer_bg = _resolve_outer_bg(master, parent_bg)
+        self.text = str(text)
+        self.bg_pill = bg_pill or bg_alias or COLORS["bg_control"]
+        self.fg_pill = fg_pill or fg_alias or COLORS["text_secondary"]
+        self.border_color = border_color or outline_alias or COLORS["border_subtle"]
         self.dot_color = dot_color
-        self.radius = radius
-        self.min_width = min_width
+        self.radius = int(radius)
+        self.min_width = int(min_width)
         self.font = font or FONTS["mono_small"]
 
         super().__init__(
             master,
             bg=outer_bg,
-            width=self._compute_width(text),
-            height=height,
+            width=self._compute_width(self.text),
+            height=int(height),
             highlightthickness=0,
             bd=0,
         )
@@ -351,6 +546,53 @@ class RoundedPillBadge(tk.Canvas):
         extra_dot = 14 if self.dot_color else 0
         return max(self.min_width, int(len(text) * 7.1 + 22 + extra_dot))
 
+    def configure(self, cnf: dict[str, Any] | None = None, **kwargs: Any) -> Any:
+        merged: dict[str, Any] = {}
+        if isinstance(cnf, dict):
+            merged.update(cnf)
+        merged.update(kwargs)
+
+        if not merged:
+            return super().configure()
+
+        redraw_needed = False
+        if "text" in merged:
+            self.text = str(merged.pop("text"))
+            merged.setdefault("width", self._compute_width(self.text))
+            redraw_needed = True
+        for key in ("bg_pill", "bg_color", "bg"):
+            if key in merged:
+                val = merged.pop(key)
+                if val is not None:
+                    self.bg_pill = str(val)
+                    redraw_needed = True
+        for key in ("fg_pill", "fg_color", "fg"):
+            if key in merged:
+                val = merged.pop(key)
+                if val is not None:
+                    self.fg_pill = str(val)
+                    redraw_needed = True
+        for key in ("border_color", "outline"):
+            if key in merged:
+                val = merged.pop(key)
+                if val is not None:
+                    self.border_color = str(val)
+                    redraw_needed = True
+        if "dot_color" in merged:
+            self.dot_color = merged.pop("dot_color")
+            redraw_needed = True
+        if "parent_bg" in merged:
+            pbg = merged.pop("parent_bg")
+            if pbg is not None:
+                merged["bg"] = str(pbg)
+
+        res = super().configure(**merged) if merged else None
+        if redraw_needed:
+            self._draw()
+        return res
+
+    config = configure
+
     def set_badge(
         self,
         text: str,
@@ -359,7 +601,7 @@ class RoundedPillBadge(tk.Canvas):
         border_color: str | None = None,
         dot_color: str | None = None,
     ) -> None:
-        self.text = text
+        self.text = str(text)
         if bg_pill is not None:
             self.bg_pill = bg_pill
         if fg_pill is not None:
@@ -368,7 +610,7 @@ class RoundedPillBadge(tk.Canvas):
             self.border_color = border_color
         if dot_color is not None:
             self.dot_color = dot_color
-        self.configure(width=self._compute_width(text))
+        super().configure(width=self._compute_width(self.text))
         self._draw()
 
     def _draw(self) -> None:
@@ -425,18 +667,28 @@ class RoundedEntryBox(tk.Canvas):
         bg_input: str | None = None,
         border_color: str | None = None,
         parent_bg: str | None = None,
+        **kwargs: Any,
     ) -> None:
-        outer_bg = parent_bg or str(master.cget("bg"))
-        self.bg_input = bg_input or COLORS["bg_input"]
-        self.border_color = border_color or COLORS["border_subtle"]
-        self.radius = radius
+        bg_alias = kwargs.pop("bg_color", None) or kwargs.pop("bg", None)
+        fg_alias = kwargs.pop("fg_color", None) or kwargs.pop("fg", None)
+        outline_alias = kwargs.pop("outline", None)
+        corner_alias = kwargs.pop("corner_radius", None)
+        entry_font = kwargs.pop("font", None) or FONTS["body"]
+
+        if corner_alias is not None:
+            radius = int(corner_alias)
+
+        outer_bg = _resolve_outer_bg(master, parent_bg)
+        self.bg_input = bg_input or bg_alias or COLORS["bg_input"]
+        self.border_color = border_color or outline_alias or COLORS["border_subtle"]
+        self.radius = int(radius)
         self._focused = False
 
         super().__init__(
             master,
             bg=outer_bg,
-            height=height,
-            width=width if width is not None else 180,
+            height=int(height),
+            width=int(width) if width is not None else 180,
             highlightthickness=0,
             bd=0,
         )
@@ -445,14 +697,14 @@ class RoundedEntryBox(tk.Canvas):
             self,
             textvariable=textvariable,
             bg=self.bg_input,
-            fg=COLORS["text_primary"],
+            fg=fg_alias or COLORS["text_primary"],
             insertbackground=COLORS["accent_cyan"],
             relief=tk.FLAT,
             bd=0,
             highlightthickness=0,
-            font=FONTS["body"],
+            font=entry_font,
         )
-        self._win_id = self.create_window(10, height / 2.0, window=self.entry, anchor="w")
+        self._win_id = self.create_window(10, float(height) / 2.0, window=self.entry, anchor="w")
 
         self.placeholder = placeholder
         self._placeholder_active = False
@@ -525,28 +777,46 @@ class ModernSlider(tk.Canvas):
         command: Callable[[float], None] | None = None,
         on_double_click: Callable[[], None] | None = None,
         parent_bg: str | None = None,
+        **kwargs: Any,
     ) -> None:
-        outer_bg = parent_bg or str(master.cget("bg"))
+        # Alias comunes
+        orient = str(kwargs.pop("orientation", orient))
+        if "from_" in kwargs:
+            min_val = float(kwargs.pop("from_"))
+        if "to" in kwargs:
+            max_val = float(kwargs.pop("to"))
+        active_color = kwargs.pop("active_color", None) or kwargs.pop("accent_color", None)
+        hover_color = kwargs.pop("hover_color", None)
+        track_color = kwargs.pop("track_color", None)
+        kwargs.pop("corner_radius", None)
+        kwargs.pop("radius", None)
+        if parent_bg is None:
+            parent_bg = kwargs.pop("bg_color", None) or kwargs.pop("bg", None)
+
+        outer_bg = _resolve_outer_bg(master, parent_bg)
         self.orient = orient
         self.min_val = float(min_val)
         self.max_val = float(max_val)
         self.step = max(0.01, float(step))
         self.wheel_step = float(wheel_step) if wheel_step is not None else self.step
-        self.bipolar = bipolar
+        self.bipolar = bool(bipolar)
         self.command = command
         self.on_double_click = on_double_click
+        self.accent_color = str(active_color) if active_color else COLORS["accent_cyan"]
+        self.accent_hover_color = str(hover_color) if hover_color else COLORS["accent_cyan_hover"]
+        self.track_color = str(track_color) if track_color else COLORS["bg_control"]
         self._value = self._snap(float(value))
         self._hovered = False
         self._dragging = False
         self._muted = False
 
-        default_w = 38 if orient == "vertical" else 220
-        default_h = 180 if orient == "vertical" else 28
+        default_w = 38 if self.orient == "vertical" else 220
+        default_h = 180 if self.orient == "vertical" else 28
         super().__init__(
             master,
             bg=outer_bg,
-            width=width if width is not None else default_w,
-            height=height if height is not None else default_h,
+            width=int(width) if width is not None else default_w,
+            height=int(height) if height is not None else default_h,
             highlightthickness=0,
             bd=0,
             cursor="hand2",
@@ -584,6 +854,8 @@ class ModernSlider(tk.Canvas):
             self._draw()
             if trigger and self.command is not None:
                 self.command(self._value)
+
+    set_value = set
 
     def set_muted(self, muted: bool) -> None:
         self._muted = bool(muted)
@@ -638,7 +910,7 @@ class ModernSlider(tk.Canvas):
         zero_norm = max(0.0, min(1.0, (0.0 - self.min_val) / span_val))
 
         accent = COLORS["text_muted"] if self._muted else (
-            COLORS["accent_cyan_hover"] if (self._hovered or self._dragging) else COLORS["accent_cyan"]
+            self.accent_hover_color if (self._hovered or self._dragging) else self.accent_color
         )
 
         if self.orient == "vertical":
@@ -656,7 +928,7 @@ class ModernSlider(tk.Canvas):
                 cx + track_w / 2.0,
                 bottom,
                 radius=3.0,
-                fill=COLORS["bg_control"],
+                fill=self.track_color,
                 outline=COLORS["border_subtle"],
                 width=1.0,
             )
@@ -705,7 +977,7 @@ class ModernSlider(tk.Canvas):
                 right,
                 cy + track_h / 2.0,
                 radius=3.0,
-                fill=COLORS["bg_control"],
+                fill=self.track_color,
                 outline=COLORS["border_subtle"],
                 width=1.0,
             )
@@ -747,10 +1019,19 @@ class RoundedToggle(tk.Canvas):
         on_color: str | None = None,
         command: Callable[[bool], None] | None = None,
         parent_bg: str | None = None,
+        **kwargs: Any,
     ) -> None:
-        outer_bg = parent_bg or str(master.cget("bg"))
+        if "checked" in kwargs:
+            value = bool(kwargs.pop("checked"))
+        if "initial" in kwargs:
+            value = bool(kwargs.pop("initial"))
+        color_alias = kwargs.pop("active_color", None) or kwargs.pop("bg_active", None)
+        if parent_bg is None:
+            parent_bg = kwargs.pop("bg_color", None) or kwargs.pop("bg", None)
+
+        outer_bg = _resolve_outer_bg(master, parent_bg)
         self._value = bool(value)
-        self.on_color = on_color or COLORS["accent_cyan"]
+        self.on_color = on_color or color_alias or COLORS["accent_cyan"]
         self.command = command
         self._hovered = False
 
@@ -810,12 +1091,15 @@ class RoundedLevelMeter(tk.Canvas):
         master: tk.Misc,
         height: int = 22,
         parent_bg: str | None = None,
+        **kwargs: Any,
     ) -> None:
-        outer_bg = parent_bg or str(master.cget("bg"))
+        if parent_bg is None:
+            parent_bg = kwargs.pop("bg_color", None) or kwargs.pop("bg", None)
+        outer_bg = _resolve_outer_bg(master, parent_bg)
         super().__init__(
             master,
             bg=outer_bg,
-            height=height,
+            height=int(height),
             highlightthickness=0,
             bd=0,
         )
@@ -894,4 +1178,3 @@ class RoundedLevelMeter(tk.Canvas):
             font=FONTS["mono_small"],
             anchor="e",
         )
-

@@ -824,13 +824,14 @@ class OpenSpeakerDesktopApp:
             prefs,
             text="Ver diagnóstico",
             command=self._show_diagnostics_dialog,
-            bg_color=COLORS["bg_control"],
-            fg_color=COLORS["accent_cyan"],
-            hover_color=COLORS["bg_control_hover"],
+            bg_normal=get_color("bg_control"),
+            fg_normal=get_color("accent_cyan"),
+            bg_hover=get_color("bg_control_hover"),
             radius=8,
-            parent_bg=COLORS["bg_card"],
-            padding=(8, 3),
-            font=FONTS["small_bold"],
+            height=26,
+            padx=10,
+            parent_bg=get_color("bg_card"),
+            font=get_font("small_bold"),
         )
         self.diag_btn.pack(side=tk.RIGHT, padx=(4, 0))
 
@@ -1986,9 +1987,9 @@ class OpenSpeakerDesktopApp:
         tk.Label(
             body,
             text="Diagnóstico del Motor de Audio WASAPI",
-            font=FONTS["header"],
-            bg=COLORS["bg_app"],
-            fg=COLORS["text_primary"],
+            font=get_font("header"),
+            bg=get_color("bg_app"),
+            fg=get_color("text_primary"),
         ).pack(anchor="w", pady=(0, 10))
 
         tel = self.audio_engine.get_telemetry()
@@ -2067,8 +2068,11 @@ class OpenSpeakerDesktopApp:
                     + "\n".join(info_lines)
                     + f"\n\n--- REGISTRO ---\n{log_content}"
                 )
-                copy_btn.configure(text="¡Copiado!")
-                self.root.after(1500, lambda: copy_btn.configure(text="Copiar diagnóstico"))
+                copy_btn.set_text("¡Copiado!")
+                self.root.after(
+                    1500,
+                    lambda: copy_btn.set_text("Copiar diagnóstico") if copy_btn.winfo_exists() else None,
+                )
             except Exception:
                 pass
 
@@ -2084,13 +2088,14 @@ class OpenSpeakerDesktopApp:
             btn_bar,
             text="Copiar diagnóstico",
             command=_copy_log,
-            bg_color=COLORS["bg_control"],
-            fg_color=COLORS["text_primary"],
-            hover_color=COLORS["bg_control_hover"],
+            bg_normal=get_color("bg_control"),
+            fg_normal=get_color("text_primary"),
+            bg_hover=get_color("bg_control_hover"),
             radius=8,
-            parent_bg=COLORS["bg_app"],
-            padding=(12, 6),
-            font=FONTS["small_bold"],
+            height=30,
+            padx=12,
+            parent_bg=get_color("bg_app"),
+            font=get_font("small_bold"),
         )
         copy_btn.pack(side=tk.LEFT, padx=(0, 8))
 
@@ -2099,13 +2104,14 @@ class OpenSpeakerDesktopApp:
                 btn_bar,
                 text="Abrir carpeta de logs",
                 command=_open_folder,
-                bg_color=COLORS["bg_control"],
-                fg_color=COLORS["text_secondary"],
-                hover_color=COLORS["bg_control_hover"],
+                bg_normal=get_color("bg_control"),
+                fg_normal=get_color("text_secondary"),
+                bg_hover=get_color("bg_control_hover"),
                 radius=8,
-                parent_bg=COLORS["bg_app"],
-                padding=(12, 6),
-                font=FONTS["small"],
+                height=30,
+                padx=12,
+                parent_bg=get_color("bg_app"),
+                font=get_font("small"),
             )
             open_btn.pack(side=tk.LEFT, padx=(0, 8))
 
@@ -2113,13 +2119,14 @@ class OpenSpeakerDesktopApp:
             btn_bar,
             text="Cerrar",
             command=dlg.destroy,
-            bg_color=COLORS["accent_blue"],
-            fg_color="#FFFFFF",
-            hover_color="#0284C7",
+            bg_normal=get_color("accent_blue"),
+            fg_normal="#FFFFFF",
+            bg_hover=get_color("accent_blue_hover"),
             radius=8,
-            parent_bg=COLORS["bg_app"],
-            padding=(16, 6),
-            font=FONTS["small_bold"],
+            height=30,
+            padx=16,
+            parent_bg=get_color("bg_app"),
+            font=get_font("small_bold"),
         )
         close_btn.pack(side=tk.RIGHT)
 

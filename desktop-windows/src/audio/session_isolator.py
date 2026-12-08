@@ -16,16 +16,50 @@ from __future__ import annotations
 
 import atexit
 import os
+from pathlib import Path
 import sys
 import threading
+import traceback
 from typing import Any
 
-from audio.device_manager import log_audio
+from audio.device_manager import configure_audio_logger, log_audio
+from core.speaker_repository import get_app_data_dir
+
+PYCAW_IMPORT_ERROR_DETAIL: str = ""
 
 try:
     import comtypes  # type: ignore[import-not-found]
+    import comtypes.client  # type: ignore[import-not-found]
+
+    if getattr(sys, "frozen", False) and sys.platform == "win32":
+        try:
+            default_gen = Path(str(getattr(comtypes.client, "gen_dir", "") or ""))
+            writable = False
+            if str(default_gen):
+                try:
+                    default_gen.mkdir(parents=True, exist_ok=True)
+                    probe = default_gen / ".write_probe"
+                    probe.write_text("ok", encoding="utf-8")
+                    probe.unlink(missing_ok=True)
+                    writable = True
+                except OSError:
+                    writable = False
+            if not writable:
+                user_gen_dir = get_app_data_dir() / "comtypes_gen"
+                user_gen_dir.mkdir(parents=True, exist_ok=True)
+                comtypes.client.gen_dir = str(user_gen_dir)
+                import comtypes.gen  # type: ignore[import-not-found]
+
+                gen_paths = getattr(comtypes.gen, "__path__", None)
+                if isinstance(gen_paths, list) and str(user_gen_dir) not in gen_paths:
+                    gen_paths.append(str(user_gen_dir))
+        except Exception as gen_exc:
+            log_audio(f"Advertencia configurando comtypes.client.gen_dir: {gen_exc}", "WARN", exc_info=True)
+
     from pycaw.pycaw import AudioUtilities, ISimpleAudioVolume  # type: ignore[import-not-found]
-except ImportError:  # pragma: no cover - entorno sin pycaw/comtypes
+except Exception as exc:  # pragma: no cover - entorno sin pycaw/comtypes
+    PYCAW_IMPORT_ERROR_DETAIL = f"{type(exc).__name__}: {exc}\n{traceback.format_exc()}"
+    configure_audio_logger().exception("Fallo importando pycaw/comtypes en session_isolator (%s)", exc)
     comtypes = None  # type: ignore[assignment]
     AudioUtilities = None  # type: ignore[assignment]
     ISimpleAudioVolume = None  # type: ignore[assignment]

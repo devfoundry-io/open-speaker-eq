@@ -163,7 +163,13 @@ def run_audio_deps_self_check() -> int:
         import numpy  # type: ignore[import-not-found]
         import pyaudiowpatch  # type: ignore[import-not-found]
         import pycaw  # type: ignore[import-not-found]
+        from pycaw.pycaw import AudioUtilities, ISimpleAudioVolume  # type: ignore[import-not-found]
         import comtypes  # type: ignore[import-not-found]
+        import pystray  # type: ignore[import-not-found]
+        from PIL import Image, ImageDraw  # type: ignore[import-not-found]
+
+        if sys.platform == "win32":
+            import pystray._win32  # type: ignore[import-not-found]  # noqa: F401
 
         pyaudio_cls = getattr(pyaudiowpatch, "PyAudio", None)
         if not callable(pyaudio_cls):
@@ -173,8 +179,13 @@ def run_audio_deps_self_check() -> int:
         if wasapi_const is None:
             raise RuntimeError("pyaudiowpatch.paWASAPI no está disponible en el binario nativo.")
 
+        if AudioUtilities is None or ISimpleAudioVolume is None:
+            raise RuntimeError("pycaw.pycaw no expuso AudioUtilities/ISimpleAudioVolume.")
+
         # Validar también que los módulos internos de OpenSpeaker EQ cargaron los backends sin error
-        from audio import device_manager, dsp_engine
+        from audio import device_manager, dsp_engine, session_isolator
+        from core.eq_calculator import build_biquad_chain, calculate_dsp_profile
+        from core.speaker_repository import SpeakerRepository, resolve_resource_path
 
         if not device_manager.is_audio_backend_available():
             raise RuntimeError(
@@ -183,6 +194,26 @@ def run_audio_deps_self_check() -> int:
         if dsp_engine.np is None or dsp_engine.pyaudio is None:
             raise RuntimeError(
                 f"dsp_engine no pudo cargar backends nativos: {dsp_engine.IMPORT_ERROR_DETAIL}"
+            )
+        if session_isolator.PYCAW_IMPORT_ERROR_DETAIL:
+            raise RuntimeError(
+                f"session_isolator no pudo cargar pycaw/comtypes: {session_isolator.PYCAW_IMPORT_ERROR_DETAIL}"
+            )
+
+        repo = SpeakerRepository()
+        if not repo.catalog_speakers:
+            raise RuntimeError("El catálogo de bocinas está vacío.")
+        speakers_file = resolve_resource_path("data/speakers.json")
+        if not speakers_file or not speakers_file.is_file():
+            raise RuntimeError("No se resolvió data/speakers.json en el paquete.")
+
+        dsp_profile = calculate_dsp_profile(repo.catalog_speakers[0], preset_id="flat_target")
+        chain = build_biquad_chain(dsp_profile, fs=48000.0)
+        proc = dsp_engine.BiquadBlockProcessor(sample_rate_hz=48000.0)
+        proc.update_chain(chain, bypassed=False)
+        if len(proc._stages) != len(chain.get("biquads") or []):
+            raise RuntimeError(
+                f"Cadena Biquad inconsistente: {len(proc._stages)} etapas cargadas vs {len(chain.get('biquads') or [])}"
             )
 
         summary_lines = [
@@ -193,6 +224,9 @@ def run_audio_deps_self_check() -> int:
             f"  pyaudiowpatch.PyAudio : {pyaudio_cls!r} (paWASAPI={wasapi_const})",
             f"  pycaw         : {getattr(pycaw, '__version__', 'N/D')} -> {getattr(pycaw, '__file__', 'N/D')}",
             f"  comtypes      : {getattr(comtypes, '__version__', 'N/D')} -> {getattr(comtypes, '__file__', 'N/D')}",
+            f"  pystray       : {getattr(pystray, '__file__', 'N/D')}",
+            f"  Pillow        : {getattr(Image, '__file__', 'N/D')} ({ImageDraw.__name__})",
+            f"  speakers.json : {speakers_file} ({len(repo.catalog_speakers)} perfiles, {len(proc._stages)} etapas DSP)",
             f"  audio_log     : {get_audio_engine_log_path()}",
         ]
         report = "\n".join(summary_lines)

@@ -424,10 +424,40 @@ class BiquadBlockProcessor:
             self._comp_env = 0.0
 
     def update_chain(self, chain_data: dict[str, Any], bypassed: bool = False) -> None:
-        stages_raw = chain_data.get("stages") or []
+        raw_biquads = chain_data.get("biquads")
+        stages_raw = raw_biquads if raw_biquads is not None else (chain_data.get("stages") or [])
         pre_gain = float(chain_data.get("pre_gain_linear", 1.0))
-        lim_cfg = chain_data.get("limiter") or {}
+
+        lim_cfg = chain_data.get("limiter")
+        if isinstance(lim_cfg, dict):
+            lim_enabled = bool(lim_cfg.get("enabled", chain_data.get("limiter_enabled", True)))
+            lim_ceiling = float(
+                lim_cfg.get(
+                    "ceiling_linear",
+                    chain_data.get("limiter_ceiling_linear", 10.0 ** (-0.5 / 20.0)),
+                )
+            )
+        else:
+            lim_enabled = bool(chain_data.get("limiter_enabled", True))
+            if "limiter_ceiling_linear" in chain_data:
+                lim_ceiling = float(chain_data["limiter_ceiling_linear"])
+            elif "limiter_ceiling_db" in chain_data:
+                lim_ceiling = float(10.0 ** (float(chain_data["limiter_ceiling_db"]) / 20.0))
+            else:
+                lim_ceiling = float(10.0 ** (-0.5 / 20.0))
+
         comp_cfg = chain_data.get("compressor") or {}
+        comp_enabled = bool(comp_cfg.get("enabled", False))
+        if "threshold_linear" in comp_cfg:
+            comp_threshold_lin = float(comp_cfg["threshold_linear"])
+        else:
+            comp_threshold_lin = float(10.0 ** (float(comp_cfg.get("threshold_db", -22.0)) / 20.0))
+
+        comp_ratio = max(1.0, float(comp_cfg.get("ratio", 1.0)))
+        if "makeup_linear" in comp_cfg:
+            comp_makeup_lin = float(comp_cfg["makeup_linear"])
+        else:
+            comp_makeup_lin = float(10.0 ** (float(comp_cfg.get("makeup_db", 0.0)) / 20.0))
 
         compiled: list[_PreparedStage] = []
         for item in stages_raw:
@@ -438,12 +468,12 @@ class BiquadBlockProcessor:
             old_count = len(self._stages)
             self._stages = compiled
             self._pre_gain_linear = pre_gain
-            self._limiter_enabled = bool(lim_cfg.get("enabled", True))
-            self._limiter_ceiling = float(lim_cfg.get("ceiling_linear", 10.0 ** (-0.5 / 20.0)))
-            self._comp_enabled = bool(comp_cfg.get("enabled", False))
-            self._comp_threshold_lin = float(comp_cfg.get("threshold_linear", 10.0 ** (-22.0 / 20.0)))
-            self._comp_ratio = float(comp_cfg.get("ratio", 1.0))
-            self._comp_makeup_lin = float(comp_cfg.get("makeup_linear", 1.0))
+            self._limiter_enabled = lim_enabled
+            self._limiter_ceiling = lim_ceiling
+            self._comp_enabled = comp_enabled
+            self._comp_threshold_lin = comp_threshold_lin
+            self._comp_ratio = comp_ratio
+            self._comp_makeup_lin = comp_makeup_lin
             self._bypassed = bool(bypassed)
 
             if len(compiled) != old_count:

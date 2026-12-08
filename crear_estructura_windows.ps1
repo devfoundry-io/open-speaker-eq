@@ -35,7 +35,7 @@ $directories = @(
     "desktop-windows",
     "desktop-windows\src",
     "desktop-windows\src\core",
-    "desktop-windows\src\bridge",
+    "desktop-windows\src\audio",
     "desktop-windows\src\ui",
     "desktop-windows\installer",
     "android-app",

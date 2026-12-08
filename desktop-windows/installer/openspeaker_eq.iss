@@ -1,4 +1,4 @@
-; Script de Inno Setup 6 para OpenSpeaker EQ (Aplicación Autónoma para Windows 10/11)
+﻿; Script de Inno Setup 6 para OpenSpeaker EQ (Aplicación Autónoma para Windows 10/11)
 ; Genera OpenSpeaker-EQ-Setup.exe completamente independiente sin drivers externos.
 
 #ifndef DistDir
@@ -22,7 +22,7 @@ AppPublisher=OpenSpeaker EQ Contributors
 AppPublisherURL=https://github.com/devfoundry-io/open-speaker-eq
 AppSupportURL=https://github.com/devfoundry-io/open-speaker-eq/issues
 AppUpdatesURL=https://github.com/devfoundry-io/open-speaker-eq/releases
-DefaultDirName={localappdata}\Programs\OpenSpeaker EQ
+DefaultDirName={autopf}\OpenSpeaker EQ
 DefaultGroupName=OpenSpeaker EQ
 AllowNoIcons=yes
 LicenseFile=..\..\LICENSE
@@ -39,7 +39,9 @@ MinVersion=10.0.17763
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
 DisableProgramGroupPage=yes
+AppMutex=Local\OpenSpeakerEQ_SingleInstance_Mutex
 CloseApplications=force
+CloseApplicationsFilter=OpenSpeakerEQ.exe,*.dll,*.pyd
 RestartApplications=no
 
 [Languages]
@@ -57,6 +59,10 @@ Source: "{#DistDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs cr
 Name: "{autoprograms}\OpenSpeaker EQ"; Filename: "{app}\OpenSpeakerEQ.exe"; IconFilename: "{app}\OpenSpeakerEQ.exe"
 Name: "{autodesktop}\OpenSpeaker EQ"; Filename: "{app}\OpenSpeakerEQ.exe"; IconFilename: "{app}\OpenSpeakerEQ.exe"; Tasks: desktopicon
 
+[Registry]
+; Limpia la entrada de inicio automático opcional creada por la app al desinstalar (sin crearla al instalar)
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "OpenSpeakerEQ"; Flags: dontcreatekey uninsdeletevalue
+
 [Run]
 Filename: "{app}\OpenSpeakerEQ.exe"; Description: "Ejecutar OpenSpeaker EQ ahora"; Flags: nowait postinstall skipifsilent
 
@@ -64,3 +70,5 @@ Filename: "{app}\OpenSpeakerEQ.exe"; Description: "Ejecutar OpenSpeaker EQ ahora
 Type: files; Name: "{userappdata}\OpenSpeakerEQ\settings.json.tmp"
 Type: files; Name: "{userappdata}\OpenSpeakerEQ\openspeaker_eq.log"
 Type: files; Name: "{userappdata}\OpenSpeakerEQ\audio_engine.log*"
+Type: filesandordirs; Name: "{userappdata}\OpenSpeakerEQ\comtypes_gen"
+Type: dirifempty; Name: "{userappdata}\OpenSpeakerEQ"

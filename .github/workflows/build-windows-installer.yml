@@ -50,17 +50,22 @@ jobs:
 
       - name: Verificar importación de dependencias nativas antes de compilar
         run: |
-          python -c "import numpy, pyaudiowpatch, pycaw, comtypes; print('DEPS OK:', numpy.__version__, pyaudiowpatch.__file__)"
+          python -c "import numpy, pyaudiowpatch, pycaw, pycaw.pycaw, comtypes, pystray, pystray._win32, PIL.Image; print('DEPS OK:', numpy.__version__, pyaudiowpatch.__file__)"
 
       - name: Validar integridad de código Python
         run: |
           python -m py_compile desktop-windows/src/main.py desktop-windows/src/core/__init__.py desktop-windows/src/core/eq_calculator.py desktop-windows/src/core/speaker_repository.py desktop-windows/src/audio/__init__.py desktop-windows/src/audio/device_manager.py desktop-windows/src/audio/session_isolator.py desktop-windows/src/audio/dsp_engine.py desktop-windows/src/ui/__init__.py desktop-windows/src/ui/theme.py desktop-windows/src/ui/widgets.py desktop-windows/src/ui/curve_canvas.py desktop-windows/src/ui/main_window.py desktop-windows/src/ui/tray_icon.py desktop-windows/installer/build_icon.py
 
       - name: Generar icono multi-resolución (.ico)
+        shell: pwsh
         run: |
           python desktop-windows/installer/build_icon.py
+          if (-not (Test-Path "desktop-windows/installer/app_icon.ico")) {
+            throw "No se generó desktop-windows/installer/app_icon.ico"
+          }
 
       - name: Empaquetar aplicación autónoma con PyInstaller (--onedir)
+        shell: pwsh
         run: |
           python -m PyInstaller `
             --onedir `
@@ -76,6 +81,7 @@ jobs:
             --collect-all numpy `
             --collect-all pycaw `
             --collect-all comtypes `
+            --collect-submodules pystray `
             --hidden-import=pyaudiowpatch `
             --hidden-import=pyaudiowpatch._portaudio `
             --hidden-import=numpy `
@@ -88,9 +94,12 @@ jobs:
             --hidden-import=comtypes.stream `
             --hidden-import=comtypes.gen `
             --hidden-import=pystray `
+            --hidden-import=pystray._win32 `
             --hidden-import=PIL `
             --hidden-import=PIL.Image `
             --hidden-import=PIL.ImageDraw `
+            --hidden-import=PIL.ImageTk `
+            --hidden-import=PIL._tkinter_finder `
             --paths "desktop-windows/src" `
             "desktop-windows/src/main.py"
 
@@ -102,18 +111,28 @@ jobs:
           if (-not (Test-Path $internalDir)) {
             throw "Falta la carpeta _internal junto a OpenSpeakerEQ.exe"
           }
-          if (-not (Test-Path (Join-Path $internalDir "data\speakers.json"))) {
-            throw "Falta data\speakers.json dentro de _internal"
+          foreach ($relAsset in @("data\speakers.json", "data\presets.json", "assets\app_icon.ico")) {
+            if (-not (Test-Path (Join-Path $internalDir $relAsset))) {
+              throw "Falta $relAsset dentro de _internal"
+            }
+          }
+          $logPath = Join-Path $env:APPDATA "OpenSpeakerEQ\audio_engine.log"
+          if (Test-Path $logPath) {
+            Remove-Item $logPath -Force
           }
           Write-Host "Ejecutando autocomprobación en: $exePath --check-audio-deps"
           $proc = Start-Process -FilePath $exePath -ArgumentList "--check-audio-deps" -Wait -PassThru -NoNewWindow
-          $logPath = Join-Path $env:APPDATA "OpenSpeakerEQ\audio_engine.log"
-          if (Test-Path $logPath) {
-            Write-Host "=== Registro audio_engine.log ==="
-            Get-Content $logPath -Tail 80
+          if (-not (Test-Path $logPath)) {
+            throw "No se generó audio_engine.log tras ejecutar --check-audio-deps"
           }
+          Write-Host "=== Registro audio_engine.log ==="
+          $logText = Get-Content $logPath -Raw
+          Write-Host $logText
           if ($proc.ExitCode -ne 0) {
             throw "OpenSpeakerEQ.exe --check-audio-deps falló con código de salida $($proc.ExitCode)"
+          }
+          if ($logText -notmatch "AUDIO DEPS OK:") {
+            throw "audio_engine.log no contiene la confirmación 'AUDIO DEPS OK:'"
           }
 
       - name: Verificar Inno Setup 6 (ISCC.exe)
@@ -140,9 +159,14 @@ jobs:
           $distDir = (Resolve-Path "dist\OpenSpeakerEQ").Path
           New-Item -ItemType Directory -Force -Path "dist-installer" | Out-Null
           $outDir = (Resolve-Path "dist-installer").Path
+          $appVersion = "2.0.0"
+          if ($env:GITHUB_REF -like "refs/tags/v*" -and ($env:GITHUB_REF_NAME -match '^v(\d+\.\d+\.\d+)')) {
+            $appVersion = $Matches[1]
+          }
           & "$env:ISCC_PATH" `
             "/DDistDir=$distDir" `
             "/DOutputDir=$outDir" `
+            "/DAppVersion=$appVersion" `
             "desktop-windows\installer\openspeaker_eq.iss"
           if ($LASTEXITCODE -ne 0) {
             exit $LASTEXITCODE

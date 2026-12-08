@@ -990,6 +990,8 @@ class NativeDspEngine:
         self._sleep_fade_sec: float = 5.0
         self._sleep_fading: bool = False
         self._sleep_on_complete: Callable[[], None] | None = None
+        self._sleep_completed_pending: Callable[[], None] | None = None
+        self._sleep_stopped_by_timer: bool = False
 
         # Telemetría en tiempo real
         self._state: str = "stopped"
@@ -1245,12 +1247,18 @@ class NativeDspEngine:
 
         if should_stop:
             log_audio("Temporizador de sueño finalizado tras fade-out suave; deteniendo motor.", "INFO")
-            self.stop()
-            if complete_cb is not None:
-                try:
-                    complete_cb()
-                except Exception as exc:
-                    log_audio(f"Error en callback on_complete de Sleep Timer: {exc}", "ERROR", exc_info=True)
+            if threading.current_thread() is self._thread:
+                self._sleep_stopped_by_timer = True
+                self._sleep_completed_pending = complete_cb
+                self._stop_event.set()
+                self._test_stop_event.set()
+            else:
+                self.stop()
+                if complete_cb is not None:
+                    try:
+                        complete_cb()
+                    except Exception as exc:
+                        log_audio(f"Error en callback on_complete de Sleep Timer: {exc}", "ERROR", exc_info=True)
 
     # ------------------------------------------------------------------
     # Analizador de Espectro RTA FFT (Zero-CPU cuando UI oculta / apagado)
@@ -1383,7 +1391,7 @@ class NativeDspEngine:
             self._test_stop_event.set()
             thr = self._thread
             self._thread = None
-        if thr is not None and thr.is_alive():
+        if thr is not None and thr.is_alive() and thr is not threading.current_thread():
             thr.join(timeout=2.5)
         try:
             self.isolator.restore_all(unmute_all_fallback=True)
@@ -1903,6 +1911,20 @@ class NativeDspEngine:
                 while not self._stop_event.wait(0.10):
                     self._tick_sleep_timer()
 
+                    if out_b_stream is not None and not self._dual_b_disconnected_flag:
+                        try:
+                            if hasattr(out_b_stream, "is_active") and out_b_stream.is_active() is False:
+                                with self._telemetry_lock:
+                                    self._dual_degraded = True
+                                    self._dual_b_disconnected_flag = True
+                                    self._dual_error = "Bocina B desconectada (stream inactivo)."
+                        except Exception as b_stat_exc:
+                            log_audio(f"Error consultando estado de Bocina B: {b_stat_exc}", "WARN", exc_info=True)
+                            with self._telemetry_lock:
+                                self._dual_degraded = True
+                                self._dual_b_disconnected_flag = True
+                                self._dual_error = f"Bocina B desconectada: {b_stat_exc}"
+
                     if out_b_stream is not None and self._dual_b_disconnected_flag:
                         log_audio("Cerrando stream secundario tras desconexión sin afectar Bocina A.", "WARN")
                         try:
@@ -1974,6 +1996,22 @@ class NativeDspEngine:
                         pa.terminate()
                     except Exception as exc:
                         log_audio(f"Error cerrando PyAudioWPatch: {exc}", "WARN")
+
+                if self._sleep_stopped_by_timer:
+                    pending_sleep_cb = self._sleep_completed_pending
+                    self._sleep_stopped_by_timer = False
+                    self._sleep_completed_pending = None
+                    self._thread = None
+                    try:
+                        self.isolator.restore_all(unmute_all_fallback=True)
+                    finally:
+                        self._clear_queues_and_counters()
+                        self._set_status("stopped", "Motor detenido por temporizador de sueño")
+                        if callable(pending_sleep_cb):
+                            try:
+                                pending_sleep_cb()
+                            except Exception as exc:
+                                log_audio(f"Error en callback on_complete de Sleep Timer: {exc}", "ERROR", exc_info=True)
 
     # ------------------------------------------------------------------
     # Generador de Tono Senoidal Continuo (Buscador de Resonancias)

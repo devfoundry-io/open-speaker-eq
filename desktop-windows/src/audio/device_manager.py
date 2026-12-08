@@ -805,7 +805,8 @@ class DeviceProfileStore:
                         d = raw.get("devices") if isinstance(raw.get("devices"), dict) else raw
                         if isinstance(d, dict):
                             current = {str(k): dict(v) for k, v in d.items() if isinstance(v, dict)}
-                except Exception:
+                except Exception as exc:
+                    log_audio(f"No se pudo leer device_profiles.json previo al guardar: {exc}", "WARN")
                     current = {}
             current[key] = {
                 "device_name": str(device_name).strip(),

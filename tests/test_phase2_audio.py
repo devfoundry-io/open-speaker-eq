@@ -268,14 +268,35 @@ class Phase2AudioTests(unittest.TestCase):
         snap_off = eng.get_rta_snapshot()
         self.assertFalse(snap_off["active"])
 
-        # Sleep timer programación y cancelación
+        # Sleep timer programación, cancelación y expiración segura en el mismo hilo sin deadlock
         eng.start_sleep_timer(15.0, fade_sec=5.0)
         rem = eng.get_sleep_timer_remaining_sec()
         self.assertGreater(rem, 800.0)
         eng.cancel_sleep_timer()
         self.assertEqual(eng.get_sleep_timer_remaining_sec(), 0.0)
 
+        completed_hits: list[bool] = []
+        eng.start_sleep_timer(0.05, fade_sec=1.0, on_complete=lambda: completed_hits.append(True))
+        eng._sleep_end_ts = 0.0001  # fuerza expiración inmediata
+        import threading as _thr
+        eng._thread = _thr.current_thread()
+        eng._stop_event.clear()
+        eng._tick_sleep_timer()
+        self.assertTrue(eng._stop_event.is_set())
+        self.assertTrue(eng._sleep_stopped_by_timer)
+        eng._thread = None
+        eng._sleep_stopped_by_timer = False
+        eng._sleep_completed_pending = None
+        eng._stop_event.clear()
+
+        # Expiración desde hilo externo ejecuta stop() y on_complete
+        eng.start_sleep_timer(0.05, fade_sec=1.0, on_complete=lambda: completed_hits.append(True))
+        eng._sleep_end_ts = 0.0001
+        eng._tick_sleep_timer()
+        self.assertEqual(completed_hits, [True])
+
         # Desconexión repentina en _on_output_b_data degrada solo B sin detener Bocina A
+        eng._stop_event.clear()
         eng._dual_active = True
         eng._dual_degraded = False
         fake_pa = SimpleNamespace(paContinue=0, paComplete=1, paAbort=2)

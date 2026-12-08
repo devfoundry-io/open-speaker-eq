@@ -94,13 +94,22 @@ class RingBufferDelayLine:
         self._write_pos: int = 0
 
         if np is not None:
+            buf_cap = max(2048, int(max_block))
             self._ring = np.zeros((self.capacity, 2), dtype=np.float32)
-            self._scratch_out = np.zeros((max(2048, int(max_block)), 2), dtype=np.float32)
-            self._scratch_old = np.zeros((max(2048, int(max_block)), 2), dtype=np.float32)
+            self._scratch_out = np.zeros((buf_cap, 2), dtype=np.float32)
+            self._scratch_old = np.zeros((buf_cap, 2), dtype=np.float32)
+            self._idx_ramp = np.arange(buf_cap, dtype=np.int64)
+            self._idx_tmp = np.zeros(buf_cap, dtype=np.int64)
+            self._idx_next_tmp = np.zeros(buf_cap, dtype=np.int64)
+            self._xfade_t_buf = np.zeros((buf_cap, 1), dtype=np.float32)
         else:
             self._ring = [[0.0, 0.0] for _ in range(self.capacity)]
             self._scratch_out = None
             self._scratch_old = None
+            self._idx_ramp = None
+            self._idx_tmp = None
+            self._idx_next_tmp = None
+            self._xfade_t_buf = None
 
     def reset(self) -> None:
         self._write_pos = 0
@@ -142,9 +151,13 @@ class RingBufferDelayLine:
                 np.copyto(dest[first:n_frames], self._ring[0 : n_frames - first])
             return
 
-        # Interpolación lineal fraccional sin asignar índices gigantes cuando cabe en buffer
-        i_arr = (idx0 + np.arange(n_frames, dtype=np.int64)) % cap
-        i_next = (i_arr + 1) % cap
+        # Interpolación lineal fraccional usando búferes preasignados (Zero-Allocation)
+        i_arr = self._idx_tmp[:n_frames]
+        i_next = self._idx_next_tmp[:n_frames]
+        np.add(self._idx_ramp[:n_frames], idx0, out=i_arr)
+        np.remainder(i_arr, cap, out=i_arr)
+        np.add(i_arr, 1, out=i_next)
+        np.remainder(i_next, cap, out=i_next)
         np.multiply(self._ring[i_arr], 1.0 - frac, out=dest[:n_frames])
         dest[:n_frames] += self._ring[i_next] * frac
 
@@ -157,6 +170,10 @@ class RingBufferDelayLine:
         if n_frames > self._scratch_out.shape[0]:
             self._scratch_out = np.zeros((n_frames, 2), dtype=np.float32)
             self._scratch_old = np.zeros((n_frames, 2), dtype=np.float32)
+            self._idx_ramp = np.arange(n_frames, dtype=np.int64)
+            self._idx_tmp = np.zeros(n_frames, dtype=np.int64)
+            self._idx_next_tmp = np.zeros(n_frames, dtype=np.int64)
+            self._xfade_t_buf = np.zeros((n_frames, 1), dtype=np.float32)
 
         cap = self.capacity
         if n_frames >= cap:
@@ -183,8 +200,13 @@ class RingBufferDelayLine:
             self._read_block_numpy(n_frames, self._prev_delay_frames, self._scratch_old)
             fade_count = min(n_frames, self._xfade_remaining)
             done = self._xfade_total - self._xfade_remaining
-            t = np.linspace(done / self._xfade_total, (done + fade_count) / self._xfade_total, fade_count, dtype=np.float32)[:, None]
-            self._scratch_out[:fade_count] = self._scratch_old[:fade_count] * (1.0 - t) + self._scratch_out[:fade_count] * t
+            t_view = self._xfade_t_buf[:fade_count, 0]
+            t_view[:] = (done + self._idx_ramp[:fade_count]) / float(self._xfade_total)
+            t_col = self._xfade_t_buf[:fade_count]
+            self._scratch_out[:fade_count] = (
+                self._scratch_old[:fade_count] * (1.0 - t_col)
+                + self._scratch_out[:fade_count] * t_col
+            )
             self._xfade_remaining = max(0, self._xfade_remaining - fade_count)
 
         return self._scratch_out[:n_frames]
@@ -355,7 +377,8 @@ class DualSyncProfileStore:
                         p = raw.get("pairs") if isinstance(raw.get("pairs"), dict) else raw
                         if isinstance(p, dict):
                             current = {str(k): dict(v) for k, v in p.items() if isinstance(v, dict)}
-                except Exception:
+                except Exception as exc:
+                    log_audio(f"No se pudo leer dual_sync_profiles.json previo al guardar: {exc}", "WARN")
                     current = {}
 
             delay_ms = round(clamp(safe_float(config.get("delay_ms"), 0.0), 0.0, MAX_DUAL_DELAY_MS) * 2.0) / 2.0

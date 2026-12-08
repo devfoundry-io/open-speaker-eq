@@ -1,15 +1,15 @@
 """
-Aislador seguro de sesiones de audio de Windows (pycaw / IAudioSessionManager2).
+Gestor de restauración segura de sesiones de audio en Windows (pycaw / IAudioSessionManager2).
 
-Propósito en Modo A (Captura Global Inteligente):
-  - Silencia temporalmente (SetMute(1)) las sesiones de otras aplicaciones activas
-    en el endpoint físico para evitar doble audio o eco mientras OpenSpeakerEQ.exe
-    procesa y reproduce el audio ya ecualizado.
-  - Nunca silencia el propio PID de OpenSpeakerEQ.exe ni los sonidos del sistema.
-  - Detecta si el controlador silencia el loopback en hardware o software, evitando
-    dejar la PC en silencio absoluto mediante detección de energía y auto-restauración.
-  - Garantiza restauración inmediata (SetMute(0)) al pulsar BYPASS A/B, detener
-    el motor, cambiar de dispositivo o cerrar/fallar mediante atexit y try/finally.
+Importante:
+  - En Windows, WASAPI Loopback captura el audio DESPUÉS del mezclador/silenciado por sesión.
+    Llamar a SetMute(1) sobre las aplicaciones en el dispositivo de captura apaga el flujo
+    del loopback y deja el motor DSP sin señal ("EN ESPERA DE AUDIO").
+  - Por diseño, OpenSpeaker EQ PROHÍBE aplicar SetMute(1) sobre el dispositivo de captura.
+    apply_isolation() y refresh_isolation() operan como operaciones seguras no destructivas (0).
+  - Se conservan restore_all() y emergency_unmute_all() (SetMute(0)) con inicialización COM
+    segura (CoInitialize / CoUninitialize) para garantizar la recuperación de sesiones en
+    caso de existir silencios previos en el sistema.
 """
 
 from __future__ import annotations
@@ -19,6 +19,8 @@ import os
 import sys
 import threading
 from typing import Any
+
+from audio.device_manager import log_audio
 
 try:
     import comtypes  # type: ignore[import-not-found]
@@ -50,8 +52,12 @@ def _com_init() -> bool:
     try:
         comtypes.CoInitialize()
         return True
-    except Exception:
-        # Si ya estaba inicializado en otro modo (MTA/STA), continúa de forma segura
+    except OSError as exc:
+        if getattr(exc, "winerror", None) != -2147417850:
+            log_audio(f"Advertencia CoInitialize en SessionIsolator: {exc}", "WARN", exc_info=True)
+        return False
+    except Exception as exc:
+        log_audio(f"Error CoInitialize en SessionIsolator: {exc}", "ERROR", exc_info=True)
         return False
 
 
@@ -59,22 +65,19 @@ def _com_uninit(did_init: bool) -> None:
     if did_init and comtypes is not None and sys.platform == "win32":
         try:
             comtypes.CoUninitialize()
-        except Exception:
-            pass
+        except Exception as exc:
+            log_audio(f"Error CoUninitialize en SessionIsolator: {exc}", "WARN", exc_info=True)
 
 
 def _should_skip_session(session: Any, own_pid: int) -> tuple[bool, int | None, str]:
     """Determina si una sesión debe quedar intacta (propia o crítica del sistema)."""
-    try:
-        ctl2 = getattr(session, "_ctl", None)
-        if ctl2 is not None and hasattr(ctl2, "IsSystemSoundsSession"):
-            try:
-                if ctl2.IsSystemSoundsSession() == 0:  # S_OK => es sonido del sistema
-                    return True, None, "SystemSounds"
-            except Exception:
-                pass
-    except Exception:
-        pass
+    ctl2 = getattr(session, "_ctl", None)
+    if ctl2 is not None and hasattr(ctl2, "IsSystemSoundsSession"):
+        try:
+            if ctl2.IsSystemSoundsSession() == 0:  # S_OK => es sonido del sistema
+                return True, None, "SystemSounds"
+        except Exception as exc:
+            log_audio(f"No se pudo consultar IsSystemSoundsSession: {exc}", "DEBUG")
 
     proc = getattr(session, "Process", None)
     if proc is None:
@@ -82,7 +85,8 @@ def _should_skip_session(session: Any, own_pid: int) -> tuple[bool, int | None, 
 
     try:
         pid = int(proc.pid)
-    except Exception:
+    except Exception as exc:
+        log_audio(f"Sesión sin PID legible: {exc}", "DEBUG")
         return True, None, ""
 
     if pid <= 4 or pid == own_pid:
@@ -90,7 +94,8 @@ def _should_skip_session(session: Any, own_pid: int) -> tuple[bool, int | None, 
 
     try:
         pname = str(proc.name() or "").strip().lower()
-    except Exception:
+    except Exception as exc:
+        log_audio(f"No se pudo leer nombre del proceso PID {pid}: {exc}", "DEBUG")
         pname = ""
 
     if pname in _SYSTEM_PROTECTED_PROCESSES:
@@ -100,7 +105,10 @@ def _should_skip_session(session: Any, own_pid: int) -> tuple[bool, int | None, 
 
 
 class SessionIsolator:
-    """Administra el aislamiento temporal de sesiones de Windows con recuperación garantizada."""
+    """
+    Mantiene compatibilidad de limpieza/desmutado sin aplicar SetMute(1) nunca sobre
+    aplicaciones durante la captura WASAPI Loopback.
+    """
 
     def __init__(self) -> None:
         self._lock = threading.RLock()
@@ -126,7 +134,6 @@ class SessionIsolator:
             return self._driver_blocks_loopback
 
     def set_driver_blocks_loopback(self, blocked: bool) -> None:
-        """Marca si el controlador de audio silencia el endpoint loopback al aplicar SetMute."""
         with self._lock:
             self._driver_blocks_loopback = bool(blocked)
             if self._driver_blocks_loopback and self._active:
@@ -134,56 +141,22 @@ class SessionIsolator:
 
     def apply_isolation(self) -> int:
         """
-        Silencia temporalmente sesiones de otras apps que actualmente tienen sonido activo.
-        Ignora el propio proceso y sonidos críticos del sistema.
-        Si se detectó que el controlador bloquea loopback, omite el silenciado para no cortar el audio.
+        Operación segura sin efecto destructivo: nunca silencia sesiones (SetMute(1) prohibido)
+        para no cortar la señal de entrada del WASAPI Loopback.
         """
-        if not self.is_supported:
-            return 0
-
         with self._lock:
-            if self._driver_blocks_loopback:
-                return 0
-
-        did_init = _com_init()
-        count = 0
-        try:
-            with self._lock:
-                self._active = True
-                sessions = AudioUtilities.GetAllSessions()
-                for session in sessions:
-                    skip, pid, pname = _should_skip_session(session, self._own_pid)
-                    if skip or pid is None:
-                        continue
-                    try:
-                        vol = session._ctl.QueryInterface(ISimpleAudioVolume)
-                        current_mute = int(vol.GetMute())
-                        if current_mute == 0:
-                            vol.SetMute(1, None)
-                            self._isolated_pids[pid] = pname
-                            count += 1
-                        elif pid in self._isolated_pids:
-                            count += 1
-                    except Exception:
-                        continue
-        except Exception:
-            pass
-        finally:
-            _com_uninit(did_init)
-        return count
+            self._active = False
+            self._isolated_pids.clear()
+        return 0
 
     def refresh_isolation(self) -> int:
-        """Silencia nuevas apps que empiecen a reproducir mientras el Modo A está activo."""
-        with self._lock:
-            if not self._active or self._driver_blocks_loopback:
-                return 0
-        return self.apply_isolation()
+        """Operación segura sin efecto destructivo; devuelve 0 sesiones silenciadas."""
+        return 0
 
     def restore_all(self, unmute_all_fallback: bool = False) -> int:
         """
-        Restaura SetMute(0) en todas las sesiones previamente silenciadas por OpenSpeaker EQ.
-        Si unmute_all_fallback=True (apagado de emergencia), asegura SetMute(0) incluso si
-        el registro interno fue limpiado, ignorando errores individuales.
+        Asegura SetMute(0) en cualquier sesión que hubiera quedado silenciada previamente
+        (por compatibilidad/limpieza), inicializando COM en el hilo actual.
         """
         if not self.is_supported:
             with self._lock:
@@ -197,9 +170,13 @@ class SessionIsolator:
             with self._lock:
                 target_pids = set(self._isolated_pids.keys())
                 self._active = False
+                if not target_pids and not unmute_all_fallback:
+                    return 0
+
                 try:
                     sessions = AudioUtilities.GetAllSessions()
-                except Exception:
+                except Exception as exc:
+                    log_audio(f"Error al enumerar sesiones AudioUtilities.GetAllSessions(): {exc}", "WARN", exc_info=True)
                     sessions = []
 
                 for session in sessions:
@@ -212,7 +189,8 @@ class SessionIsolator:
                             if int(vol.GetMute()) != 0:
                                 vol.SetMute(0, None)
                                 restored += 1
-                        except Exception:
+                        except Exception as exc:
+                            log_audio(f"No se pudo restaurar SetMute(0) en PID {pid}: {exc}", "WARN")
                             continue
 
                 self._isolated_pids.clear()
@@ -230,34 +208,36 @@ class SessionIsolator:
 
 
 def emergency_unmute_all() -> None:
-    """Hook global para atexit / excepciones fatales: nunca dejar Windows sin sonido."""
+    """Hook global para atexit / cierre: garantiza que ninguna sesión quede con SetMute(1)."""
     with _ACTIVE_ISOLATORS_LOCK:
         instances = list(_ACTIVE_ISOLATORS)
     for iso in instances:
         try:
             iso.restore_all(unmute_all_fallback=True)
-        except Exception:
-            pass
+        except Exception as exc:
+            log_audio(f"Error restaurando sesiones en emergency_unmute_all: {exc}", "WARN", exc_info=True)
     if instances:
         return
-    # Respaldo directo si no quedaron instancias registradas
+
     if AudioUtilities is None or ISimpleAudioVolume is None:
         return
+
     did_init = _com_init()
     own_pid = os.getpid()
     try:
         for session in AudioUtilities.GetAllSessions():
-            skip, _pid, _pname = _should_skip_session(session, own_pid)
+            skip, pid, _pname = _should_skip_session(session, own_pid)
             if skip:
                 continue
             try:
                 vol = session._ctl.QueryInterface(ISimpleAudioVolume)
                 if int(vol.GetMute()) != 0:
                     vol.SetMute(0, None)
-            except Exception:
+            except Exception as exc:
+                log_audio(f"No se pudo desmutar sesión PID {pid} al cerrar: {exc}", "WARN")
                 continue
-    except Exception:
-        pass
+    except Exception as exc:
+        log_audio(f"Error global en emergency_unmute_all: {exc}", "WARN", exc_info=True)
     finally:
         _com_uninit(did_init)
 

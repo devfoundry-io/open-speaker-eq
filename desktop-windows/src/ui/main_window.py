@@ -27,6 +27,7 @@ from audio.device_manager import (
     is_autostart_enabled,
     list_input_devices,
     list_output_devices,
+    log_audio,
     set_autostart_with_windows,
 )
 from audio.dsp_engine import NativeDspEngine, get_audio_engine_log_path
@@ -121,7 +122,7 @@ class OpenSpeakerDesktopApp:
         self.compare_var = tk.StringVar(value="Sin comparación")
         self.profile_name_var = tk.StringVar()
         self.output_device_var = tk.StringVar(value="Predeterminado de Windows")
-        self.input_device_var = tk.StringVar(value="Automático")
+        self.input_device_var = tk.StringVar(value="Automático (Loopback predeterminado)")
 
         self.band_sliders: list[ModernSlider] = []
         self.band_db_labels: list[tk.Label] = []
@@ -134,11 +135,10 @@ class OpenSpeakerDesktopApp:
         self._populate_compare_combo()
         self._populate_saved_profiles()
         self._refresh_audio_devices(restart_engine=False)
-        self._sync_mode_buttons_ui()
         self._recalculate_dsp(sync_immediately=True)
 
         self.audio_engine.configure_routing(
-            audio_mode=str(self.settings.get("audio_mode", "smart_global")),
+            audio_mode="smart_global",
             output_device_name=str(self.settings.get("output_device_name", "")),
             input_device_name=str(self.settings.get("input_device_name", "")),
             restart_if_running=False,
@@ -162,7 +162,7 @@ class OpenSpeakerDesktopApp:
         if start_minimized and self.tray.is_supported:
             self.root.withdraw()
 
-        self._telemetry_after_id = self.root.after(80, self._poll_audio_telemetry)
+        self._telemetry_after_id = self.root.after(120, self._poll_audio_status)
         self._hotplug_after_id = self.root.after(2500, self._poll_device_hotplug)
 
     def _configure_initial_window_geometry(self, start_minimized: bool = False) -> None:
@@ -363,14 +363,14 @@ class OpenSpeakerDesktopApp:
 
         self.dsp_status_pill = RoundedPillBadge(
             right,
-            text="EN ESPERA DE AUDIO",
-            bg_pill=COLORS["bg_control"],
-            fg_pill=COLORS["text_secondary"],
-            border_color=COLORS["border_subtle"],
-            dot_color=COLORS["accent_amber"],
+            text="MOTOR LISTO — REPRODUCE AUDIO",
+            bg_pill=COLORS["accent_cyan_bg"],
+            fg_pill=COLORS["accent_cyan"],
+            border_color="#1A4463",
+            dot_color=COLORS["accent_cyan"],
             radius=12,
             height=30,
-            min_width=235,
+            min_width=255,
             parent_bg=COLORS["bg_surface"],
         )
         self.dsp_status_pill.pack(side=tk.RIGHT, padx=(0, 4), pady=8)
@@ -610,7 +610,7 @@ class OpenSpeakerDesktopApp:
         hdr.pack(fill=tk.X, pady=(0, 6))
         tk.Label(
             hdr,
-            text="Salida WASAPI y Motor Autónomo",
+            text="Enrutamiento WASAPI y Motor Autónomo",
             bg=COLORS["bg_card"],
             fg=COLORS["text_primary"],
             font=FONTS["h2"],
@@ -627,38 +627,40 @@ class OpenSpeakerDesktopApp:
             parent_bg=COLORS["bg_card"],
         ).pack(side=tk.RIGHT)
 
-        # Selector de Modo de Captura (Global Inteligente vs Puente Entrada -> Salida)
-        mode_row = tk.Frame(body, bg=COLORS["bg_card"])
-        mode_row.pack(fill=tk.X, pady=(0, 6))
-        mode_row.columnconfigure(0, weight=1, uniform="mode_cols")
-        mode_row.columnconfigure(1, weight=1, uniform="mode_cols")
-
-        self.mode_smart_btn = RoundedButton(
-            mode_row,
-            text="Global Inteligente (Sin drivers)",
-            command=lambda: self._set_audio_mode("smart_global"),
-            radius=9,
-            height=30,
-            font=FONTS["small"],
-            parent_bg=COLORS["bg_card"],
-        )
-        self.mode_smart_btn.grid(row=0, column=0, sticky="ew", padx=(0, 3))
-
-        self.mode_bridge_btn = RoundedButton(
-            mode_row,
-            text="Puente Entrada → Salida",
-            command=lambda: self._set_audio_mode("device_bridge"),
-            radius=9,
-            height=30,
-            font=FONTS["small"],
-            parent_bg=COLORS["bg_card"],
-        )
-        self.mode_bridge_btn.grid(row=0, column=1, sticky="ew", padx=(3, 0))
-
-        # Selector de Bocina Física de Salida
+        # 1. Selector SIEMPRE visible de Origen de Audio (Loopback WASAPI / Entrada)
         tk.Label(
             body,
-            text="Bocina física de salida (Bluetooth / USB / Altavoces):",
+            text="1. Origen de Audio (Dispositivo Loopback WASAPI / Entrada):",
+            bg=COLORS["bg_card"],
+            fg=COLORS["text_muted"],
+            font=FONTS["small"],
+            anchor="w",
+        ).pack(fill=tk.X)
+
+        in_shell = RoundedCard(
+            body,
+            radius=9,
+            fill=COLORS["bg_input"],
+            border_color=COLORS["border_subtle"],
+            parent_bg=COLORS["bg_card"],
+            padding=(4, 2),
+            auto_height=False,
+            height=30,
+        )
+        in_shell.pack(fill=tk.X, pady=(2, 6))
+        self.input_combo = ttk.Combobox(
+            in_shell.body,
+            textvariable=self.input_device_var,
+            state="readonly",
+            style="Dark.TCombobox",
+        )
+        self.input_combo.pack(fill=tk.BOTH, expand=True)
+        self.input_combo.bind("<<ComboboxSelected>>", self._on_input_device_selected)
+
+        # 2. Selector SIEMPRE visible de Bocina Física de Salida (WASAPI)
+        tk.Label(
+            body,
+            text="2. Bocina Física de Salida (WASAPI):",
             bg=COLORS["bg_card"],
             fg=COLORS["text_muted"],
             font=FONTS["small"],
@@ -673,7 +675,7 @@ class OpenSpeakerDesktopApp:
             parent_bg=COLORS["bg_card"],
             padding=(4, 2),
             auto_height=False,
-            height=31,
+            height=30,
         )
         out_shell.pack(fill=tk.X, pady=(2, 6))
         self.output_combo = ttk.Combobox(
@@ -685,37 +687,7 @@ class OpenSpeakerDesktopApp:
         self.output_combo.pack(fill=tk.BOTH, expand=True)
         self.output_combo.bind("<<ComboboxSelected>>", self._on_output_device_selected)
 
-        # Selector de Entrada / Cable Virtual (visible en Modo B)
-        self.input_container = tk.Frame(body, bg=COLORS["bg_card"])
-        tk.Label(
-            self.input_container,
-            text="Dispositivo de entrada / Cable Virtual (Modo Puente):",
-            bg=COLORS["bg_card"],
-            fg=COLORS["text_muted"],
-            font=FONTS["small"],
-            anchor="w",
-        ).pack(fill=tk.X)
-        in_shell = RoundedCard(
-            self.input_container,
-            radius=9,
-            fill=COLORS["bg_input"],
-            border_color=COLORS["border_subtle"],
-            parent_bg=COLORS["bg_card"],
-            padding=(4, 2),
-            auto_height=False,
-            height=31,
-        )
-        in_shell.pack(fill=tk.X, pady=(2, 6))
-        self.input_combo = ttk.Combobox(
-            in_shell.body,
-            textvariable=self.input_device_var,
-            state="readonly",
-            style="Dark.TCombobox",
-        )
-        self.input_combo.pack(fill=tk.BOTH, expand=True)
-        self.input_combo.bind("<<ComboboxSelected>>", self._on_input_device_selected)
-
-        # Medidor de nivel / actividad DSP en vivo
+        # Medidor de nivel / actividad DSP en vivo + línea de telemetría compacta
         self.meter_hdr = tk.Frame(body, bg=COLORS["bg_card"])
         self.meter_hdr.pack(fill=tk.X)
         tk.Label(
@@ -734,10 +706,35 @@ class OpenSpeakerDesktopApp:
         )
         self.audio_detail_lbl.pack(side=tk.RIGHT)
 
-        self.level_meter = RoundedLevelMeter(body, height=22, parent_bg=COLORS["bg_card"])
-        self.level_meter.pack(fill=tk.X, pady=(3, 7))
+        self.level_meter = RoundedLevelMeter(body, height=20, parent_bg=COLORS["bg_card"])
+        self.level_meter.pack(fill=tk.X, pady=(3, 3))
 
-        # Botones de respaldo y AutoEQ
+        self.telemetry_line_lbl = tk.Label(
+            body,
+            text="In: 48000Hz/2ch | Out: 48000Hz/2ch | Tramas: 0 | Nivel: -60.0 dBFS",
+            bg=COLORS["bg_card"],
+            fg=COLORS["text_muted"],
+            font=FONTS["mono_small"],
+            anchor="w",
+        )
+        self.telemetry_line_lbl.pack(fill=tk.X, pady=(0, 6))
+
+        # Botón directo de prueba de bocina (Ruido Rosa 3 s) + acciones de respaldo y AutoEQ
+        self.test_speaker_btn = RoundedButton(
+            body,
+            text="Probar Bocina (Ruido Rosa 3 s)",
+            command=self._run_speaker_pink_noise_test,
+            radius=9,
+            height=30,
+            font=get_font("small_bold"),
+            bg_normal=COLORS["accent_cyan_bg"],
+            bg_hover="#163E5B",
+            fg_normal=COLORS["accent_cyan"],
+            border_color="#1A4463",
+            parent_bg=COLORS["bg_card"],
+        )
+        self.test_speaker_btn.pack(fill=tk.X, pady=(0, 5))
+
         btn_grid = tk.Frame(body, bg=COLORS["bg_card"])
         btn_grid.pack(fill=tk.X)
         btn_grid.columnconfigure(0, weight=1, uniform="sys_btns")
@@ -748,7 +745,7 @@ class OpenSpeakerDesktopApp:
             text="Reiniciar Motor DSP",
             command=self._restart_audio_engine,
             radius=9,
-            height=30,
+            height=28,
             font=FONTS["small"],
             bg_normal=COLORS["bg_control"],
             bg_hover=COLORS["bg_control_hover"],
@@ -760,7 +757,7 @@ class OpenSpeakerDesktopApp:
             text="Importar AutoEQ/REW (.txt)",
             command=self._import_autoeq_file,
             radius=9,
-            height=30,
+            height=28,
             font=FONTS["small"],
             parent_bg=COLORS["bg_card"],
         ).grid(row=0, column=1, sticky="ew", padx=(3, 0), pady=(0, 5))
@@ -770,7 +767,7 @@ class OpenSpeakerDesktopApp:
             text="Exportar Respaldo JSON",
             command=self._export_backup_json,
             radius=9,
-            height=29,
+            height=28,
             font=FONTS["small"],
             parent_bg=COLORS["bg_card"],
         ).grid(row=1, column=0, sticky="ew", padx=(0, 3))
@@ -780,7 +777,7 @@ class OpenSpeakerDesktopApp:
             text="Restaurar Respaldo JSON",
             command=self._import_backup_json,
             radius=9,
-            height=29,
+            height=28,
             font=FONTS["small"],
             parent_bg=COLORS["bg_card"],
         ).grid(row=1, column=1, sticky="ew", padx=(3, 0))
@@ -1271,38 +1268,17 @@ class OpenSpeakerDesktopApp:
         self.limiter_toggle.pack(side=tk.RIGHT, padx=(8, 0))
 
     # ------------------------------------------------------------------
-    # Audio Nativo WASAPI, Modos y Detección Bluetooth
+    # Audio Nativo WASAPI, Enrutamiento Explícito, Prueba y Telemetría
     # ------------------------------------------------------------------
-    def _sync_mode_buttons_ui(self) -> None:
-        mode = str(self.settings.get("audio_mode", "smart_global"))
-        is_bridge = mode == "device_bridge"
-        self.mode_smart_btn.set_selected(not is_bridge)
-        self.mode_bridge_btn.set_selected(is_bridge)
-        if is_bridge:
-            if not self.input_container.winfo_manager():
-                self.input_container.pack(fill=tk.X, before=self.meter_hdr)
-        else:
-            if self.input_container.winfo_manager():
-                self.input_container.pack_forget()
-
-    def _set_audio_mode(self, mode: str) -> None:
-        normalized = "device_bridge" if mode == "device_bridge" else "smart_global"
-        if self.settings.get("audio_mode") == normalized:
-            return
-        self.settings["audio_mode"] = normalized
-        self._sync_mode_buttons_ui()
-        self.audio_engine.configure_routing(
-            audio_mode=normalized,
-            output_device_name=str(self.settings.get("output_device_name", "")),
-            input_device_name=str(self.settings.get("input_device_name", "")),
-            restart_if_running=True,
-        )
-        self._schedule_settings_save()
-
     def _refresh_audio_devices(self, restart_engine: bool = True) -> None:
-        self._output_devices = list_output_devices()
-        self._input_devices = list_input_devices(include_loopbacks=True)
-        self._last_device_sig = tuple((d.name, d.is_default_output) for d in self._output_devices)
+        try:
+            self._output_devices = list_output_devices()
+            self._input_devices = list_input_devices(include_loopbacks=True)
+            self._last_device_sig = compute_device_signature()
+        except Exception as exc:
+            log_audio(f"Error enumerando dispositivos WASAPI en interfaz: {exc}", "ERROR", exc_info=True)
+            self.diag_feedback_lbl.configure(text=f"Error listando audio: {exc}")
+            return
 
         if self._output_devices:
             out_labels = [d.label for d in self._output_devices]
@@ -1316,23 +1292,39 @@ class OpenSpeakerDesktopApp:
             self.output_device_var.set(selected_dev.label)
             self.settings["output_device_name"] = selected_dev.name
         else:
-            self.output_combo.configure(values=["Sin dispositivos WASAPI activos"])
-            self.output_device_var.set("Sin dispositivos WASAPI activos")
+            self.output_combo.configure(values=["Sin bocinas físicas WASAPI activas"])
+            self.output_device_var.set("Sin bocinas físicas WASAPI activas")
 
+        auto_option = "Automático (Loopback predeterminado)"
         if self._input_devices:
-            in_labels = [d.name for d in self._input_devices]
+            in_labels = [auto_option, *[d.capture_label for d in self._input_devices]]
             self.input_combo.configure(values=in_labels)
             saved_in = str(self.settings.get("input_device_name", "")).strip().lower()
-            selected_in = next((d for d in self._input_devices if d.name.lower() == saved_in), self._input_devices[0])
-            self.input_device_var.set(selected_in.name)
-            self.settings["input_device_name"] = selected_in.name
+            if not saved_in or saved_in.startswith("automático"):
+                self.input_device_var.set(auto_option)
+                self.settings["input_device_name"] = ""
+            else:
+                selected_in = next(
+                    (
+                        d
+                        for d in self._input_devices
+                        if d.name.lower() == saved_in or d.capture_label.lower() == saved_in
+                    ),
+                    None,
+                )
+                if selected_in is not None:
+                    self.input_device_var.set(selected_in.capture_label)
+                    self.settings["input_device_name"] = selected_in.name
+                else:
+                    self.input_device_var.set(auto_option)
+                    self.settings["input_device_name"] = ""
         else:
-            self.input_combo.configure(values=["Sin entradas WASAPI / Cable Virtual"])
-            self.input_device_var.set("Sin entradas WASAPI / Cable Virtual")
+            self.input_combo.configure(values=[auto_option])
+            self.input_device_var.set(auto_option)
 
         if restart_engine:
             self.audio_engine.configure_routing(
-                audio_mode=str(self.settings.get("audio_mode", "smart_global")),
+                audio_mode="smart_global",
                 output_device_name=str(self.settings.get("output_device_name", "")),
                 input_device_name=str(self.settings.get("input_device_name", "")),
                 restart_if_running=True,
@@ -1345,7 +1337,7 @@ class OpenSpeakerDesktopApp:
             return
         self.settings["output_device_name"] = dev.name
         self.audio_engine.configure_routing(
-            audio_mode=str(self.settings.get("audio_mode", "smart_global")),
+            audio_mode="smart_global",
             output_device_name=dev.name,
             input_device_name=str(self.settings.get("input_device_name", "")),
             restart_if_running=True,
@@ -1353,15 +1345,26 @@ class OpenSpeakerDesktopApp:
         self._schedule_settings_save()
 
     def _on_input_device_selected(self, _event: tk.Event) -> None:
-        chosen_name = self.input_device_var.get()
-        dev = next((d for d in self._input_devices if d.name == chosen_name), None)
-        if not dev:
-            return
-        self.settings["input_device_name"] = dev.name
+        chosen_label = self.input_device_var.get()
+        if chosen_label.startswith("Automático"):
+            self.settings["input_device_name"] = ""
+        else:
+            dev = next(
+                (
+                    d
+                    for d in self._input_devices
+                    if d.capture_label == chosen_label or d.name == chosen_label
+                ),
+                None,
+            )
+            if not dev:
+                return
+            self.settings["input_device_name"] = dev.name
+
         self.audio_engine.configure_routing(
-            audio_mode=str(self.settings.get("audio_mode", "smart_global")),
+            audio_mode="smart_global",
             output_device_name=str(self.settings.get("output_device_name", "")),
-            input_device_name=dev.name,
+            input_device_name=str(self.settings.get("input_device_name", "")),
             restart_if_running=True,
         )
         self._schedule_settings_save()
@@ -1369,75 +1372,131 @@ class OpenSpeakerDesktopApp:
     def _restart_audio_engine(self) -> None:
         self._refresh_audio_devices(restart_engine=False)
         self.audio_engine.configure_routing(
-            audio_mode=str(self.settings.get("audio_mode", "smart_global")),
+            audio_mode="smart_global",
             output_device_name=str(self.settings.get("output_device_name", "")),
             input_device_name=str(self.settings.get("input_device_name", "")),
             restart_if_running=False,
         )
         self.audio_engine.restart()
 
-    def _poll_audio_telemetry(self) -> None:
+    def _run_speaker_pink_noise_test(self) -> None:
+        """Envía 3 s de ruido rosa procesado con el EQ activo directamente a la bocina elegida."""
+        self.test_speaker_btn.set_disabled(True)
+        self.test_speaker_btn.set_text("Reproduciendo Ruido Rosa (3 s)...")
+
+        def _on_done(ok: bool, msg: str) -> None:
+            def _ui_restore() -> None:
+                if self._closing:
+                    return
+                self.test_speaker_btn.set_disabled(False)
+                self.test_speaker_btn.set_text("Probar Bocina (Ruido Rosa 3 s)")
+                self.diag_feedback_lbl.configure(text=msg)
+
+            try:
+                self.root.after(0, _ui_restore)
+            except tk.TclError as exc:
+                log_audio(f"Error restaurando botón de prueba de bocina: {exc}", "WARN")
+
+        started = self.audio_engine.play_pink_noise_test(duration_sec=3.0, on_finished=_on_done)
+        if not started:
+            self.test_speaker_btn.set_disabled(False)
+            self.test_speaker_btn.set_text("Probar Bocina (Ruido Rosa 3 s)")
+
+    def _poll_audio_status(self) -> None:
         if self._closing:
             return
-        tel = self.audio_engine.get_telemetry()
-        bypassed = bool(self.settings.get("bypassed", False))
-        state = tel["state"]
-        sr_khz = max(44, int(tel["sample_rate"] // 1000))
+        try:
+            tel = self.audio_engine.get_telemetry()
+            bypassed = bool(self.settings.get("bypassed", False))
+            state = str(tel.get("state", "ready"))
+            out_sr = int(tel.get("sample_rate") or 48000)
+            in_sr = int(tel.get("in_sample_rate") or 48000)
+            in_ch = int(tel.get("in_channels") or 2)
+            out_ch = int(tel.get("out_channels") or 2)
+            frames_cap = int(tel.get("frames_captured") or 0)
+            rms_db = float(tel.get("rms_db") or -60.0)
 
-        self.level_meter.set_level(
-            peak_linear=tel["peak_level"],
-            rms_db=tel["rms_db"],
-            limiter_hit=tel["limiter_engaged"],
-            bypassed=bypassed,
-        )
+            sr_khz = out_sr / 1000.0
+            sr_txt = f"{int(sr_khz)}" if sr_khz.is_integer() else f"{sr_khz:.1f}"
 
-        if state == "error":
-            self.dsp_status_pill.set_badge(
-                "ERROR DE DISPOSITIVO — VER LOG",
-                bg_pill="#2D1515",
-                fg_pill="#F87171",
-                border_color="#5C1D1D",
-                dot_color="#EF4444",
-            )
-        elif bypassed:
-            self.dsp_status_pill.set_badge(
-                "BYPASS A/B (SONIDO ORIGINAL)",
-                bg_pill=COLORS["accent_amber_bg"],
-                fg_pill=COLORS["accent_amber_text"],
-                border_color="#4B3410",
-                dot_color=COLORS["accent_amber"],
-            )
-        elif state == "active":
-            self.dsp_status_pill.set_badge(
-                f"MOTOR DSP ACTIVO ({sr_khz} kHz)",
-                bg_pill=COLORS["accent_green_bg"],
-                fg_pill=COLORS["accent_green_text"],
-                border_color="#14492E",
-                dot_color=COLORS["accent_green"],
-            )
-        elif state == "stopped":
-            self.dsp_status_pill.set_badge(
-                "MOTOR DETENIDO",
-                bg_pill=COLORS["bg_control"],
-                fg_pill=COLORS["text_secondary"],
-                border_color=COLORS["border_subtle"],
-                dot_color=COLORS["text_muted"],
-            )
-        else:
-            self.dsp_status_pill.set_badge(
-                "EN ESPERA DE AUDIO",
-                bg_pill=COLORS["accent_amber_bg"],
-                fg_pill=COLORS["accent_amber_text"],
-                border_color="#4B3410",
-                dot_color=COLORS["accent_amber"],
+            self.level_meter.set_level(
+                peak_linear=float(tel.get("peak_level") or 0.0),
+                rms_db=rms_db,
+                limiter_hit=bool(tel.get("limiter_engaged")),
+                bypassed=bypassed,
             )
 
-        mode_lbl = "Global Inteligente" if tel["audio_mode"] == "smart_global" else "Puente Directo"
-        iso_txt = f" · {tel['isolated_sessions']} sesiones aisladas" if tel["audio_mode"] == "smart_global" else ""
-        self.audio_detail_lbl.configure(text=f"{sr_khz} kHz · {mode_lbl}{iso_txt}")
-        self.diag_feedback_lbl.configure(text=tel["message"])
+            if state == "error":
+                short_err = str(tel.get("last_error") or tel.get("message") or "Fallo WASAPI")
+                if len(short_err) > 28:
+                    short_err = short_err[:25] + "..."
+                self.dsp_status_pill.set_badge(
+                    f"ERROR DE MOTOR: {short_err}",
+                    bg_pill="#2D1515",
+                    fg_pill="#F87171",
+                    border_color="#5C1D1D",
+                    dot_color="#EF4444",
+                )
+            elif state == "same_endpoint":
+                self.dsp_status_pill.set_badge(
+                    "SELECCIONA OTRA SALIDA O CABLE VIRTUAL",
+                    bg_pill=COLORS["accent_amber_bg"],
+                    fg_pill=COLORS["accent_amber_text"],
+                    border_color="#4B3410",
+                    dot_color="#F59E0B",
+                )
+            elif bypassed or state == "bypass":
+                self.dsp_status_pill.set_badge(
+                    "BYPASS A/B (ORIGINAL)",
+                    bg_pill=COLORS["accent_amber_bg"],
+                    fg_pill=COLORS["accent_amber_text"],
+                    border_color="#4B3410",
+                    dot_color="#F59E0B",
+                )
+            elif state == "active":
+                self.dsp_status_pill.set_badge(
+                    f"PROCESANDO AUDIO ({sr_txt} kHz)",
+                    bg_pill=COLORS["accent_green_bg"],
+                    fg_pill=COLORS["accent_green_text"],
+                    border_color="#14492E",
+                    dot_color="#22C55E",
+                )
+            elif state == "stopped":
+                self.dsp_status_pill.set_badge(
+                    "MOTOR DETENIDO",
+                    bg_pill=COLORS["bg_control"],
+                    fg_pill=COLORS["text_secondary"],
+                    border_color=COLORS["border_subtle"],
+                    dot_color=COLORS["text_muted"],
+                )
+            else:
+                self.dsp_status_pill.set_badge(
+                    "MOTOR LISTO — REPRODUCE AUDIO",
+                    bg_pill=COLORS["accent_cyan_bg"],
+                    fg_pill=COLORS["accent_cyan"],
+                    border_color="#1A4463",
+                    dot_color="#38BDF8",
+                )
 
-        self._telemetry_after_id = self.root.after(75, self._poll_audio_telemetry)
+            in_fmt = str(tel.get("in_format") or "float32")
+            out_fmt = str(tel.get("out_format") or "float32")
+            self.audio_detail_lbl.configure(
+                text=f"{sr_txt} kHz · {in_fmt}→{out_fmt}"
+            )
+            self.telemetry_line_lbl.configure(
+                text=f"In: {in_sr}Hz/{in_ch}ch | Out: {out_sr}Hz/{out_ch}ch | Tramas: {frames_cap} | Nivel: {rms_db:.1f} dBFS"
+            )
+            if not tel.get("is_testing_speaker"):
+                self.diag_feedback_lbl.configure(text=str(tel.get("message") or ""))
+        except Exception as exc:
+            log_audio(f"Excepción en _poll_audio_status(): {exc}", "ERROR", exc_info=True)
+            try:
+                self.diag_feedback_lbl.configure(text=f"Error de telemetría UI: {exc}")
+            except tk.TclError:
+                pass
+        finally:
+            if not self._closing:
+                self._telemetry_after_id = self.root.after(120, self._poll_audio_status)
 
     def _poll_device_hotplug(self) -> None:
         if self._closing:
@@ -1451,8 +1510,8 @@ class OpenSpeakerDesktopApp:
                         sig = compute_device_signature()
                         if sig != self._last_device_sig and not self._closing:
                             self.root.after(0, lambda: self._refresh_audio_devices(restart_engine=True))
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        log_audio(f"Error detectando hot-plug de audio: {exc}", "WARN", exc_info=True)
                     finally:
                         self._device_scan_inflight = False
 
@@ -1938,7 +1997,6 @@ class OpenSpeakerDesktopApp:
             self._populate_speaker_list()
             self._populate_compare_combo()
             self._populate_saved_profiles()
-            self._sync_mode_buttons_ui()
             self._refresh_audio_devices(restart_engine=True)
             self._recalculate_dsp(sync_immediately=True)
             self.diag_feedback_lbl.configure(text="Respaldo restaurado correctamente.")
@@ -1993,15 +2051,22 @@ class OpenSpeakerDesktopApp:
         ).pack(anchor="w", pady=(0, 10))
 
         tel = self.audio_engine.get_telemetry()
-        out_sr_khz = tel.get("sample_rate", 0) // 1000
-        in_sr_khz = tel.get("in_sample_rate", 0) // 1000
+        out_sr = int(tel.get("sample_rate") or 0)
+        in_sr = int(tel.get("in_sample_rate") or 0)
+        in_ch = int(tel.get("in_channels") or 0)
+        out_ch = int(tel.get("out_channels") or 0)
+        in_fmt = str(tel.get("in_format") or "N/D")
+        out_fmt = str(tel.get("out_format") or "N/D")
+        frames_cap = int(tel.get("frames_captured") or 0)
+        frames_play = int(tel.get("frames_played") or 0)
+        rms_db = float(tel.get("rms_db") or -60.0)
         info_lines = [
-            f"• Estado del motor: {tel['state'].upper()} — {tel['message']}",
-            f"• Dispositivo de salida: {tel.get('output_name') or 'Predeterminado'} ({out_sr_khz} kHz)",
-            f"• Dispositivo de captura/loopback: {tel.get('capture_name') or 'Automático'} ({in_sr_khz} kHz)",
-            f"• Modo de enrutamiento: {'Captura Global Inteligente' if tel['audio_mode'] == 'smart_global' else 'Puente Directo'}",
-            f"• Sesiones silenciadas: {tel['isolated_sessions']}",
-            f"• Conflicto Loopback con SetMute: {'Detectado (salida directa activa)' if tel.get('driver_blocks_loopback') else 'Ninguno (aislamiento seguro)'}",
+            f"• Estado del motor: {str(tel.get('state', '')).upper()} — {tel.get('message', '')}",
+            f"• Origen (Loopback/Entrada): {tel.get('capture_name') or 'Automático'} ({in_sr} Hz, {in_ch} ch, {in_fmt})",
+            f"• Salida física (Bocina): {tel.get('output_name') or 'Predeterminado'} ({out_sr} Hz, {out_ch} ch, {out_fmt})",
+            f"• Contadores en vivo: Capturadas={frames_cap} tramas · Reproducidas={frames_play} tramas · Nivel={rms_db:.1f} dBFS",
+            f"• Mismo endpoint físico: {'Sí (selecciona otra salida o Cable Virtual)' if tel.get('same_endpoint') else 'No (ruta directa limpia)'}",
+            f"• Último error: {tel.get('last_error') or 'Ninguno'}",
         ]
 
         info_box = tk.Frame(body, bg=COLORS["bg_card"], padx=12, pady=10)

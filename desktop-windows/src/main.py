@@ -3,9 +3,11 @@ Punto de entrada principal de OpenSpeaker EQ Desktop (Windows 10/11).
 
 Responsabilidades:
   - Activa nitidez HiDPI nativa (SetProcessDpiAwareness(1)) antes de crear tk.Tk().
+  - Inicializa de inmediato %APPDATA%\\OpenSpeakerEQ\\audio_engine.log y registra
+    el inventario completo de dispositivos WASAPI de salida y loopback al arrancar.
   - Garantiza instancia única en Windows mediante Mutex nominal y restaura la ventana activa.
-  - Registra atexit, manejadores de señal y excepthook para restaurar siempre el sonido
-    de todas las sesiones de Windows (SetMute(0)) si el proceso termina o falla.
+  - Registra atexit, manejadores de señal y excepthook para limpiar recursos y registrar
+    cualquier excepción no controlada sin fallos silenciosos.
 """
 
 from __future__ import annotations
@@ -14,6 +16,7 @@ import argparse
 import atexit
 import ctypes
 from datetime import datetime
+import os
 from pathlib import Path
 import signal
 import sys
@@ -31,59 +34,58 @@ def enable_windows_dpi_awareness() -> None:
         return
     try:
         ctypes.windll.shcore.SetProcessDpiAwareness(1)
-    except Exception:
+    except (OSError, AttributeError):
         try:
             ctypes.windll.user32.SetProcessDPIAware()
-        except Exception:
-            pass
+        except (OSError, AttributeError) as exc:
+            sys.stderr.write(f"[OpenSpeakerEQ] Advertencia DPI awareness: {exc}\n")
 
 
 def install_exception_logger() -> None:
+    from audio.device_manager import configure_audio_logger, log_audio
     from audio.session_isolator import emergency_unmute_all
-    from audio.dsp_engine import log_audio
     from core.speaker_repository import get_app_data_dir
 
-    log_path = get_app_data_dir() / "openspeaker_eq.log"
+    app_dir = get_app_data_dir()
+    os.makedirs(app_dir, exist_ok=True)
+    configure_audio_logger()
+    crash_log_path = app_dir / "openspeaker_eq.log"
 
     def _excepthook(exc_type, exc_value, exc_tb) -> None:
         try:
             emergency_unmute_all()
-        except Exception:
-            pass
+        except Exception as exc:
+            log_audio(f"Error en emergency_unmute_all durante excepthook: {exc}", "ERROR", exc_info=True)
 
         timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         formatted = "".join(traceback.format_exception(exc_type, exc_value, exc_tb))
-        try:
-            log_audio(f"Excepción fatal no controlada: {exc_value}\n{formatted}", "CRITICAL")
-        except Exception:
-            pass
+        log_audio(f"Excepción fatal no controlada: {exc_value}\n{formatted}", "CRITICAL")
 
         try:
             existing = ""
-            if log_path.exists() and log_path.stat().st_size > 262144:
-                existing = ""
-            elif log_path.exists():
-                existing = log_path.read_text(encoding="utf-8", errors="replace")
-            log_path.write_text(
+            if crash_log_path.exists() and crash_log_path.stat().st_size <= 262144:
+                existing = crash_log_path.read_text(encoding="utf-8", errors="replace")
+            crash_log_path.write_text(
                 f"{existing}\n[{timestamp}] ERROR NO CONTROLADO:\n{formatted}\n",
                 encoding="utf-8",
                 newline="\n",
             )
-        except Exception:
-            pass
+        except OSError as exc:
+            sys.stderr.write(f"[OpenSpeakerEQ] No se pudo escribir openspeaker_eq.log: {exc}\n")
         sys.__excepthook__(exc_type, exc_value, exc_tb)
 
     sys.excepthook = _excepthook
 
 
 def _install_signal_handlers() -> None:
+    from audio.device_manager import log_audio
     from audio.session_isolator import emergency_unmute_all
 
     def _on_signal(_signum, _frame) -> None:
         try:
             emergency_unmute_all()
-        except Exception:
-            pass
+        except Exception as exc:
+            log_audio(f"Error en emergency_unmute_all por señal: {exc}", "WARN", exc_info=True)
         raise SystemExit(0)
 
     for sig_name in ("SIGINT", "SIGTERM"):
@@ -91,8 +93,8 @@ def _install_signal_handlers() -> None:
         if sig is not None:
             try:
                 signal.signal(sig, _on_signal)
-            except Exception:
-                pass
+            except (ValueError, OSError) as exc:
+                log_audio(f"No se pudo registrar señal {sig_name}: {exc}", "WARN")
 
 
 def _acquire_single_instance_mutex():
@@ -115,8 +117,8 @@ def _release_mutex(handle) -> None:
     if sys.platform == "win32" and handle:
         try:
             ctypes.windll.kernel32.CloseHandle(handle)
-        except Exception:
-            pass
+        except OSError as exc:
+            sys.stderr.write(f"[OpenSpeakerEQ] Error liberando mutex: {exc}\n")
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -133,7 +135,14 @@ def main(argv: list[str] | None = None) -> int:
     enable_windows_dpi_awareness()
     install_exception_logger()
 
+    from audio.device_manager import log_audio, log_audio_devices_inventory
     from audio.session_isolator import emergency_unmute_all
+
+    log_audio("=== Iniciando OpenSpeaker EQ Desktop ===", "INFO")
+    try:
+        log_audio_devices_inventory()
+    except Exception as exc:
+        log_audio(f"Fallo enumerando inventario WASAPI inicial: {exc}", "ERROR", exc_info=True)
 
     atexit.register(emergency_unmute_all)
     _install_signal_handlers()
@@ -141,6 +150,7 @@ def main(argv: list[str] | None = None) -> int:
 
     mutex_handle, is_primary = _acquire_single_instance_mutex()
     if not is_primary:
+        log_audio("Instancia secundaria detectada; restaurando ventana principal y saliendo.", "INFO")
         return 0
 
     try:

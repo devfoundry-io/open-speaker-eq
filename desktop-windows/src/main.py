@@ -41,9 +41,8 @@ def enable_windows_dpi_awareness() -> None:
             sys.stderr.write(f"[OpenSpeakerEQ] Advertencia DPI awareness: {exc}\n")
 
 
-def install_exception_logger() -> None:
+def install_exception_logger(enable_unmute_hook: bool = True) -> None:
     from audio.device_manager import configure_audio_logger, log_audio
-    from audio.session_isolator import emergency_unmute_all
     from core.speaker_repository import get_app_data_dir
 
     app_dir = get_app_data_dir()
@@ -52,10 +51,13 @@ def install_exception_logger() -> None:
     crash_log_path = app_dir / "openspeaker_eq.log"
 
     def _excepthook(exc_type, exc_value, exc_tb) -> None:
-        try:
-            emergency_unmute_all()
-        except Exception as exc:
-            log_audio(f"Error en emergency_unmute_all durante excepthook: {exc}", "ERROR", exc_info=True)
+        if enable_unmute_hook:
+            try:
+                from audio.session_isolator import emergency_unmute_all
+
+                emergency_unmute_all()
+            except Exception as exc:
+                log_audio(f"Error en emergency_unmute_all durante excepthook: {exc}", "ERROR", exc_info=True)
 
         timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         formatted = "".join(traceback.format_exception(exc_type, exc_value, exc_tb))
@@ -201,6 +203,7 @@ def run_audio_deps_self_check() -> int:
             raise RuntimeError(
                 f"session_isolator no pudo cargar pycaw/comtypes: {session_isolator.PYCAW_IMPORT_ERROR_DETAIL}"
             )
+        session_isolator.unregister_emergency_unmute_hook()
 
         repo = SpeakerRepository()
         if not repo.catalog_speakers:
@@ -284,7 +287,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     if args.check_audio_deps:
-        install_exception_logger()
+        os.environ["OPENSPEAKER_DISABLE_AUDIO_HOOKS"] = "1"
+        install_exception_logger(enable_unmute_hook=False)
         return run_audio_deps_self_check()
 
     enable_windows_dpi_awareness()

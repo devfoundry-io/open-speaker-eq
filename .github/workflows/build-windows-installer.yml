@@ -85,7 +85,6 @@ jobs:
             --collect-all comtypes `
             --collect-submodules pystray `
             --hidden-import=pyaudiowpatch `
-            --hidden-import=pyaudiowpatch._portaudio `
             --hidden-import=numpy `
             --hidden-import=pycaw `
             --hidden-import=pycaw.pycaw `
@@ -133,8 +132,8 @@ jobs:
           if ($proc.ExitCode -ne 0) {
             throw "OpenSpeakerEQ.exe --check-audio-deps falló con código de salida $($proc.ExitCode)"
           }
-          if ($logText -notmatch "AUDIO DEPS OK:") {
-            throw "audio_engine.log no contiene la confirmación 'AUDIO DEPS OK:'"
+          if ($logText -notmatch "AUDIO DEPS OK") {
+            throw "audio_engine.log no contiene la confirmación 'AUDIO DEPS OK'"
           }
 
       - name: Verificar Inno Setup 6 (ISCC.exe)

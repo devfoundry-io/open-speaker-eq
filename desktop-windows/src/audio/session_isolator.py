@@ -103,6 +103,19 @@ def _com_uninit(did_init: bool) -> None:
             log_audio(f"Error CoUninitialize en SessionIsolator: {exc}", "WARN", exc_info=True)
 
 
+def _is_no_audio_device_com_error(exc: BaseException) -> bool:
+    """Detecta COMError -2147023728 (0x80070490, Element not found) en entornos sin dispositivo de audio."""
+    not_found_codes = (-2147023728, 0x80070490)
+    if getattr(exc, "hresult", None) in not_found_codes:
+        return True
+    if getattr(exc, "winerror", None) in not_found_codes:
+        return True
+    args = getattr(exc, "args", ())
+    if args and args[0] in not_found_codes:
+        return True
+    return "-2147023728" in str(exc)
+
+
 def _should_skip_session(session: Any, own_pid: int) -> tuple[bool, int | None, str]:
     """Determina si una sesión debe quedar intacta (propia o crítica del sistema)."""
     ctl2 = getattr(session, "_ctl", None)
@@ -210,7 +223,17 @@ class SessionIsolator:
                 try:
                     sessions = AudioUtilities.GetAllSessions()
                 except Exception as exc:
-                    log_audio(f"Error al enumerar sesiones AudioUtilities.GetAllSessions(): {exc}", "WARN", exc_info=True)
+                    if _is_no_audio_device_com_error(exc):
+                        log_audio(
+                            "Sin dispositivo de audio predeterminado (COMError -2147023728); se omite restore_all.",
+                            "INFO",
+                        )
+                    else:
+                        log_audio(
+                            f"Error al enumerar sesiones AudioUtilities.GetAllSessions(): {exc}",
+                            "WARN",
+                            exc_info=True,
+                        )
                     sessions = []
 
                 for session in sessions:
@@ -271,9 +294,24 @@ def emergency_unmute_all() -> None:
                 log_audio(f"No se pudo desmutar sesión PID {pid} al cerrar: {exc}", "WARN")
                 continue
     except Exception as exc:
-        log_audio(f"Error global en emergency_unmute_all: {exc}", "WARN", exc_info=True)
+        if _is_no_audio_device_com_error(exc):
+            log_audio(
+                "Sin dispositivo de audio predeterminado en el entorno (COMError -2147023728); se omite emergency_unmute_all.",
+                "INFO",
+            )
+        else:
+            log_audio(f"Error global en emergency_unmute_all: {exc}", "WARN", exc_info=True)
     finally:
         _com_uninit(did_init)
 
 
-atexit.register(emergency_unmute_all)
+def unregister_emergency_unmute_hook() -> None:
+    """Desregistra el hook atexit (usado en comprobaciones CLI como --check-audio-deps)."""
+    try:
+        atexit.unregister(emergency_unmute_all)
+    except Exception:
+        pass
+
+
+if os.environ.get("OPENSPEAKER_DISABLE_AUDIO_HOOKS") != "1":
+    atexit.register(emergency_unmute_all)

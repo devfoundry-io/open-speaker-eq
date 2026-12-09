@@ -237,9 +237,9 @@ test('PWA manifest and icons directory have valid PNG/ICO assets and no stale SV
   assert.ok(iconsDirFiles.includes('apple-touch-icon.png'));
 });
 
-test('Service Worker v9 precaches manifest, psychoBassWorklet, autoEqParser, desktopBridge, and speakers catalog and supports SKIP_WAITING', () => {
+test('Service Worker v10 precaches manifest, psychoBassWorklet, autoEqParser, desktopBridge, and speakers catalog and supports SKIP_WAITING', () => {
   const swContent = fs.readFileSync(path.resolve(process.cwd(), 'web-pwa/sw.js'), 'utf-8');
-  assert.match(swContent, /openspeaker-eq-v9/);
+  assert.match(swContent, /openspeaker-eq-v10/);
   assert.match(swContent, /\.\/js\/psychoBassWorklet\.js/);
   assert.match(swContent, /\.\/js\/autoEqParser\.js/);
   assert.match(swContent, /\.\/js\/desktopBridge\.js/);
@@ -338,7 +338,27 @@ test('web-pwa/index.html and root index.html stay synced with clean header statu
     'compareSummaryCard',
     'compareHpfDiff',
     'comparePreGainDiff',
-    'compareTonalDiff'
+    'compareTonalDiff',
+    'placementButtonsRow',
+    'placementMetaLabel',
+    'resonanceFreqSlider',
+    'resonanceToneBtn',
+    'markResonanceNotchBtn',
+    'notchHintsContainer',
+    'activeNotchesList',
+    'slotABtn',
+    'slotBBtn',
+    'slotBypassBtn',
+    'loudnessMatchBtn',
+    'rtaToggleBtn',
+    'undoEqBtn',
+    'redoEqBtn',
+    'monoModeToggle',
+    'balanceLrSlider',
+    'swapLrToggle',
+    'polarityInvertToggle',
+    'sleepTimerButtonsRow',
+    'sleepTimerStatus'
   ];
 
   for (const html of [pwaHtml, rootHtml]) {
@@ -390,4 +410,48 @@ test('compareDspProfiles returns exact HPF diff (Hz), safe Pre-Gain diff (dB), a
   assert.equal(cmp.preGainDiffDb, -0.5);
   assert.match(cmp.tonalSummary, /10 Hz más arriba en graves/);
 });
+
+test('v2.0 DSP computes boundary placement, normalized notch filters, mono -3 dB routing, and loudness-matched trims safely', () => {
+  const spk = speakersDb.speakers[0]; // fMin=100, fMax=14000
+  const wallDsp = EqCalc.calculateDspProfile(spk, {
+    presetId: 'flat_target',
+    placementMode: 'wall',
+    notchFilters: [
+      { fc: 250, gainDb: -4.0, q: 6.0 },
+      { fc: 2600, gainDb: -4.0, q: 6.0 },
+      { fc: 5000, gainDb: -4.0, q: 6.0 },
+      { fc: 8000, gainDb: -4.0, q: 6.0 },
+      { fc: 12000, gainDb: -4.0, q: 6.0 } // truncated to MAX_NOTCH_FILTERS=4
+    ],
+    monoMode: true,
+    balanceLr: 0.5,
+    swapLr: true,
+    invertPolarity: true
+  });
+
+  assert.equal(wallDsp.placement.id, 'wall');
+  assert.equal(wallDsp.placement.kind, 'low_shelf');
+  assert.equal(wallDsp.placement.gainDb, -2.5);
+  assert.equal(wallDsp.notchFilters.length, 4);
+  assert.ok(wallDsp.combinedGains[3] < wallDsp.finalGains[3], '250 Hz band must reflect notch + wall cuts');
+  assert.equal(wallDsp.routing.monoMode, true);
+  assert.ok(Math.abs(wallDsp.routing.monoSumGain - 0.70710678) < 1e-6);
+  assert.equal(wallDsp.routing.swapLr, true);
+  assert.equal(wallDsp.routing.polarityLeft, -1);
+  assert.equal(wallDsp.routing.polarityRight, -1);
+  assert.ok(Math.abs(EqCalc.downmixStereoToMonoSample(1.0, 1.0) - Math.SQRT2) < 1e-6);
+
+  const outdoorDsp = EqCalc.calculateDspProfile(spk, { placementMode: 'outdoor' });
+  assert.equal(outdoorDsp.placement.kind, 'safe_boost');
+  assert.ok(outdoorDsp.preGainDb <= -4.0, 'Outdoor boost must preserve safe negative Pre-Gain headroom');
+
+  const trims = EqCalc.computeLoudnessMatchedTrims({
+    A: { dsp: wallDsp },
+    B: { dsp: outdoorDsp },
+    bypass: { bypassed: true }
+  });
+  assert.ok(trims.A <= 0 && trims.B <= 0 && trims.bypass <= 0);
+  assert.equal(Math.max(trims.A, trims.B, trims.bypass), 0);
+});
+
 

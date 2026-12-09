@@ -46,7 +46,8 @@ class ToneGeneratorEngine(
         hpfEnabled: Boolean,
         limiterEnabled: Boolean,
         stereoWidthPct: Int,
-        adaptiveOffsetsDb: DoubleArray
+        adaptiveOffsetsDb: DoubleArray,
+        loudnessTrimDb: Float = 0.0f
     ) {
         stop()
 
@@ -80,6 +81,7 @@ class ToneGeneratorEngine(
             setHpfEnabled(hpfEnabled)
             setLimiterEnabled(limiterEnabled)
             setStereoWidth(stereoWidthPct)
+            setLoudnessTrimDb(loudnessTrimDb)
             setAdaptiveLoudnessOffsets(adaptiveOffsetsDb)
             applyProfile(profile)
         }
@@ -105,13 +107,15 @@ class ToneGeneratorEngine(
         hpfEnabled: Boolean,
         limiterEnabled: Boolean,
         stereoWidthPct: Int,
-        adaptiveOffsetsDb: DoubleArray
+        adaptiveOffsetsDb: DoubleArray,
+        loudnessTrimDb: Float = 0.0f
     ) {
         dspEngine?.let { eng ->
             eng.setBypass(bypassed)
             eng.setHpfEnabled(hpfEnabled)
             eng.setLimiterEnabled(limiterEnabled)
             eng.setStereoWidth(stereoWidthPct)
+            eng.setLoudnessTrimDb(loudnessTrimDb)
             eng.setAdaptiveLoudnessOffsets(adaptiveOffsetsDb)
             eng.applyProfile(profile)
         }

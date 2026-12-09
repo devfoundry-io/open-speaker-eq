@@ -1,17 +1,22 @@
 /**
  * audioEngine.js
- * Motor de audio en tiempo real basado en Web Audio API para Open Speaker EQ.
+ * Motor de audio en tiempo real v2.0 basado en Web Audio API para Open Speaker EQ.
  *
  * Cadena exacta de procesamiento:
- *   Entrada -> Pre-Ganancia Segura -> HPF 24 dB/oct -> EQ 10 Bandas ISO
+ *   Entrada -> Pre-Ganancia Segura -> HPF 24 dB/oct
+ *   -> EQ 10 Bandas ISO + 4 Filtros Notch + Compensación de Posición Acústica
  *   -> Safe Bass Boost + Claridad Vocal + Shelves
- *   -> Nivelador Seguro (Compresor suave + Makeup controlado)
- *   -> Matriz Estéreo Mid-Side con compensación de volumen
- *   -> Limitador Protector -> Analizador de Salida
+ *   -> Graves Psicoacústicos (AudioWorklet) -> Nivelador Seguro
+ *   -> Matriz Estéreo Mid-Side + Enrutamiento L/R (Mono -3 dB / Balance / Swap / Polaridad 180°)
+ *   -> Limitador Protector -> Trim Loudness-Match / Sleep Fade -> Analizador RTA/VU
  */
 
 (function (globalScope) {
   'use strict';
+
+  const MAX_NOTCH_SLOTS = 4;
+  const RTA_BIN_COUNT = 32;
+  const MONO_SUM_GAIN = 0.7071067811865476;
 
   class SpeakerAudioEngine {
     constructor() {
@@ -30,16 +35,31 @@
       this.psychoBassFMinHz = 100;
       this.vocalClarityPct = 0;
       this.safeLoudnessPct = 0;
+      this.wetTrimLinear = 1.0;
+      this.dryTrimLinear = 1.0;
       this.currentDsp = null;
+
+      this.routing = {
+        monoMode: false,
+        balanceLr: 0.0,
+        swapLr: false,
+        leftGain: 1.0,
+        rightGain: 1.0,
+        polarityLeft: 1.0,
+        polarityRight: 1.0
+      };
 
       // Nodos Web Audio
       this.inputBus = null;
       this.dryGain = null;
       this.wetGain = null;
+      this.masterSleepGain = null;
       this.preGainNode = null;
       this.hpf1 = null;
       this.hpf2 = null;
       this.eqFilters = [];
+      this.notchFilters = [];
+      this.placementFilter = null;
       this.safeBassFilter = null;
       this.vocalCutFilter = null;
       this.vocalBoostFilter = null;
@@ -66,10 +86,24 @@
       this.sideInvertGain = null;
       this.stereoCompGain = null;
 
-      // Limitador y analizador maestro
+      // Matriz de Enrutamiento L/R (Mono -3 dB / Swap / Balance / Polaridad)
+      this.routeSplitter = null;
+      this.routeMerger = null;
+      this.routeLtoL = null;
+      this.routeRtoL = null;
+      this.routeLtoR = null;
+      this.routeRtoR = null;
+      this.routeLeftOut = null;
+      this.routeRightOut = null;
+
+      // Limitador y analizador maestro (VU + RTA preasignados sin GC)
       this.limiter = null;
       this.outputAnalyser = null;
       this.meterTimeBuffer = null;
+      this.rtaFreqBuffer = null;
+      this.rtaSmoothed = new Float32Array(RTA_BIN_COUNT);
+      this.rtaPeaks = new Float32Array(RTA_BIN_COUNT);
+      this.rtaBinRanges = null;
 
       // Fuentes de audio
       this.audioElement = null;
@@ -82,8 +116,11 @@
       this.sweepRafId = null;
       this.sweepStartTime = 0;
       this.sweepDurationSec = 12;
+      this.resonanceOsc = null;
+      this.resonanceGain = null;
+      this.resonanceFreqHz = 250;
 
-      this.activeGenerator = 'none'; // 'none' | 'pink' | 'sweep'
+      this.activeGenerator = 'none'; // 'none' | 'pink' | 'sweep' | 'tone'
     }
 
     init() {
@@ -101,11 +138,15 @@
       this.inputBus = this.ctx.createGain();
       this.inputBus.gain.value = 1.0;
 
-      // Rutas paralelas A/B (Dry vs Wet)
+      // Rutas paralelas A/B/C (Dry vs Wet con compensación loudness-match)
       this.dryGain = this.ctx.createGain();
       this.wetGain = this.ctx.createGain();
-      this.dryGain.gain.value = this.bypassed ? 1.0 : 0.0;
-      this.wetGain.gain.value = this.bypassed ? 0.0 : 1.0;
+      this.dryGain.gain.value = this.bypassed ? this.dryTrimLinear : 0.0;
+      this.wetGain.gain.value = this.bypassed ? 0.0 : this.wetTrimLinear;
+
+      // Ganancia maestra (usada por Sleep Timer fade-out)
+      this.masterSleepGain = this.ctx.createGain();
+      this.masterSleepGain.gain.value = 1.0;
 
       // 1. Pre-Ganancia segura
       this.preGainNode = this.ctx.createGain();
@@ -136,6 +177,24 @@
         return filter;
       });
 
+      // 3b. 4 slots fijos de Filtros Notch de resonancias
+      this.notchFilters = [];
+      for (let i = 0; i < MAX_NOTCH_SLOTS; i += 1) {
+        const nf = this.ctx.createBiquadFilter();
+        nf.type = 'peaking';
+        nf.frequency.value = 250 + i * 500;
+        nf.Q.value = 6.0;
+        nf.gain.value = 0;
+        this.notchFilters.push(nf);
+      }
+
+      // 3c. Compensación de posición acústica (Boundary Gain)
+      this.placementFilter = this.ctx.createBiquadFilter();
+      this.placementFilter.type = 'lowshelf';
+      this.placementFilter.frequency.value = 180;
+      this.placementFilter.Q.value = 0.707;
+      this.placementFilter.gain.value = 0;
+
       // 4. Efectos DSP seguros (Safe Bass Boost + Claridad Vocal + Shelves finos)
       this.safeBassFilter = this.ctx.createBiquadFilter();
       this.safeBassFilter.type = 'peaking';
@@ -165,7 +224,7 @@
       this.trebleShelf.frequency.value = 6000;
       this.trebleShelf.gain.value = this.trebleDb;
 
-      // 4b. Etapa de Graves Psicoacústicos (bypass transparente por defecto mientras carga o en file://)
+      // 4b. Etapa de Graves Psicoacústicos
       this.psychoStageIn = this.ctx.createGain();
       this.psychoStageIn.gain.value = 1.0;
       this.psychoStageOut = this.ctx.createGain();
@@ -173,7 +232,7 @@
       this.psychoBypassGain = this.ctx.createGain();
       this.psychoBypassGain.gain.value = 1.0;
 
-      // 5. Volumen Inteligente / Nivelador (compresor suave + makeup gain <= +5 dB antes del limitador)
+      // 5. Volumen Inteligente / Nivelador
       this.loudnessCompressor = this.ctx.createDynamicsCompressor();
       this.loudnessCompressor.threshold.value = -22;
       this.loudnessCompressor.knee.value = 18;
@@ -209,6 +268,23 @@
       this.stereoCompGain = this.ctx.createGain();
       this.stereoCompGain.gain.value = computeStereoCompensationGain(this.stereoWidthPct);
 
+      // 6b. Matriz de Enrutamiento L/R (Mono -3 dB / Balance / Swap L-R / Polaridad 180°)
+      this.routeSplitter = this.ctx.createChannelSplitter(2);
+      this.routeMerger = this.ctx.createChannelMerger(2);
+      this.routeLtoL = this.ctx.createGain();
+      this.routeRtoL = this.ctx.createGain();
+      this.routeLtoR = this.ctx.createGain();
+      this.routeRtoR = this.ctx.createGain();
+      this.routeLeftOut = this.ctx.createGain();
+      this.routeRightOut = this.ctx.createGain();
+
+      this.routeLtoL.gain.value = 1.0;
+      this.routeRtoL.gain.value = 0.0;
+      this.routeLtoR.gain.value = 0.0;
+      this.routeRtoR.gain.value = 1.0;
+      this.routeLeftOut.gain.value = 1.0;
+      this.routeRightOut.gain.value = 1.0;
+
       // 7. Limitador protector final
       this.limiter = this.ctx.createDynamicsCompressor();
       this.limiter.threshold.value = -3.0;
@@ -217,14 +293,17 @@
       this.limiter.attack.value = 0.003;
       this.limiter.release.value = 0.15;
 
-      // Analizador de salida (para medidor visual en tiempo real)
+      // Analizador de salida (VU + RTA preasignados)
       this.outputAnalyser = this.ctx.createAnalyser();
       this.outputAnalyser.fftSize = 2048;
+      this.outputAnalyser.smoothingTimeConstant = 0.72;
       this.meterTimeBuffer = new Float32Array(this.outputAnalyser.fftSize);
+      this.rtaFreqBuffer = new Float32Array(this.outputAnalyser.frequencyBinCount);
+      this.buildRtaBinMap();
 
       // Ruta directa (Bypass A/B)
       this.inputBus.connect(this.dryGain);
-      this.dryGain.connect(this.outputAnalyser);
+      this.dryGain.connect(this.masterSleepGain);
 
       // Ruta procesada (Wet)
       this.inputBus.connect(this.preGainNode);
@@ -236,14 +315,18 @@
         prevNode.connect(bandFilter);
         prevNode = bandFilter;
       }
-
-      prevNode.connect(this.safeBassFilter);
+      for (const nf of this.notchFilters) {
+        prevNode.connect(nf);
+        prevNode = nf;
+      }
+      prevNode.connect(this.placementFilter);
+      this.placementFilter.connect(this.safeBassFilter);
       this.safeBassFilter.connect(this.vocalCutFilter);
       this.vocalCutFilter.connect(this.vocalBoostFilter);
       this.vocalBoostFilter.connect(this.bassShelf);
       this.bassShelf.connect(this.trebleShelf);
 
-      // Graves Psicoacústicos -> Nivelador -> Mid-Side -> Compensación -> Limitador -> Salida
+      // Graves Psicoacústicos -> Nivelador -> Mid-Side -> Enrutamiento L/R -> Limitador
       this.trebleShelf.connect(this.psychoStageIn);
       this.psychoStageIn.connect(this.psychoBypassGain);
       this.psychoBypassGain.connect(this.psychoStageOut);
@@ -267,9 +350,25 @@
       this.sideInvertGain.connect(this.msMerger, 0, 1);
 
       this.msMerger.connect(this.stereoCompGain);
-      this.stereoCompGain.connect(this.limiter);
+      this.stereoCompGain.connect(this.routeSplitter);
+
+      this.routeSplitter.connect(this.routeLtoL, 0);
+      this.routeSplitter.connect(this.routeLtoR, 0);
+      this.routeSplitter.connect(this.routeRtoL, 1);
+      this.routeSplitter.connect(this.routeRtoR, 1);
+
+      this.routeLtoL.connect(this.routeLeftOut);
+      this.routeRtoL.connect(this.routeLeftOut);
+      this.routeLtoR.connect(this.routeRightOut);
+      this.routeRtoR.connect(this.routeRightOut);
+
+      this.routeLeftOut.connect(this.routeMerger, 0, 0);
+      this.routeRightOut.connect(this.routeMerger, 0, 1);
+
+      this.routeMerger.connect(this.limiter);
       this.limiter.connect(this.wetGain);
-      this.wetGain.connect(this.outputAnalyser);
+      this.wetGain.connect(this.masterSleepGain);
+      this.masterSleepGain.connect(this.outputAnalyser);
       this.outputAnalyser.connect(this.ctx.destination);
 
       this.isInitialized = true;
@@ -280,6 +379,26 @@
       }
 
       return this.ctx;
+    }
+
+    buildRtaBinMap() {
+      if (!this.ctx || !this.outputAnalyser) return;
+      const fs = this.ctx.sampleRate || 48000;
+      const fftSize = this.outputAnalyser.fftSize;
+      const binCount = this.outputAnalyser.frequencyBinCount;
+      const hzPerBin = fs / fftSize;
+      const minHz = 24;
+      const maxHz = Math.min(19000, fs * 0.48);
+
+      const ranges = [];
+      for (let i = 0; i < RTA_BIN_COUNT; i += 1) {
+        const fLo = minHz * Math.pow(maxHz / minHz, i / RTA_BIN_COUNT);
+        const fHi = minHz * Math.pow(maxHz / minHz, (i + 1) / RTA_BIN_COUNT);
+        const bLo = Math.max(1, Math.min(binCount - 1, Math.floor(fLo / hzPerBin)));
+        const bHi = Math.max(bLo + 1, Math.min(binCount, Math.ceil(fHi / hzPerBin)));
+        ranges.push([bLo, bHi]);
+      }
+      this.rtaBinRanges = ranges;
     }
 
     onWorkletStatusChange(listener) {
@@ -302,7 +421,6 @@
     async initPsychoBassWorklet() {
       if (!this.ctx) return;
 
-      // En file:// Chrome/Edge/Firefox bloquean audioWorklet.addModule() por CORS: bypass transparente
       if (typeof window !== 'undefined' && window.location && window.location.protocol === 'file:') {
         this.notifyWorkletStatus('fallback-file');
         return;
@@ -337,7 +455,6 @@
         this.updatePsychoWorkletParams();
         this.notifyWorkletStatus('active');
       } catch (_) {
-        // Respaldo transparente si el módulo worklet no puede cargarse
         if (this.psychoBypassGain && this.ctx) {
           this.psychoBypassGain.gain.setTargetAtTime(1.0, this.ctx.currentTime, 0.01);
         }
@@ -429,6 +546,36 @@
         this.eqFilters[i].gain.setTargetAtTime(gainDb, now, tau);
       }
 
+      // 4 slots de Filtros Notch
+      const notches = Array.isArray(dsp.notchFilters) ? dsp.notchFilters : [];
+      for (let i = 0; i < this.notchFilters.length; i += 1) {
+        const nfNode = this.notchFilters[i];
+        if (i < notches.length) {
+          nfNode.frequency.setTargetAtTime(notches[i].fc, now, tau);
+          nfNode.Q.setTargetAtTime(notches[i].q, now, tau);
+          nfNode.gain.setTargetAtTime(notches[i].gainDb, now, tau);
+        } else {
+          nfNode.gain.setTargetAtTime(0, now, tau);
+        }
+      }
+
+      // Compensación de posición acústica (Boundary Gain)
+      const placement = dsp.placement || { kind: 'none', freqHz: 180, gainDb: 0 };
+      if (placement.kind === 'low_shelf' && Math.abs(placement.gainDb) >= 0.01) {
+        this.placementFilter.type = 'lowshelf';
+        this.placementFilter.frequency.setTargetAtTime(placement.freqHz || 180, now, tau);
+        this.placementFilter.Q.setTargetAtTime(0.707, now, tau);
+        this.placementFilter.gain.setTargetAtTime(placement.gainDb, now, tau);
+      } else if (placement.kind === 'safe_boost' && Math.abs(placement.gainDb) >= 0.01) {
+        const safeOutFc = Math.max(Number(placement.freqHz) || 180, 85, this.hpfEnabled ? dsp.hpfHz : 0);
+        this.placementFilter.type = 'peaking';
+        this.placementFilter.frequency.setTargetAtTime(safeOutFc, now, tau);
+        this.placementFilter.Q.setTargetAtTime(1.05, now, tau);
+        this.placementFilter.gain.setTargetAtTime(placement.gainDb, now, tau);
+      } else {
+        this.placementFilter.gain.setTargetAtTime(0, now, tau);
+      }
+
       // Efectos seguros calculados
       const fx = dsp.effects || {
         safeBassHz: 135,
@@ -439,13 +586,14 @@
         safeLoudnessGainDb: 0
       };
 
-      this.safeBassFilter.frequency.setTargetAtTime(fx.safeBassHz || 135, now, tau);
+      const effectiveSafeBassFc = Math.max(Number(fx.safeBassHz) || 135, 85, this.hpfEnabled ? dsp.hpfHz : 0);
+      this.safeBassFilter.frequency.setTargetAtTime(effectiveSafeBassFc, now, tau);
       this.safeBassFilter.gain.setTargetAtTime(fx.safeBassGainDb || 0, now, tau);
 
       this.vocalCutFilter.gain.setTargetAtTime(fx.vocalClarityCutDb || 0, now, tau);
       this.vocalBoostFilter.gain.setTargetAtTime(fx.vocalClarityBoostDb || 0, now, tau);
 
-      // Nivelador Seguro / Modo Noche (compresión dinámica suave + makeup gain)
+      // Nivelador Seguro / Modo Noche
       const comp = dsp.compressor || null;
       const loudFrac = Math.max(0, Math.min(1, (fx.safeLoudnessPct || 0) / 100));
       const loudRatio = comp ? Number(comp.ratio || 1.0) : (1.0 + loudFrac * 1.8);
@@ -454,6 +602,12 @@
       this.loudnessCompressor.threshold.setTargetAtTime(compThreshold, now, tau);
       this.loudnessCompressor.ratio.setTargetAtTime(loudRatio, now, tau);
       this.loudnessMakeupGain.gain.setTargetAtTime(makeupLinear, now, tau);
+
+      // Enrutamiento L/R (Mono -3 dB / Balance / Swap / Polaridad)
+      if (dsp.routing) {
+        this.routing = { ...dsp.routing };
+        this.applyRoutingNodes(now, tau);
+      }
 
       // Limitador final
       const limThreshold = this.limiterEnabled ? dsp.limiter.thresholdDb : 0;
@@ -472,14 +626,72 @@
       }
     }
 
+    applyRoutingNodes(now, tau) {
+      if (!this.ctx || !this.routeLtoL) return;
+      const r = this.routing;
+      if (r.monoMode) {
+        this.routeLtoL.gain.setTargetAtTime(MONO_SUM_GAIN, now, tau);
+        this.routeRtoL.gain.setTargetAtTime(MONO_SUM_GAIN, now, tau);
+        this.routeLtoR.gain.setTargetAtTime(MONO_SUM_GAIN, now, tau);
+        this.routeRtoR.gain.setTargetAtTime(MONO_SUM_GAIN, now, tau);
+        this.sideGain.gain.setTargetAtTime(0.0, now, tau);
+        this.stereoCompGain.gain.setTargetAtTime(1.0, now, tau);
+      } else if (r.swapLr) {
+        this.routeLtoL.gain.setTargetAtTime(0.0, now, tau);
+        this.routeRtoL.gain.setTargetAtTime(1.0, now, tau);
+        this.routeLtoR.gain.setTargetAtTime(1.0, now, tau);
+        this.routeRtoR.gain.setTargetAtTime(0.0, now, tau);
+        this.sideGain.gain.setTargetAtTime(this.stereoWidthPct / 100, now, tau);
+        this.stereoCompGain.gain.setTargetAtTime(computeStereoCompensationGain(this.stereoWidthPct), now, tau);
+      } else {
+        this.routeLtoL.gain.setTargetAtTime(1.0, now, tau);
+        this.routeRtoL.gain.setTargetAtTime(0.0, now, tau);
+        this.routeLtoR.gain.setTargetAtTime(0.0, now, tau);
+        this.routeRtoR.gain.setTargetAtTime(1.0, now, tau);
+        this.sideGain.gain.setTargetAtTime(this.stereoWidthPct / 100, now, tau);
+        this.stereoCompGain.gain.setTargetAtTime(computeStereoCompensationGain(this.stereoWidthPct), now, tau);
+      }
+
+      const outL = (r.leftGain ?? 1.0) * (r.polarityLeft ?? 1.0);
+      const outR = (r.rightGain ?? 1.0) * (r.polarityRight ?? 1.0);
+      this.routeLeftOut.gain.setTargetAtTime(outL, now, tau);
+      this.routeRightOut.gain.setTargetAtTime(outR, now, tau);
+    }
+
     setBypass(bypassed) {
       this.bypassed = Boolean(bypassed);
+      this.updateBypassGains();
+    }
+
+    setLoudnessTrim(wetLinear, dryLinear) {
+      this.wetTrimLinear = Math.max(0.05, Math.min(1.0, Number(wetLinear) || 1.0));
+      this.dryTrimLinear = Math.max(0.05, Math.min(1.0, Number(dryLinear) || 1.0));
+      this.updateBypassGains();
+    }
+
+    updateBypassGains() {
       if (!this.isInitialized || !this.ctx) {
         return;
       }
       const now = this.ctx.currentTime;
-      this.dryGain.gain.setTargetAtTime(this.bypassed ? 1.0 : 0.0, now, 0.015);
-      this.wetGain.gain.setTargetAtTime(this.bypassed ? 0.0 : 1.0, now, 0.015);
+      this.dryGain.gain.setTargetAtTime(this.bypassed ? this.dryTrimLinear : 0.0, now, 0.015);
+      this.wetGain.gain.setTargetAtTime(this.bypassed ? 0.0 : this.wetTrimLinear, now, 0.015);
+    }
+
+    setMasterSleepGain(gainLinear, rampSec) {
+      if (!this.isInitialized || !this.ctx || !this.masterSleepGain) return;
+      const now = this.ctx.currentTime;
+      const target = Math.max(0.0001, Math.min(1.0, Number(gainLinear) ?? 1.0));
+      this.masterSleepGain.gain.cancelScheduledValues(now);
+      this.masterSleepGain.gain.setValueAtTime(this.masterSleepGain.gain.value, now);
+      this.masterSleepGain.gain.linearRampToValueAtTime(target, now + Math.max(0.02, rampSec || 0.05));
+    }
+
+    restoreMasterSleepGain() {
+      if (!this.isInitialized || !this.ctx || !this.masterSleepGain) return;
+      const now = this.ctx.currentTime;
+      this.masterSleepGain.gain.cancelScheduledValues(now);
+      this.masterSleepGain.gain.setTargetAtTime(1.0, now, 0.03);
     }
 
     setHpfEnabled(enabled) {
@@ -512,13 +724,7 @@
       if (!this.isInitialized || !this.ctx) {
         return;
       }
-      const now = this.ctx.currentTime;
-      this.sideGain.gain.setTargetAtTime(this.stereoWidthPct / 100, now, 0.02);
-      this.stereoCompGain.gain.setTargetAtTime(
-        computeStereoCompensationGain(this.stereoWidthPct),
-        now,
-        0.02
-      );
+      this.applyRoutingNodes(this.ctx.currentTime, 0.02);
     }
 
     setPsychoBass(pct, fMinHz) {
@@ -589,6 +795,42 @@
       };
     }
 
+    /**
+     * Espectro FFT RTA en 32 bandas logarítmicas (0..1) con retención de picos sin asignaciones.
+     * Solo lee el AnalyserNode cuando RTA está habilitado en la UI (0 % CPU en reposo).
+     */
+    getRtaSpectrumStats() {
+      if (!this.isInitialized || !this.outputAnalyser || !this.rtaFreqBuffer || !this.rtaBinRanges) {
+        return { levels: this.rtaSmoothed, peaks: this.rtaPeaks };
+      }
+
+      this.outputAnalyser.getFloatFrequencyData(this.rtaFreqBuffer);
+      for (let i = 0; i < RTA_BIN_COUNT; i += 1) {
+        const [bLo, bHi] = this.rtaBinRanges[i];
+        let peakDb = -90;
+        for (let b = bLo; b < bHi; b += 1) {
+          const v = this.rtaFreqBuffer[b];
+          if (Number.isFinite(v) && v > peakDb) {
+            peakDb = v;
+          }
+        }
+        const norm = Math.max(0, Math.min(1, (peakDb + 78) / 72));
+        const prev = this.rtaSmoothed[i];
+        const smoothed = norm >= prev ? prev * 0.45 + norm * 0.55 : prev * 0.84 + norm * 0.16;
+        this.rtaSmoothed[i] = smoothed;
+        if (smoothed >= this.rtaPeaks[i]) {
+          this.rtaPeaks[i] = smoothed;
+        } else {
+          this.rtaPeaks[i] = Math.max(0, this.rtaPeaks[i] - 0.008);
+        }
+      }
+
+      return {
+        levels: this.rtaSmoothed,
+        peaks: this.rtaPeaks
+      };
+    }
+
     createPinkNoiseBuffer(durationSec) {
       const sampleRate = this.ctx.sampleRate;
       const length = Math.floor(sampleRate * durationSec);
@@ -645,6 +887,54 @@
         this.pinkNoiseGain = null;
       }
       if (this.activeGenerator === 'pink') {
+        this.activeGenerator = 'none';
+      }
+    }
+
+    startResonanceTone(freqHz) {
+      this.stopGenerators();
+      this.init();
+      const targetHz = Math.max(40, Math.min(4000, Number(freqHz) || 250));
+      this.resonanceFreqHz = targetHz;
+      const now = this.ctx.currentTime;
+
+      this.resonanceOsc = this.ctx.createOscillator();
+      this.resonanceOsc.type = 'sine';
+      this.resonanceOsc.frequency.setValueAtTime(targetHz, now);
+
+      this.resonanceGain = this.ctx.createGain();
+      this.resonanceGain.gain.setValueAtTime(0.001, now);
+      this.resonanceGain.gain.exponentialRampToValueAtTime(0.20, now + 0.04);
+
+      this.resonanceOsc.connect(this.resonanceGain);
+      this.resonanceGain.connect(this.inputBus);
+      this.resonanceOsc.start(now);
+      this.activeGenerator = 'tone';
+    }
+
+    setResonanceToneFreq(freqHz) {
+      const targetHz = Math.max(40, Math.min(4000, Number(freqHz) || 250));
+      this.resonanceFreqHz = targetHz;
+      if (this.resonanceOsc && this.ctx) {
+        this.resonanceOsc.frequency.setTargetAtTime(targetHz, this.ctx.currentTime, 0.015);
+      }
+    }
+
+    stopResonanceTone() {
+      if (this.resonanceOsc) {
+        try {
+          this.resonanceOsc.stop();
+          this.resonanceOsc.disconnect();
+        } catch (_) {
+          // Ya detenido
+        }
+        this.resonanceOsc = null;
+      }
+      if (this.resonanceGain) {
+        this.resonanceGain.disconnect();
+        this.resonanceGain = null;
+      }
+      if (this.activeGenerator === 'tone') {
         this.activeGenerator = 'none';
       }
     }
@@ -725,6 +1015,7 @@
     stopGenerators() {
       this.stopPinkNoise();
       this.stopSineSweep();
+      this.stopResonanceTone();
     }
 
     /**
@@ -755,6 +1046,10 @@
         for (const f of this.eqFilters) {
           accumulateFilter(f);
         }
+        for (const nf of this.notchFilters) {
+          accumulateFilter(nf);
+        }
+        accumulateFilter(this.placementFilter);
         accumulateFilter(this.safeBassFilter);
         accumulateFilter(this.vocalCutFilter);
         accumulateFilter(this.vocalBoostFilter);
@@ -763,47 +1058,17 @@
         return totalDb;
       }
 
-      const sampleRate = 48000;
-      const bands = dsp.bandsHz;
-      const fx = dsp.effects || {};
-      const bassShelfDb = opts.forceAnalytical ? (Number(opts.bassDb) || 0) : this.bassDb;
-      const trebleShelfDb = opts.forceAnalytical ? (Number(opts.trebleDb) || 0) : this.trebleDb;
-
-      for (let i = 0; i < length; i += 1) {
-        const f = freqArrayHz[i];
-        let db = 0;
-
-        if (hpfOn && dsp.hpfHz > 10) {
-          const ratio = dsp.hpfHz / f;
-          const magSq = 1 / (1 + Math.pow(ratio, 8));
-          db += 10 * Math.log10(Math.max(1e-8, magSq));
+      if (globalScope.OpenSpeakerEqCalculator && globalScope.OpenSpeakerEqCalculator.evaluateCombinedResponseDb) {
+        const arr = globalScope.OpenSpeakerEqCalculator.evaluateCombinedResponseDb(freqArrayHz, dsp, {
+          hpfEnabled: hpfOn,
+          bassDb: opts.forceAnalytical ? (Number(opts.bassDb) || 0) : this.bassDb,
+          trebleDb: opts.forceAnalytical ? (Number(opts.trebleDb) || 0) : this.trebleDb,
+          fs: 48000
+        });
+        for (let i = 0; i < length; i += 1) {
+          totalDb[i] = arr[i];
         }
-
-        for (let b = 0; b < bands.length; b += 1) {
-          const gainDb = dsp.finalGains[b] || 0;
-          if (Math.abs(gainDb) > 0.01) {
-            db += evalBiquadPeakingDb(f, bands[b], dsp.qFactor, gainDb, sampleRate);
-          }
-        }
-
-        if (fx.safeBassGainDb && Math.abs(fx.safeBassGainDb) > 0.01) {
-          db += evalBiquadPeakingDb(f, fx.safeBassHz || 135, 1.05, fx.safeBassGainDb, sampleRate);
-        }
-        if (fx.vocalClarityCutDb && Math.abs(fx.vocalClarityCutDb) > 0.01) {
-          db += evalBiquadPeakingDb(f, 250, 1.4, fx.vocalClarityCutDb, sampleRate);
-        }
-        if (fx.vocalClarityBoostDb && Math.abs(fx.vocalClarityBoostDb) > 0.01) {
-          db += evalBiquadPeakingDb(f, 1750, 0.85, fx.vocalClarityBoostDb, sampleRate);
-        }
-
-        if (Math.abs(bassShelfDb) > 0.01) {
-          db += evalBiquadShelfDb(f, 140, 0.707, bassShelfDb, 'low', sampleRate);
-        }
-        if (Math.abs(trebleShelfDb) > 0.01) {
-          db += evalBiquadShelfDb(f, 6000, 0.707, trebleShelfDb, 'high', sampleRate);
-        }
-
-        totalDb[i] = db;
+        return totalDb;
       }
 
       return totalDb;
@@ -825,65 +1090,8 @@
 
   function computeStereoCompensationGain(widthPct) {
     const w = Math.max(0.5, Math.min(1.5, widthPct / 100));
-    // Mantiene energía RMS equilibrada al estrechar o ensanchar la imagen estéreo
     const gain = 1 / Math.sqrt(0.55 + 0.45 * w * w);
     return Math.max(0.75, Math.min(1.12, gain));
-  }
-
-  function evalBiquadPeakingDb(freq, fc, q, gainDb, fs) {
-    const A = Math.pow(10, gainDb / 40);
-    const w0 = (2 * Math.PI * fc) / fs;
-    const alpha = Math.sin(w0) / (2 * q);
-    const b0 = 1 + alpha * A;
-    const b1 = -2 * Math.cos(w0);
-    const b2 = 1 - alpha * A;
-    const a0 = 1 + alpha / A;
-    const a1 = -2 * Math.cos(w0);
-    const a2 = 1 - alpha / A;
-    return evalBiquadMagnitudeDb(freq, fs, b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0);
-  }
-
-  function evalBiquadShelfDb(freq, fc, s, gainDb, type, fs) {
-    const A = Math.pow(10, gainDb / 40);
-    const w0 = (2 * Math.PI * fc) / fs;
-    const cosW0 = Math.cos(w0);
-    const sinW0 = Math.sin(w0);
-    const alpha = (sinW0 / 2) * Math.sqrt((A + 1 / A) * (1 / s - 1) + 2);
-    const twoSqrtAAlpha = 2 * Math.sqrt(A) * alpha;
-
-    let b0, b1, b2, a0, a1, a2;
-    if (type === 'low') {
-      b0 = A * ((A + 1) - (A - 1) * cosW0 + twoSqrtAAlpha);
-      b1 = 2 * A * ((A - 1) - (A + 1) * cosW0);
-      b2 = A * ((A + 1) - (A - 1) * cosW0 - twoSqrtAAlpha);
-      a0 = (A + 1) + (A - 1) * cosW0 + twoSqrtAAlpha;
-      a1 = -2 * ((A - 1) + (A + 1) * cosW0);
-      a2 = (A + 1) + (A - 1) * cosW0 - twoSqrtAAlpha;
-    } else {
-      b0 = A * ((A + 1) + (A - 1) * cosW0 + twoSqrtAAlpha);
-      b1 = -2 * A * ((A - 1) + (A + 1) * cosW0);
-      b2 = A * ((A + 1) + (A - 1) * cosW0 - twoSqrtAAlpha);
-      a0 = (A + 1) - (A - 1) * cosW0 + twoSqrtAAlpha;
-      a1 = 2 * ((A - 1) - (A + 1) * cosW0);
-      a2 = (A + 1) - (A - 1) * cosW0 - twoSqrtAAlpha;
-    }
-    return evalBiquadMagnitudeDb(freq, fs, b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0);
-  }
-
-  function evalBiquadMagnitudeDb(freq, fs, b0, b1, b2, a1, a2) {
-    const w = (2 * Math.PI * freq) / fs;
-    const cos1 = Math.cos(w);
-    const cos2 = Math.cos(2 * w);
-    const sin1 = Math.sin(w);
-    const sin2 = Math.sin(2 * w);
-
-    const numRe = b0 + b1 * cos1 + b2 * cos2;
-    const numIm = -b1 * sin1 - b2 * sin2;
-    const denRe = 1 + a1 * cos1 + a2 * cos2;
-    const denIm = -a1 * sin1 - a2 * sin2;
-
-    const magSq = (numRe * numRe + numIm * numIm) / Math.max(1e-12, denRe * denRe + denIm * denIm);
-    return 10 * Math.log10(Math.max(1e-8, magSq));
   }
 
   globalScope.SpeakerAudioEngine = SpeakerAudioEngine;

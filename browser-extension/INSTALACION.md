@@ -1,8 +1,16 @@
-# Instalación de la Extensión OpenSpeaker EQ en PC
+# Instalación de la Extensión OpenSpeaker EQ v2.0 en PC
 
 Descarga el paquete correspondiente desde la pestaña **Actions** del repositorio (o la sección **Releases**):
-- **`OpenSpeaker-EQ-Chromium.zip`** → Chrome, Microsoft Edge, Brave, Opera y Vivaldi.
+- **`OpenSpeaker-EQ-Chromium.zip`** → Chrome, Microsoft Edge, Brave, Opera y Vivaldi (con `tabCapture` + Offscreen Audio DSP).
 - **`OpenSpeaker-EQ-Firefox.zip`** → Firefox, LibreWolf, Floorp y Zen (y base para Safari).
+
+---
+
+## Novedades v2.0 en la Extensión
+- **Comparación A/B igualada en volumen (`≡dB`):** Evita que un preset suene "mejor" solo por sonar más fuerte.
+- **Compensación por Posición Física:** Modos *Libre*, *Contra Pared* (`-2.5 dB <180 Hz`), *En Esquina* (`-4.5 dB <180 Hz`) y *Exterior* (`+2.0 dB` seguro sobre `fMin`).
+- **Catálogo ampliado (8 perfiles):** Incluye barras compactas de TV/escritorio, monitores 2.0 y bocinas cilíndricas 360°.
+- **Hasta 4 filtros Notch de resonancia + Enrutamiento Mono (`-3 dB`), Balance L/R, Swap L↔R y Polaridad `180°` + Temporizador de Sueño.**
 
 ---
 

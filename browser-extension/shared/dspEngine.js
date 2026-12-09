@@ -1,16 +1,20 @@
 /**
  * shared/dspEngine.js
- * Cadena Web Audio API compartida entre Motor A (Chromium offscreen tabCapture)
+ * Cadena Web Audio API v2.0 compartida entre Motor A (Chromium offscreen tabCapture)
  * y Motor B (Hook universal sobre <audio>/<video> en Firefox/Safari).
  *
  * Cadena exacta:
- *   Entrada -> Pre-Ganancia Segura -> HPF 24 dB/oct -> EQ 10 Bandas ->
- *   Refuerzo de Bajos Seguro -> Claridad Vocal -> Volumen Inteligente ->
- *   Expansor Estéreo Mid-Side -> Volumen Inteligente de Pestaña (0-150%) ->
- *   Limitador Anti-Distorsión
+ *   Entrada -> Pre-Ganancia Segura -> HPF 24 dB/oct
+ *   -> EQ 10 Bandas + 4 Filtros Notch + Compensación de Posición Acústica
+ *   -> Refuerzo de Bajos Seguro -> Claridad Vocal -> Volumen Inteligente
+ *   -> Expansor Estéreo Mid-Side -> Enrutamiento L/R (Mono -3 dB / Balance / Swap / Polaridad)
+ *   -> Volumen de Pestaña (0-150%) -> Limitador Anti-Distorsión -> Trim A/B / Sleep Gain
  */
 (function (globalScope) {
   'use strict';
+
+  const MAX_NOTCH_SLOTS = 4;
+  const MONO_SUM_GAIN = 0.7071067811865476;
 
   function computeStereoCompensationGain(widthPct) {
     const w = Math.max(0.5, Math.min(1.5, widthPct / 100));
@@ -26,16 +30,32 @@
       this.limiterEnabled = true;
       this.stereoWidthPct = 100;
       this.tabVolumePct = 100;
+      this.wetTrimLinear = 1.0;
+      this.dryTrimLinear = 1.0;
       this.currentDsp = null;
+
+      this.routing = {
+        monoMode: false,
+        balanceLr: 0.0,
+        swapLr: false,
+        leftGain: 1.0,
+        rightGain: 1.0,
+        polarityLeft: 1.0,
+        polarityRight: 1.0
+      };
 
       this.inputBus = this.ctx.createGain();
       this.inputBus.gain.value = 1.0;
 
-      // Rutas paralelas A/B (Dry vs Wet)
+      // Rutas paralelas A/B con compensación loudness-match
       this.dryGain = this.ctx.createGain();
       this.wetGain = this.ctx.createGain();
       this.dryGain.gain.value = 0.0;
       this.wetGain.gain.value = 1.0;
+
+      // Ganancia maestra de Sleep Timer (fade-out 5 s)
+      this.masterSleepGain = this.ctx.createGain();
+      this.masterSleepGain.gain.value = 1.0;
 
       // 1. Pre-Ganancia segura
       this.preGainNode = this.ctx.createGain();
@@ -65,6 +85,24 @@
         filter.gain.value = 0;
         return filter;
       });
+
+      // 3b. 4 slots fijos de Filtros Notch de resonancias
+      this.notchFilters = [];
+      for (let i = 0; i < MAX_NOTCH_SLOTS; i += 1) {
+        const nf = this.ctx.createBiquadFilter();
+        nf.type = 'peaking';
+        nf.frequency.value = 250 + i * 500;
+        nf.Q.value = 6.0;
+        nf.gain.value = 0;
+        this.notchFilters.push(nf);
+      }
+
+      // 3c. Compensación de posición acústica (Boundary Gain)
+      this.placementFilter = this.ctx.createBiquadFilter();
+      this.placementFilter.type = 'lowshelf';
+      this.placementFilter.frequency.value = 180;
+      this.placementFilter.Q.value = 0.707;
+      this.placementFilter.gain.value = 0;
 
       // 4. Refuerzo de Bajos Seguro + Claridad Vocal
       this.safeBassFilter = this.ctx.createBiquadFilter();
@@ -121,6 +159,23 @@
       this.stereoCompGain = this.ctx.createGain();
       this.stereoCompGain.gain.value = 1.0;
 
+      // 6b. Matriz L/R (Mono -3 dB / Balance / Swap / Polaridad)
+      this.routeSplitter = this.ctx.createChannelSplitter(2);
+      this.routeMerger = this.ctx.createChannelMerger(2);
+      this.routeLtoL = this.ctx.createGain();
+      this.routeRtoL = this.ctx.createGain();
+      this.routeLtoR = this.ctx.createGain();
+      this.routeRtoR = this.ctx.createGain();
+      this.routeLeftOut = this.ctx.createGain();
+      this.routeRightOut = this.ctx.createGain();
+
+      this.routeLtoL.gain.value = 1.0;
+      this.routeRtoL.gain.value = 0.0;
+      this.routeLtoR.gain.value = 0.0;
+      this.routeRtoR.gain.value = 1.0;
+      this.routeLeftOut.gain.value = 1.0;
+      this.routeRightOut.gain.value = 1.0;
+
       // 7. Volumen de pestaña (0% - 150%) previo al limitador anti-distorsión
       this.tabVolumeGain = this.ctx.createGain();
       this.tabVolumeGain.gain.value = 1.0;
@@ -135,7 +190,7 @@
 
       // Conectar ruta Dry
       this.inputBus.connect(this.dryGain);
-      this.dryGain.connect(this.ctx.destination);
+      this.dryGain.connect(this.masterSleepGain);
 
       // Conectar ruta Wet
       this.inputBus.connect(this.preGainNode);
@@ -147,8 +202,13 @@
         prev.connect(band);
         prev = band;
       }
+      for (const nf of this.notchFilters) {
+        prev.connect(nf);
+        prev = nf;
+      }
 
-      prev.connect(this.safeBassFilter);
+      prev.connect(this.placementFilter);
+      this.placementFilter.connect(this.safeBassFilter);
       this.safeBassFilter.connect(this.vocalCutFilter);
       this.vocalCutFilter.connect(this.vocalBoostFilter);
       this.vocalBoostFilter.connect(this.loudnessCompressor);
@@ -171,10 +231,26 @@
       this.sideInvertGain.connect(this.msMerger, 0, 1);
 
       this.msMerger.connect(this.stereoCompGain);
-      this.stereoCompGain.connect(this.tabVolumeGain);
+      this.stereoCompGain.connect(this.routeSplitter);
+
+      this.routeSplitter.connect(this.routeLtoL, 0);
+      this.routeSplitter.connect(this.routeLtoR, 0);
+      this.routeSplitter.connect(this.routeRtoL, 1);
+      this.routeSplitter.connect(this.routeRtoR, 1);
+
+      this.routeLtoL.connect(this.routeLeftOut);
+      this.routeRtoL.connect(this.routeLeftOut);
+      this.routeLtoR.connect(this.routeRightOut);
+      this.routeRtoR.connect(this.routeRightOut);
+
+      this.routeLeftOut.connect(this.routeMerger, 0, 0);
+      this.routeRightOut.connect(this.routeMerger, 0, 1);
+
+      this.routeMerger.connect(this.tabVolumeGain);
       this.tabVolumeGain.connect(this.limiter);
       this.limiter.connect(this.wetGain);
-      this.wetGain.connect(this.ctx.destination);
+      this.wetGain.connect(this.masterSleepGain);
+      this.masterSleepGain.connect(this.ctx.destination);
     }
 
     async ensureRunning() {
@@ -185,6 +261,37 @@
           // Navegador requiere gesto del usuario en la página
         }
       }
+    }
+
+    applyRoutingNodes(now, tau) {
+      const r = this.routing;
+      if (r.monoMode) {
+        this.routeLtoL.gain.setTargetAtTime(MONO_SUM_GAIN, now, tau);
+        this.routeRtoL.gain.setTargetAtTime(MONO_SUM_GAIN, now, tau);
+        this.routeLtoR.gain.setTargetAtTime(MONO_SUM_GAIN, now, tau);
+        this.routeRtoR.gain.setTargetAtTime(MONO_SUM_GAIN, now, tau);
+        this.sideGain.gain.setTargetAtTime(0.0, now, tau);
+        this.stereoCompGain.gain.setTargetAtTime(1.0, now, tau);
+      } else if (r.swapLr) {
+        this.routeLtoL.gain.setTargetAtTime(0.0, now, tau);
+        this.routeRtoL.gain.setTargetAtTime(1.0, now, tau);
+        this.routeLtoR.gain.setTargetAtTime(1.0, now, tau);
+        this.routeRtoR.gain.setTargetAtTime(0.0, now, tau);
+        this.sideGain.gain.setTargetAtTime(this.stereoWidthPct / 100, now, tau);
+        this.stereoCompGain.gain.setTargetAtTime(computeStereoCompensationGain(this.stereoWidthPct), now, tau);
+      } else {
+        this.routeLtoL.gain.setTargetAtTime(1.0, now, tau);
+        this.routeRtoL.gain.setTargetAtTime(0.0, now, tau);
+        this.routeLtoR.gain.setTargetAtTime(0.0, now, tau);
+        this.routeRtoR.gain.setTargetAtTime(1.0, now, tau);
+        this.sideGain.gain.setTargetAtTime(this.stereoWidthPct / 100, now, tau);
+        this.stereoCompGain.gain.setTargetAtTime(computeStereoCompensationGain(this.stereoWidthPct), now, tau);
+      }
+
+      const outL = (r.leftGain ?? 1.0) * (r.polarityLeft ?? 1.0);
+      const outR = (r.rightGain ?? 1.0) * (r.polarityRight ?? 1.0);
+      this.routeLeftOut.gain.setTargetAtTime(outL, now, tau);
+      this.routeRightOut.gain.setTargetAtTime(outR, now, tau);
     }
 
     applyState(payload) {
@@ -199,12 +306,24 @@
         : Number(payload.tabVolumePct);
       this.tabVolumePct = Math.max(0, Math.min(150, Number.isFinite(rawTabVol) ? rawTabVol : 100));
       this.bypassed = Boolean(payload.bypassed) || payload.enabled === false;
+      this.wetTrimLinear = Math.max(0.05, Math.min(1.0, Number(payload.wetTrimLinear) || 1.0));
+      this.dryTrimLinear = Math.max(0.05, Math.min(1.0, Number(payload.dryTrimLinear) || 1.0));
 
       const now = this.ctx.currentTime;
       const tau = 0.02;
 
-      this.dryGain.gain.setTargetAtTime(this.bypassed ? 1.0 : 0.0, now, 0.015);
-      this.wetGain.gain.setTargetAtTime(this.bypassed ? 0.0 : 1.0, now, 0.015);
+      this.dryGain.gain.setTargetAtTime(this.bypassed ? this.dryTrimLinear : 0.0, now, 0.015);
+      this.wetGain.gain.setTargetAtTime(this.bypassed ? 0.0 : this.wetTrimLinear, now, 0.015);
+
+      if (payload.sleepFadeSec && Number(payload.sleepFadeSec) > 0) {
+        const targetSleep = Math.max(0.0001, Math.min(1.0, Number(payload.sleepGain ?? 0.0001)));
+        this.masterSleepGain.gain.cancelScheduledValues(now);
+        this.masterSleepGain.gain.setValueAtTime(this.masterSleepGain.gain.value, now);
+        this.masterSleepGain.gain.linearRampToValueAtTime(targetSleep, now + Number(payload.sleepFadeSec));
+      } else {
+        this.masterSleepGain.gain.cancelScheduledValues(now);
+        this.masterSleepGain.gain.setTargetAtTime(1.0, now, 0.03);
+      }
 
       this.preGainNode.gain.setTargetAtTime(dsp.preGainLinear || 1.0, now, tau);
 
@@ -216,8 +335,39 @@
         this.eqFilters[i].gain.setTargetAtTime(dsp.finalGains[i] || 0, now, tau);
       }
 
+      // 4 slots de Filtros Notch
+      const notches = Array.isArray(dsp.notchFilters) ? dsp.notchFilters : [];
+      for (let i = 0; i < this.notchFilters.length; i += 1) {
+        const nfNode = this.notchFilters[i];
+        if (i < notches.length) {
+          nfNode.frequency.setTargetAtTime(Number(notches[i].fc ?? notches[i].freqHz ?? 250), now, tau);
+          nfNode.Q.setTargetAtTime(Number(notches[i].q) || 6.0, now, tau);
+          nfNode.gain.setTargetAtTime(Number(notches[i].gainDb) || -4.0, now, tau);
+        } else {
+          nfNode.gain.setTargetAtTime(0, now, tau);
+        }
+      }
+
+      // Compensación de posición acústica
+      const placement = dsp.placement || { kind: 'none', freqHz: 180, gainDb: 0 };
+      if (placement.kind === 'low_shelf' && Math.abs(Number(placement.gainDb) || 0) >= 0.01) {
+        this.placementFilter.type = 'lowshelf';
+        this.placementFilter.frequency.setTargetAtTime(placement.freqHz || 180, now, tau);
+        this.placementFilter.Q.setTargetAtTime(0.707, now, tau);
+        this.placementFilter.gain.setTargetAtTime(placement.gainDb, now, tau);
+      } else if (placement.kind === 'safe_boost' && Math.abs(Number(placement.gainDb) || 0) >= 0.01) {
+        const safeOutFc = Math.max(Number(placement.freqHz) || 180, 85, this.hpfEnabled ? dsp.hpfHz : 0);
+        this.placementFilter.type = 'peaking';
+        this.placementFilter.frequency.setTargetAtTime(safeOutFc, now, tau);
+        this.placementFilter.Q.setTargetAtTime(1.05, now, tau);
+        this.placementFilter.gain.setTargetAtTime(placement.gainDb, now, tau);
+      } else {
+        this.placementFilter.gain.setTargetAtTime(0, now, tau);
+      }
+
       const fx = dsp.effects || {};
-      this.safeBassFilter.frequency.setTargetAtTime(fx.safeBassHz || 135, now, tau);
+      const safeBassFc = Math.max(Number(fx.safeBassHz) || 135, 85, this.hpfEnabled ? dsp.hpfHz : 0);
+      this.safeBassFilter.frequency.setTargetAtTime(safeBassFc, now, tau);
       this.safeBassFilter.gain.setTargetAtTime(fx.safeBassGainDb || 0, now, tau);
       this.vocalCutFilter.gain.setTargetAtTime(fx.vocalClarityCutDb || 0, now, tau);
       this.vocalBoostFilter.gain.setTargetAtTime(fx.vocalClarityBoostDb || 0, now, tau);
@@ -233,12 +383,20 @@
         tau
       );
 
-      this.sideGain.gain.setTargetAtTime(this.stereoWidthPct / 100, now, tau);
-      this.stereoCompGain.gain.setTargetAtTime(
-        computeStereoCompensationGain(this.stereoWidthPct),
-        now,
-        tau
-      );
+      if (dsp.routing) {
+        this.routing = { ...dsp.routing };
+      } else {
+        this.routing = {
+          monoMode: false,
+          balanceLr: 0,
+          swapLr: false,
+          leftGain: 1,
+          rightGain: 1,
+          polarityLeft: 1,
+          polarityRight: 1
+        };
+      }
+      this.applyRoutingNodes(now, tau);
 
       this.tabVolumeGain.gain.setTargetAtTime(this.tabVolumePct / 100, now, tau);
 

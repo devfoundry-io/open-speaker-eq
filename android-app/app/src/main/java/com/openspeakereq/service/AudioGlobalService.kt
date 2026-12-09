@@ -13,7 +13,9 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.os.Binder
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.openspeakereq.R
@@ -39,9 +41,11 @@ class AudioGlobalService : Service() {
     interface ServiceListener {
         fun onServiceStateChanged(isRunning: Boolean, isBypassed: Boolean)
         fun onPresetAppliedFromWidget(presetId: String) {}
+        fun onSleepTimerTick(remainingSec: Int) {}
     }
 
     private val binder = LocalBinder()
+    private val mainHandler = Handler(Looper.getMainLooper())
     private lateinit var sessionManager: SessionManager
     private var listener: ServiceListener? = null
 
@@ -50,6 +54,23 @@ class AudioGlobalService : Service() {
     private var isBypassed: Boolean = false
     private var isServiceRunning: Boolean = false
     private var foregroundPromoted: Boolean = false
+    private var sleepEndTimeMs: Long = 0L
+
+    private val sleepTickRunnable = object : Runnable {
+        override fun run() {
+            if (sleepEndTimeMs <= 0L) return
+            val remMs = sleepEndTimeMs - System.currentTimeMillis()
+            if (remMs <= 0L) {
+                sleepEndTimeMs = 0L
+                listener?.onSleepTimerTick(0)
+                stopServiceGracefully()
+                return
+            }
+            val remSec = ((remMs + 999L) / 1000L).toInt()
+            listener?.onSleepTimerTick(remSec)
+            mainHandler.postDelayed(this, 1000L)
+        }
+    }
 
     private val largeLogoBitmap: Bitmap? by lazy {
         BitmapFactory.decodeResource(resources, R.drawable.app_logo_header)
@@ -116,6 +137,8 @@ class AudioGlobalService : Service() {
     override fun onBind(intent: Intent?): IBinder = binder
 
     override fun onDestroy() {
+        sleepEndTimeMs = 0L
+        mainHandler.removeCallbacks(sleepTickRunnable)
         isServiceRunning = false
         foregroundPromoted = false
         sessionManager.stopListening()
@@ -135,7 +158,8 @@ class AudioGlobalService : Service() {
         limiterEnabled: Boolean,
         stereoWidthPct: Int,
         globalModeEnabled: Boolean,
-        adaptiveLoudnessOffsets: DoubleArray = DoubleArray(10)
+        adaptiveLoudnessOffsets: DoubleArray = DoubleArray(10),
+        loudnessTrimDb: Float = 0.0f
     ) {
         activeSpeakerName = speakerName
         lastProfile = profile
@@ -145,6 +169,7 @@ class AudioGlobalService : Service() {
         sessionManager.setHpfEnabled(hpfEnabled)
         sessionManager.setLimiterEnabled(limiterEnabled)
         sessionManager.setStereoWidth(stereoWidthPct)
+        sessionManager.setLoudnessTrimDb(loudnessTrimDb)
         sessionManager.setAdaptiveLoudnessOffsets(adaptiveLoudnessOffsets)
         sessionManager.updateProfile(profile)
         if (sessionManager.isGlobalModeRequested() != globalModeEnabled) {
@@ -152,6 +177,30 @@ class AudioGlobalService : Service() {
         }
         refreshNotificationIfRunning()
         OpenSpeakerWidgetProvider.requestWidgetUpdate(this)
+    }
+
+    fun scheduleSleepTimer(minutes: Int) {
+        mainHandler.removeCallbacks(sleepTickRunnable)
+        if (minutes <= 0) {
+            sleepEndTimeMs = 0L
+            listener?.onSleepTimerTick(0)
+            return
+        }
+        sleepEndTimeMs = System.currentTimeMillis() + minutes * 60_000L
+        listener?.onSleepTimerTick(minutes * 60)
+        mainHandler.postDelayed(sleepTickRunnable, 1000L)
+    }
+
+    fun cancelSleepTimer() {
+        mainHandler.removeCallbacks(sleepTickRunnable)
+        sleepEndTimeMs = 0L
+        listener?.onSleepTimerTick(0)
+    }
+
+    fun getSleepTimerRemainingSec(): Int {
+        if (sleepEndTimeMs <= 0L) return 0
+        val rem = sleepEndTimeMs - System.currentTimeMillis()
+        return if (rem <= 0L) 0 else ((rem + 999L) / 1000L).toInt()
     }
 
     fun setBypass(bypassed: Boolean) {

@@ -8,7 +8,7 @@
 </head>
 <body>
   <div class="popup-shell">
-    <!-- CABECERA COMPACTA CON INTERRUPTOR MAESTRO Y COMPARADOR A/B -->
+    <!-- CABECERA COMPACTA CON INTERRUPTOR MAESTRO Y COMPARADOR A/B LOUDNESS-MATCHED -->
     <header class="popup-header">
       <div class="brand-lockup">
         <div class="brand-logo-frame">
@@ -23,11 +23,14 @@
         </div>
         <div class="brand-copy">
           <span class="brand-title">OpenSpeaker EQ</span>
-          <span id="engineBadge" class="engine-readout tabular">Motor Universal</span>
+          <span id="engineBadge" class="engine-readout tabular">Motor Universal v2</span>
         </div>
       </div>
 
       <div class="header-actions">
+        <button id="loudnessMatchBtn" type="button" class="btn-match is-active" aria-pressed="true" title="Igualar volumen RMS al comparar A/B">
+          ≡dB
+        </button>
         <button id="bypassBtn" type="button" class="btn-bypass" aria-pressed="false" title="Comparar audio con o sin EQ">
           A/B: EQ
         </button>
@@ -44,7 +47,7 @@
     </div>
 
     <div id="corsNotice" class="cors-notice" role="status" hidden>
-      Este sitio protege su audio. Usa la app de PC (.exe) para ecualizarlo sin límites.
+      Este sitio protege su audio. Usa la app de Windows o PWA local para ecualizarlo sin límites.
     </div>
 
     <div id="popupError" class="error-notice" role="alert" hidden></div>
@@ -67,8 +70,8 @@
         </div>
       </section>
 
-      <!-- SELECTOR VISUAL DE BOCINA Y AUTO-SITIO -->
-      <section class="panel-card speaker-card" aria-label="Selector de bocina y memoria por sitio">
+      <!-- SELECTOR VISUAL DE BOCINA, POSICIÓN ACÚSTICA Y AUTO-SITIO -->
+      <section class="panel-card speaker-card" aria-label="Selector de bocina, posición y memoria por sitio">
         <div class="card-head">
           <label for="speakerSelect" class="field-label">Tu bocina</label>
           <span id="speakerBadgeLabel" class="type-tag">Compacta · HPF 100 Hz</span>
@@ -79,7 +82,7 @@
             id="speakerSearch"
             type="search"
             class="text-input"
-            placeholder="Buscar modelo o alias (Echo Show 5, HM 805, Charge...)"
+            placeholder="Buscar modelo o alias (Echo Show 5, HM 805, barra, 360...)"
             autocomplete="off"
           >
           <select id="speakerSelect" class="select-input" aria-label="Seleccionar perfil de bocina"></select>
@@ -88,6 +91,20 @@
         <div class="specs-row tabular">
           <span id="speakerSpecsLine">6 W RMS · 100–14000 Hz · HPF 100 Hz</span>
           <span id="speakerConfidence" class="confidence-text">estimado</span>
+        </div>
+
+        <!-- POSICIÓN ACÚSTICA (BOUNDARY GAIN) -->
+        <div class="placement-block">
+          <div class="card-head">
+            <span class="sub-hint">Posición física de la bocina</span>
+            <span id="placementReadout" class="sub-hint tabular">Libre</span>
+          </div>
+          <div id="placementChipRow" class="chip-grid-4" role="group" aria-label="Posición acústica">
+            <button type="button" class="chip-btn is-selected" data-placement="free">Libre</button>
+            <button type="button" class="chip-btn" data-placement="wall">Pared</button>
+            <button type="button" class="chip-btn" data-placement="corner">Esquina</button>
+            <button type="button" class="chip-btn" data-placement="outdoor">Exterior</button>
+          </div>
         </div>
 
         <div class="site-memory-row">
@@ -176,7 +193,7 @@
 
       <!-- MODO AVANZADO DESPLEGABLE -->
       <button id="toggleAdvancedBtn" type="button" class="btn-advanced-toggle" aria-expanded="false">
-        <span>Personalizar 10 bandas</span>
+        <span>Personalizar 10 bandas, Notch, Mono y Timer</span>
         <span id="advancedChevron" class="chevron-icon" aria-hidden="true">▾</span>
       </button>
 
@@ -218,6 +235,51 @@
           <input id="fxStereoWidth" type="range" class="h-slider" min="50" max="150" step="5" value="100">
         </div>
 
+        <!-- FILTROS NOTCH DE RESONANCIA -->
+        <div class="divider-line"></div>
+        <div class="fx-row">
+          <div class="fx-head">
+            <div>
+              <span class="fx-label">Filtros Notch de Resonancia (-4 dB, Q=6)</span>
+              <span class="fx-sub">Sugerencias por bocina o corte manual (máx. 4)</span>
+            </div>
+          </div>
+          <div id="extNotchHintsRow" class="notch-chips-row"></div>
+          <div class="notch-add-row">
+            <input id="extNotchFreqInput" type="number" class="text-input notch-num-input tabular" min="40" max="4000" step="10" value="250" aria-label="Frecuencia de filtro Notch en Hz">
+            <button id="extAddNotchBtn" type="button" class="btn-reset">+ Notch (-4 dB)</button>
+          </div>
+          <div id="extNotchList" class="notch-active-list"></div>
+        </div>
+
+        <!-- ENRUTAMIENTO MONO -3 dB / BALANCE / SWAP / POLARIDAD -->
+        <div class="divider-line"></div>
+        <div class="switch-row-inline">
+          <div>
+            <label for="extMonoToggle" class="fx-label">Downmix Estéreo a Mono (-3 dB)</label>
+            <span id="extMonoHint" class="fx-sub">Suma segura (L + R) × 0.7071 sin saturación</span>
+          </div>
+          <input id="extMonoToggle" type="checkbox" class="toggle-switch">
+        </div>
+
+        <div class="fx-row">
+          <div class="fx-head">
+            <label for="extBalanceSlider" class="fx-label">Balance Estéreo (L / R)</label>
+            <span id="extBalanceVal" class="fx-val tabular">Centro</span>
+          </div>
+          <input id="extBalanceSlider" type="range" class="h-slider" min="-100" max="100" step="5" value="0">
+        </div>
+
+        <div class="switch-row-inline">
+          <label for="extSwapLrToggle" class="fx-label">Intercambiar canales (Swap L ↔ R)</label>
+          <input id="extSwapLrToggle" type="checkbox" class="toggle-switch">
+        </div>
+
+        <div class="switch-row-inline">
+          <label for="extPolarityToggle" class="fx-label">Invertir polaridad (180°)</label>
+          <input id="extPolarityToggle" type="checkbox" class="toggle-switch">
+        </div>
+
         <div class="switch-row-inline">
           <label for="fxHpfToggle" class="fx-label">Filtro Paso Alto (24 dB/oct)</label>
           <input id="fxHpfToggle" type="checkbox" class="toggle-switch" checked>
@@ -226,6 +288,23 @@
         <div class="switch-row-inline">
           <label for="fxLimiterToggle" class="fx-label">Limitador Anti-Distorsión</label>
           <input id="fxLimiterToggle" type="checkbox" class="toggle-switch" checked>
+        </div>
+
+        <!-- SLEEP TIMER -->
+        <div class="divider-line"></div>
+        <div class="fx-row">
+          <div class="fx-head">
+            <div>
+              <span class="fx-label">Temporizador de Sueño (Sleep Timer)</span>
+              <span id="extSleepStatus" class="fx-sub tabular">Desactivado (fade-out suave de 5 s)</span>
+            </div>
+            <button id="extSleepCancelBtn" type="button" class="btn-reset" hidden>Cancelar</button>
+          </div>
+          <div id="extSleepBtnsRow" class="chip-grid-4" role="group" aria-label="Duración de Sleep Timer">
+            <button type="button" class="chip-btn" data-sleep-min="15">15 min</button>
+            <button type="button" class="chip-btn" data-sleep-min="30">30 min</button>
+            <button type="button" class="chip-btn" data-sleep-min="60">60 min</button>
+          </div>
         </div>
       </section>
     </main>

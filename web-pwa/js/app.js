@@ -58,7 +58,26 @@
     outputDevices: [],
     selectedOutputId: 'default',
     outputBindings: {},
-    compareSpeakerId: ''
+    compareSpeakerId: '',
+    placementMode: 'free',
+    notchFilters: [],
+    monoMode: false,
+    balanceLr: 0,
+    swapLr: false,
+    invertPolarity: false,
+    abSlot: 'A',
+    slotSnapshots: { A: null, B: null },
+    loudnessMatch: true,
+    rtaEnabled: false,
+    resonanceFreqHz: 250,
+    undoStack: [],
+    redoStack: [],
+    lastSnapshot: null,
+    _restoringHistory: false,
+    sleepTimerIntervalId: null,
+    sleepTimerEndsAt: 0,
+    sleepTimerFadeStarted: false,
+    lastRtaDrawTs: 0
   };
 
   const dom = {
@@ -208,7 +227,32 @@
     exportCamillaBtn: document.getElementById('exportCamillaBtn'),
 
     iosInstallModal: document.getElementById('iosInstallModal'),
-    closeIosModalBtn: document.getElementById('closeIosModalBtn')
+    closeIosModalBtn: document.getElementById('closeIosModalBtn'),
+
+    placementButtonsRow: document.getElementById('placementButtonsRow'),
+    placementMetaLabel: document.getElementById('placementMetaLabel'),
+    resonanceFreqSlider: document.getElementById('resonanceFreqSlider'),
+    resonanceFreqValue: document.getElementById('resonanceFreqValue'),
+    resonanceToneBtn: document.getElementById('resonanceToneBtn'),
+    markResonanceNotchBtn: document.getElementById('markResonanceNotchBtn'),
+    slotABtn: document.getElementById('slotABtn'),
+    slotBBtn: document.getElementById('slotBBtn'),
+    slotBypassBtn: document.getElementById('slotBypassBtn'),
+    loudnessMatchBtn: document.getElementById('loudnessMatchBtn'),
+    rtaToggleBtn: document.getElementById('rtaToggleBtn'),
+    undoEqBtn: document.getElementById('undoEqBtn'),
+    redoEqBtn: document.getElementById('redoEqBtn'),
+    notchHintsContainer: document.getElementById('notchHintsContainer'),
+    activeNotchesList: document.getElementById('activeNotchesList'),
+    monoModeToggle: document.getElementById('monoModeToggle'),
+    monoRecommendHint: document.getElementById('monoRecommendHint'),
+    balanceLrSlider: document.getElementById('balanceLrSlider'),
+    balanceLrValue: document.getElementById('balanceLrValue'),
+    swapLrToggle: document.getElementById('swapLrToggle'),
+    polarityInvertToggle: document.getElementById('polarityInvertToggle'),
+    sleepTimerStatus: document.getElementById('sleepTimerStatus'),
+    cancelSleepTimerBtn: document.getElementById('cancelSleepTimerBtn'),
+    sleepTimerButtonsRow: document.getElementById('sleepTimerButtonsRow')
   };
 
   const bandSliderRefs = [];
@@ -236,6 +280,10 @@
     renderOutputBindingsList();
     setupAudioOutputDetection();
     recalculateAndApplyDsp();
+    state.slotSnapshots.A = captureEditableSnapshot();
+    state.slotSnapshots.B = captureEditableSnapshot();
+    state.lastSnapshot = captureEditableSnapshot();
+    updateUndoRedoButtons();
     updatePerformanceMonitorUi();
     startMeterLoop();
     setupCloudBridge();
@@ -328,11 +376,16 @@
       };
 
       slider.addEventListener('input', applySliderValue);
-      attachWheelFineTune(slider, applySliderValue);
+      slider.addEventListener('change', () => commitHistoryChange());
+      attachWheelFineTune(slider, () => {
+        applySliderValue();
+        commitHistoryChange();
+      });
 
       const resetSingleBand = () => {
         state.userBandOffsets[idx] = 0;
         recalculateAndApplyDsp();
+        commitHistoryChange();
       };
 
       slider.addEventListener('dblclick', resetSingleBand);
@@ -419,7 +472,8 @@
     const targetSpeaker = state.speakers.find((s) => s.id === state.compareSpeakerId);
     if (!targetSpeaker) return null;
     return EqCalc.compareDspProfiles(state.activeSpeaker, dsp, targetSpeaker, {
-      presetId: state.presetId
+      presetId: state.presetId,
+      placementMode: state.placementMode
     });
   }
 
@@ -500,7 +554,13 @@
       vocalClarityPct: state.vocalClarityPct,
       safeLoudnessPct: state.safeLoudnessPct,
       bassDb: state.bassDb,
-      trebleDb: state.trebleDb
+      trebleDb: state.trebleDb,
+      placementMode: state.placementMode,
+      notchFilters: state.notchFilters,
+      monoMode: state.monoMode,
+      balanceLr: state.balanceLr / 100,
+      swapLr: state.swapLr,
+      invertPolarity: state.invertPolarity
     });
     state.currentDsp = dsp;
 
@@ -577,14 +637,66 @@
       }
     }
 
-    // Enviar al motor Web Audio
+    // Enviar al motor Web Audio (incluye enrutamiento L/R, notch y posición acústica)
     audioEngine.setHpfEnabled(state.hpfEnabled);
     audioEngine.setLimiterEnabled(state.limiterEnabled);
     audioEngine.setToneShelves(state.bassDb, state.trebleDb);
     audioEngine.setStereoWidth(state.stereoWidthPct);
     audioEngine.setPsychoBass(state.psychoBassPct, dsp.psychoBass ? dsp.psychoBass.fMinHz : 100);
+    if (typeof audioEngine.setLoudnessTrim === 'function' && EqCalc.computeLoudnessMatchedLinear) {
+      if (state.loudnessMatch) {
+        const slots = {
+          bypass: { bypassed: true }
+        };
+        const buildSlotEntry = (slotKey) => {
+          if (state.abSlot === slotKey || (!state.bypassed && state.abSlot === 'bypass' && slotKey === 'A')) {
+            return {
+              dsp,
+              hpfEnabled: state.hpfEnabled,
+              bassDb: state.bassDb,
+              trebleDb: state.trebleDb
+            };
+          }
+          const snap = state.slotSnapshots[slotKey];
+          if (!snap) return null;
+          const snapDsp = EqCalc.calculateDspProfile(state.activeSpeaker, {
+            presetId: snap.presetId,
+            userOffsetsDb: snap.userBandOffsets,
+            micOffsetsDb: snap.micBandOffsets,
+            bassBoostPct: snap.bassBoostPct,
+            psychoBassPct: snap.psychoBassPct,
+            vocalClarityPct: snap.vocalClarityPct,
+            safeLoudnessPct: snap.safeLoudnessPct,
+            bassDb: snap.bassDb,
+            trebleDb: snap.trebleDb,
+            placementMode: snap.placementMode,
+            notchFilters: snap.notchFilters
+          });
+          return {
+            dsp: snapDsp,
+            hpfEnabled: snap.hpfEnabled !== false,
+            bassDb: Number(snap.bassDb) || 0,
+            trebleDb: Number(snap.trebleDb) || 0
+          };
+        };
+        const entryA = buildSlotEntry('A');
+        const entryB = buildSlotEntry('B');
+        if (entryA) slots.A = entryA;
+        if (entryB) slots.B = entryB;
+        const trims = EqCalc.computeLoudnessMatchedLinear(slots);
+        const activeKey = state.abSlot === 'B' ? 'B' : 'A';
+        audioEngine.setLoudnessTrim(trims[activeKey] || 1.0, trims.bypass || 1.0);
+      } else {
+        audioEngine.setLoudnessTrim(1.0, 1.0);
+      }
+    }
     audioEngine.setBypass(state.bypassed);
     audioEngine.applyDspProfile(dsp);
+
+    if (!state._restoringHistory && state.abSlot !== 'bypass') {
+      state.slotSnapshots[state.abSlot] = captureEditableSnapshot();
+    }
+    syncV2ControlReadouts(dsp);
 
     // Sincronizar en vivo con Equalizer APO (Windows) si hay archivo vinculado (debounce 80 ms)
     if (liveDesktopBridge && liveDesktopBridge.isConnected()) {
@@ -684,6 +796,18 @@
             dom.limiterActiveBadge.classList.remove('is-limiting');
           }
         }
+
+        if (
+          state.rtaEnabled &&
+          state.currentDsp &&
+          document.visibilityState === 'visible' &&
+          audioEngine.ctx &&
+          audioEngine.ctx.state === 'running' &&
+          nowTs - state.lastRtaDrawTs >= 32
+        ) {
+          state.lastRtaDrawTs = nowTs;
+          drawEqCurve(state.currentDsp);
+        }
       }
 
       if (state.activeTab === 'ajustes' && nowTs - state.lastPerfUiTs > 500) {
@@ -775,6 +899,34 @@
       ctx.fillStyle = '#94A3B8';
       ctx.fillText(formatFreqShort(f), x, padTop + plotH + 7);
     });
+
+    // Analizador RTA FFT en tiempo real (solo si RTA está activo y Modo Ligero apagado)
+    if (state.rtaEnabled && !state.lightMode && audioEngine.isInitialized && typeof audioEngine.getRtaSpectrumStats === 'function') {
+      const rta = audioEngine.getRtaSpectrumStats();
+      if (rta && rta.levels && rta.levels.length > 0) {
+        const count = rta.levels.length;
+        ctx.save();
+        for (let i = 0; i < count; i += 1) {
+          const fLow = minHz * Math.pow(maxHz / minHz, i / count);
+          const fHigh = minHz * Math.pow(maxHz / minHz, (i + 1) / count);
+          const x0 = freqToX(fLow) + 1;
+          const x1 = freqToX(fHigh) - 1;
+          const barW = Math.max(2, x1 - x0);
+          const mag = rta.levels[i] || 0;
+          const barH = Math.max(0, mag * plotH);
+          if (barH > 1) {
+            ctx.fillStyle = 'rgba(56, 189, 248, 0.22)';
+            ctx.fillRect(x0, padTop + plotH - barH, barW, barH);
+          }
+          const peakH = Math.max(0, (rta.peaks ? rta.peaks[i] : 0) * plotH);
+          if (peakH > 2) {
+            ctx.fillStyle = 'rgba(125, 211, 252, 0.72)';
+            ctx.fillRect(x0, padTop + plotH - peakH - 2, barW, 2);
+          }
+        }
+        ctx.restore();
+      }
+    }
 
     const comparison = getActiveComparison(dsp);
 
@@ -1027,6 +1179,7 @@
     dom.abToggleBtn.addEventListener('click', () => {
       audioEngine.init();
       state.bypassed = !state.bypassed;
+      state.abSlot = state.bypassed ? 'bypass' : (state.abSlot === 'bypass' ? 'A' : state.abSlot);
       recalculateAndApplyDsp();
     });
 
@@ -1035,8 +1188,10 @@
       if (state.filteredSpeakers.length > 0 && !state.filteredSpeakers.some((s) => s.id === state.activeSpeaker.id)) {
         state.activeSpeaker = state.filteredSpeakers[0];
         state.userBandOffsets = new Array(10).fill(0);
+        state.notchFilters = [];
         renderSpeakerInfo();
         recalculateAndApplyDsp();
+        commitHistoryChange();
       }
     });
 
@@ -1045,9 +1200,11 @@
       if (found) {
         state.activeSpeaker = found;
         state.userBandOffsets = new Array(10).fill(0);
+        state.notchFilters = [];
         if (dom.manualSuccess) dom.manualSuccess.hidden = true;
         renderSpeakerInfo();
         recalculateAndApplyDsp();
+        commitHistoryChange();
       }
     });
 
@@ -1180,11 +1337,151 @@
       state.presetId = btn.getAttribute('data-preset');
       updatePresetButtonSelection();
       recalculateAndApplyDsp();
+      commitHistoryChange();
     });
+
+    if (dom.placementButtonsRow) {
+      dom.placementButtonsRow.addEventListener('click', (e) => {
+        const btn = e.target.closest('button[data-placement]');
+        if (!btn) return;
+        state.placementMode = btn.getAttribute('data-placement') || 'free';
+        recalculateAndApplyDsp();
+        commitHistoryChange();
+      });
+    }
+
+    if (dom.slotABtn && dom.slotBBtn && dom.slotBypassBtn) {
+      [dom.slotABtn, dom.slotBBtn, dom.slotBypassBtn].forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const slot = btn.getAttribute('data-ab-slot');
+          switchAbSlot(slot);
+        });
+      });
+    }
+
+    if (dom.loudnessMatchBtn) {
+      dom.loudnessMatchBtn.addEventListener('click', () => {
+        state.loudnessMatch = !state.loudnessMatch;
+        dom.loudnessMatchBtn.setAttribute('aria-pressed', String(state.loudnessMatch));
+        dom.loudnessMatchBtn.classList.toggle('is-active', state.loudnessMatch);
+        recalculateAndApplyDsp();
+      });
+    }
+
+    if (dom.rtaToggleBtn) {
+      dom.rtaToggleBtn.addEventListener('click', () => {
+        state.rtaEnabled = !state.rtaEnabled;
+        if (state.rtaEnabled && state.lightMode) {
+          setLightMode(false);
+        }
+        dom.rtaToggleBtn.setAttribute('aria-pressed', String(state.rtaEnabled));
+        dom.rtaToggleBtn.classList.toggle('is-active', state.rtaEnabled);
+        dom.rtaToggleBtn.textContent = state.rtaEnabled ? 'RTA FFT: ON' : 'RTA FFT: OFF';
+        if (state.currentDsp) drawEqCurve(state.currentDsp);
+      });
+    }
+
+    if (dom.undoEqBtn) {
+      dom.undoEqBtn.addEventListener('click', () => undoHistory());
+    }
+    if (dom.redoEqBtn) {
+      dom.redoEqBtn.addEventListener('click', () => redoHistory());
+    }
 
     dom.resetBandsBtn.addEventListener('click', () => {
       resetAllEqAndEffects();
+      commitHistoryChange();
     });
+
+    // Detector de Resonancias y Filtros Notch
+    if (dom.resonanceFreqSlider) {
+      const updateResFreq = () => {
+        state.resonanceFreqHz = Math.max(40, Math.min(4000, Number(dom.resonanceFreqSlider.value) || 250));
+        if (dom.resonanceFreqValue) {
+          dom.resonanceFreqValue.textContent = `${state.resonanceFreqHz} Hz`;
+        }
+        if (audioEngine.activeGenerator === 'tone' && typeof audioEngine.setResonanceToneFreq === 'function') {
+          audioEngine.setResonanceToneFreq(state.resonanceFreqHz);
+        }
+      };
+      dom.resonanceFreqSlider.addEventListener('input', updateResFreq);
+      attachWheelFineTune(dom.resonanceFreqSlider, updateResFreq);
+    }
+
+    if (dom.resonanceToneBtn) {
+      dom.resonanceToneBtn.addEventListener('click', async () => {
+        if (audioEngine.activeGenerator === 'tone') {
+          audioEngine.stopResonanceTone();
+          stopToneUiOnly();
+          return;
+        }
+        pauseLocalPlayer();
+        stopPinkUiOnly();
+        stopSweepUiOnly();
+        await audioEngine.ensureRunning();
+        audioEngine.startResonanceTone(state.resonanceFreqHz, 0.25);
+        recalculateAndApplyDsp();
+        dom.resonanceToneBtn.classList.add('is-playing');
+        dom.resonanceToneBtn.setAttribute('aria-pressed', 'true');
+        dom.resonanceToneBtn.textContent = `Detener (${state.resonanceFreqHz} Hz)`;
+      });
+    }
+
+    if (dom.markResonanceNotchBtn) {
+      dom.markResonanceNotchBtn.addEventListener('click', () => {
+        addNotchFilter(state.resonanceFreqHz, -4.0, 6.0);
+      });
+    }
+
+    // Matriz L / R y Mono -3 dB
+    if (dom.monoModeToggle) {
+      dom.monoModeToggle.addEventListener('change', () => {
+        state.monoMode = dom.monoModeToggle.checked;
+        recalculateAndApplyDsp();
+        commitHistoryChange();
+      });
+    }
+    if (dom.balanceLrSlider) {
+      const updateBalance = () => {
+        state.balanceLr = Math.max(-100, Math.min(100, Number(dom.balanceLrSlider.value) || 0));
+        recalculateAndApplyDsp();
+      };
+      dom.balanceLrSlider.addEventListener('input', updateBalance);
+      dom.balanceLrSlider.addEventListener('change', () => commitHistoryChange());
+      attachWheelFineTune(dom.balanceLrSlider, () => {
+        updateBalance();
+        commitHistoryChange();
+      });
+    }
+    if (dom.swapLrToggle) {
+      dom.swapLrToggle.addEventListener('change', () => {
+        state.swapLr = dom.swapLrToggle.checked;
+        recalculateAndApplyDsp();
+        commitHistoryChange();
+      });
+    }
+    if (dom.polarityInvertToggle) {
+      dom.polarityInvertToggle.addEventListener('change', () => {
+        state.invertPolarity = dom.polarityInvertToggle.checked;
+        recalculateAndApplyDsp();
+        commitHistoryChange();
+      });
+    }
+
+    // Temporizador de Sueño (Sleep Timer)
+    if (dom.sleepTimerButtonsRow) {
+      dom.sleepTimerButtonsRow.addEventListener('click', (e) => {
+        const btn = e.target.closest('button[data-sleep-min]');
+        if (!btn) return;
+        const mins = Number(btn.getAttribute('data-sleep-min')) || 15;
+        startSleepTimer(mins);
+      });
+    }
+    if (dom.cancelSleepTimerBtn) {
+      dom.cancelSleepTimerBtn.addEventListener('click', () => {
+        cancelSleepTimer(true);
+      });
+    }
 
     // Efectos DSP Seguros + ajuste fino con rueda del ratón
     const updateSafeBass = () => {
@@ -1192,7 +1489,8 @@
       recalculateAndApplyDsp();
     };
     dom.safeBassBoostSlider.addEventListener('input', updateSafeBass);
-    attachWheelFineTune(dom.safeBassBoostSlider, updateSafeBass);
+    dom.safeBassBoostSlider.addEventListener('change', () => commitHistoryChange());
+    attachWheelFineTune(dom.safeBassBoostSlider, () => { updateSafeBass(); commitHistoryChange(); });
 
     if (dom.psychoBassSlider) {
       const updatePsychoBass = () => {
@@ -1200,7 +1498,8 @@
         recalculateAndApplyDsp();
       };
       dom.psychoBassSlider.addEventListener('input', updatePsychoBass);
-      attachWheelFineTune(dom.psychoBassSlider, updatePsychoBass);
+      dom.psychoBassSlider.addEventListener('change', () => commitHistoryChange());
+      attachWheelFineTune(dom.psychoBassSlider, () => { updatePsychoBass(); commitHistoryChange(); });
     }
 
     const updateVocalClarity = () => {
@@ -1208,14 +1507,16 @@
       recalculateAndApplyDsp();
     };
     dom.vocalClaritySlider.addEventListener('input', updateVocalClarity);
-    attachWheelFineTune(dom.vocalClaritySlider, updateVocalClarity);
+    dom.vocalClaritySlider.addEventListener('change', () => commitHistoryChange());
+    attachWheelFineTune(dom.vocalClaritySlider, () => { updateVocalClarity(); commitHistoryChange(); });
 
     const updateSafeLoudness = () => {
       state.safeLoudnessPct = Number(dom.safeLoudnessSlider.value);
       recalculateAndApplyDsp();
     };
     dom.safeLoudnessSlider.addEventListener('input', updateSafeLoudness);
-    attachWheelFineTune(dom.safeLoudnessSlider, updateSafeLoudness);
+    dom.safeLoudnessSlider.addEventListener('change', () => commitHistoryChange());
+    attachWheelFineTune(dom.safeLoudnessSlider, () => { updateSafeLoudness(); commitHistoryChange(); });
 
     const updateStereoWidth = () => {
       state.stereoWidthPct = Number(dom.stereoWidthSlider.value);
@@ -1223,7 +1524,8 @@
       recalculateAndApplyDsp();
     };
     dom.stereoWidthSlider.addEventListener('input', updateStereoWidth);
-    attachWheelFineTune(dom.stereoWidthSlider, updateStereoWidth);
+    dom.stereoWidthSlider.addEventListener('change', () => commitHistoryChange());
+    attachWheelFineTune(dom.stereoWidthSlider, () => { updateStereoWidth(); commitHistoryChange(); });
 
     const updateBassShelf = () => {
       state.bassDb = Number(dom.bassShelfSlider.value);
@@ -1232,7 +1534,8 @@
       recalculateAndApplyDsp();
     };
     dom.bassShelfSlider.addEventListener('input', updateBassShelf);
-    attachWheelFineTune(dom.bassShelfSlider, updateBassShelf);
+    dom.bassShelfSlider.addEventListener('change', () => commitHistoryChange());
+    attachWheelFineTune(dom.bassShelfSlider, () => { updateBassShelf(); commitHistoryChange(); });
 
     const updateTrebleShelf = () => {
       state.trebleDb = Number(dom.trebleShelfSlider.value);
@@ -1241,7 +1544,8 @@
       recalculateAndApplyDsp();
     };
     dom.trebleShelfSlider.addEventListener('input', updateTrebleShelf);
-    attachWheelFineTune(dom.trebleShelfSlider, updateTrebleShelf);
+    dom.trebleShelfSlider.addEventListener('change', () => commitHistoryChange());
+    attachWheelFineTune(dom.trebleShelfSlider, () => { updateTrebleShelf(); commitHistoryChange(); });
 
     // Importador AutoEQ / REW (.txt)
     if (dom.autoEqImportBtn && dom.autoEqFileInput) {
@@ -1325,7 +1629,13 @@
         trebleDb: state.trebleDb,
         stereoWidthPct: state.stereoWidthPct,
         hpfEnabled: state.hpfEnabled,
-        limiterEnabled: state.limiterEnabled
+        limiterEnabled: state.limiterEnabled,
+        placementMode: state.placementMode,
+        notchFilters: state.notchFilters.map((n) => ({ ...n })),
+        monoMode: state.monoMode,
+        balanceLr: state.balanceLr,
+        swapLr: state.swapLr,
+        invertPolarity: state.invertPolarity
       };
 
       if (state.cloudUser && window.OpenSpeakerCloudBridge) {
@@ -1495,6 +1805,7 @@
 
       pauseLocalPlayer();
       stopSweepUiOnly();
+      stopToneUiOnly();
       await audioEngine.ensureRunning();
       audioEngine.startPinkNoise(0.45);
       recalculateAndApplyDsp();
@@ -1512,6 +1823,7 @@
 
       pauseLocalPlayer();
       stopPinkUiOnly();
+      stopToneUiOnly();
       await audioEngine.ensureRunning();
       dom.sineSweepBtn.classList.add('is-playing');
       dom.sineSweepBtn.setAttribute('aria-pressed', 'true');
@@ -1610,6 +1922,21 @@
         return;
       }
 
+      if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+        if (isModalOpen() || isEditableTarget(e.target)) return;
+        const ctrlKey = (e.key || '').toLowerCase();
+        if (ctrlKey === 'z' && !e.shiftKey) {
+          e.preventDefault();
+          undoHistory();
+          return;
+        }
+        if (ctrlKey === 'y' || (ctrlKey === 'z' && e.shiftKey)) {
+          e.preventDefault();
+          redoHistory();
+          return;
+        }
+        return;
+      }
       if (e.ctrlKey || e.metaKey || e.altKey) return;
       if (isModalOpen() || isEditableTarget(e.target)) return;
 
@@ -1629,8 +1956,19 @@
         e.preventDefault();
         audioEngine.init();
         state.bypassed = !state.bypassed;
+        state.abSlot = state.bypassed ? 'bypass' : (state.abSlot === 'bypass' ? 'A' : state.abSlot);
         recalculateAndApplyDsp();
         showShortcutBanner(state.bypassed ? 'Bypass A/B activado (audio directo)' : 'Ecualizador DSP activo (EQ: ON)');
+        return;
+      }
+
+      if (lowerKey === 'm') {
+        e.preventDefault();
+        state.monoMode = !state.monoMode;
+        if (dom.monoModeToggle) dom.monoModeToggle.checked = state.monoMode;
+        recalculateAndApplyDsp();
+        commitHistoryChange();
+        showShortcutBanner(state.monoMode ? 'Downmix Mono (-3 dB) activado' : 'Modo Estéreo restaurado');
         return;
       }
 
@@ -1657,6 +1995,7 @@
           state.userBandOffsets = new Array(10).fill(0);
           if (dom.autoEqFeedback) dom.autoEqFeedback.hidden = true;
           recalculateAndApplyDsp();
+          commitHistoryChange();
           showShortcutBanner('Bandas EQ restablecidas al perfil base de la bocina.');
         } else {
           state.pendingResetConfirmAt = now;
@@ -1809,7 +2148,13 @@
       trebleDb: payload.trebleDb,
       stereoWidthPct: payload.stereoWidthPct,
       hpfEnabled: payload.hpfEnabled,
-      limiterEnabled: payload.limiterEnabled
+      limiterEnabled: payload.limiterEnabled,
+      placementMode: payload.placementMode || 'free',
+      notchFilters: Array.isArray(payload.notchFilters) ? payload.notchFilters.slice(0, 4) : [],
+      monoMode: Boolean(payload.monoMode),
+      balanceLr: Number(payload.balanceLr) || 0,
+      swapLr: Boolean(payload.swapLr),
+      invertPolarity: Boolean(payload.invertPolarity)
     };
     saved.unshift(newEntry);
     try {
@@ -2031,6 +2376,12 @@
         state.stereoWidthPct = Number(prof.stereoWidthPct) || 100;
         state.hpfEnabled = prof.hpfEnabled !== false;
         state.limiterEnabled = prof.limiterEnabled !== false;
+        state.placementMode = prof.placementMode || 'free';
+        state.notchFilters = EqCalc.normalizeNotchFilters ? EqCalc.normalizeNotchFilters(prof.notchFilters) : [];
+        state.monoMode = Boolean(prof.monoMode);
+        state.balanceLr = Number(prof.balanceLr) || 0;
+        state.swapLr = Boolean(prof.swapLr);
+        state.invertPolarity = Boolean(prof.invertPolarity);
 
         dom.safeBassBoostSlider.value = String(state.bassBoostPct);
         if (dom.psychoBassSlider) dom.psychoBassSlider.value = String(state.psychoBassPct);
@@ -2048,6 +2399,7 @@
         dom.micResultBox.hidden = true;
         updatePresetButtonSelection();
         recalculateAndApplyDsp();
+        commitHistoryChange();
       });
 
       const delBtn = document.createElement('button');
@@ -2215,10 +2567,18 @@
     dom.sweepFreqValue.textContent = 'Detenido';
   }
 
+  function stopToneUiOnly() {
+    if (!dom.resonanceToneBtn) return;
+    dom.resonanceToneBtn.classList.remove('is-playing');
+    dom.resonanceToneBtn.setAttribute('aria-pressed', 'false');
+    dom.resonanceToneBtn.textContent = 'Tono Senoidal';
+  }
+
   function stopAllGeneratorsUi() {
     audioEngine.stopGenerators();
     stopPinkUiOnly();
     stopSweepUiOnly();
+    stopToneUiOnly();
   }
 
   function formatFreqShort(hz) {
@@ -2272,6 +2632,12 @@
     state.bassDb = 0;
     state.trebleDb = 0;
     state.stereoWidthPct = 100;
+    state.placementMode = 'free';
+    state.notchFilters = [];
+    state.monoMode = false;
+    state.balanceLr = 0;
+    state.swapLr = false;
+    state.invertPolarity = false;
 
     dom.safeBassBoostSlider.value = '0';
     if (dom.psychoBassSlider) dom.psychoBassSlider.value = '0';
@@ -2287,6 +2653,340 @@
     dom.micResultBox.hidden = true;
     if (dom.autoEqFeedback) dom.autoEqFeedback.hidden = true;
     recalculateAndApplyDsp();
+  }
+
+  /* ------------------------------------------------------------------------
+     v2.0 Helpers: Historial, Posición Acústica, A/B/C, Notches y Sleep Timer
+     ------------------------------------------------------------------------ */
+  function captureEditableSnapshot() {
+    return {
+      presetId: state.presetId,
+      userBandOffsets: state.userBandOffsets.slice(),
+      micBandOffsets: state.micBandOffsets.slice(),
+      placementMode: state.placementMode,
+      notchFilters: state.notchFilters.map((n) => ({ ...n })),
+      bassBoostPct: state.bassBoostPct,
+      psychoBassPct: state.psychoBassPct,
+      vocalClarityPct: state.vocalClarityPct,
+      safeLoudnessPct: state.safeLoudnessPct,
+      bassDb: state.bassDb,
+      trebleDb: state.trebleDb,
+      stereoWidthPct: state.stereoWidthPct,
+      monoMode: state.monoMode,
+      balanceLr: state.balanceLr,
+      swapLr: state.swapLr,
+      invertPolarity: state.invertPolarity,
+      hpfEnabled: state.hpfEnabled,
+      limiterEnabled: state.limiterEnabled
+    };
+  }
+
+  function applyEditableSnapshot(snap) {
+    if (!snap) return;
+    state._restoringHistory = true;
+    try {
+      state.presetId = snap.presetId || 'flat_target';
+      state.userBandOffsets = Array.isArray(snap.userBandOffsets) ? snap.userBandOffsets.slice() : new Array(10).fill(0);
+      state.micBandOffsets = Array.isArray(snap.micBandOffsets) ? snap.micBandOffsets.slice() : new Array(10).fill(0);
+      state.placementMode = snap.placementMode || 'free';
+      state.notchFilters = Array.isArray(snap.notchFilters) ? snap.notchFilters.map((n) => ({ ...n })) : [];
+      state.bassBoostPct = Number(snap.bassBoostPct) || 0;
+      state.psychoBassPct = Number(snap.psychoBassPct) || 0;
+      state.vocalClarityPct = Number(snap.vocalClarityPct) || 0;
+      state.safeLoudnessPct = Number(snap.safeLoudnessPct) || 0;
+      state.bassDb = Number(snap.bassDb) || 0;
+      state.trebleDb = Number(snap.trebleDb) || 0;
+      state.stereoWidthPct = Number(snap.stereoWidthPct) || 100;
+      state.monoMode = Boolean(snap.monoMode);
+      state.balanceLr = Number(snap.balanceLr) || 0;
+      state.swapLr = Boolean(snap.swapLr);
+      state.invertPolarity = Boolean(snap.invertPolarity);
+      state.hpfEnabled = snap.hpfEnabled !== false;
+      state.limiterEnabled = snap.limiterEnabled !== false;
+
+      if (dom.safeBassBoostSlider) dom.safeBassBoostSlider.value = String(state.bassBoostPct);
+      if (dom.psychoBassSlider) dom.psychoBassSlider.value = String(state.psychoBassPct);
+      if (dom.vocalClaritySlider) dom.vocalClaritySlider.value = String(state.vocalClarityPct);
+      if (dom.safeLoudnessSlider) dom.safeLoudnessSlider.value = String(state.safeLoudnessPct);
+      if (dom.bassShelfSlider) dom.bassShelfSlider.value = String(state.bassDb);
+      if (dom.trebleShelfSlider) dom.trebleShelfSlider.value = String(state.trebleDb);
+      if (dom.stereoWidthSlider) dom.stereoWidthSlider.value = String(state.stereoWidthPct);
+      if (dom.bassShelfValue) dom.bassShelfValue.textContent = `${state.bassDb > 0 ? '+' : ''}${state.bassDb.toFixed(1)} dB`;
+      if (dom.trebleShelfValue) dom.trebleShelfValue.textContent = `${state.trebleDb > 0 ? '+' : ''}${state.trebleDb.toFixed(1)} dB`;
+      if (dom.stereoWidthValue) dom.stereoWidthValue.textContent = `${state.stereoWidthPct}%`;
+      if (dom.hpfToggle) dom.hpfToggle.checked = state.hpfEnabled;
+      if (dom.limiterToggle) dom.limiterToggle.checked = state.limiterEnabled;
+      updatePresetButtonSelection();
+      recalculateAndApplyDsp();
+    } finally {
+      state._restoringHistory = false;
+    }
+  }
+
+  function commitHistoryChange() {
+    if (state._restoringHistory) return;
+    const current = captureEditableSnapshot();
+    const prev = state.lastSnapshot;
+    if (prev && JSON.stringify(prev) === JSON.stringify(current)) {
+      return;
+    }
+    if (prev) {
+      state.undoStack.push(prev);
+      if (state.undoStack.length > 30) state.undoStack.shift();
+      state.redoStack.length = 0;
+    }
+    state.lastSnapshot = current;
+    updateUndoRedoButtons();
+  }
+
+  function undoHistory() {
+    if (state.undoStack.length === 0) return;
+    const target = state.undoStack.pop();
+    state.redoStack.push(captureEditableSnapshot());
+    applyEditableSnapshot(target);
+    state.lastSnapshot = captureEditableSnapshot();
+    updateUndoRedoButtons();
+    showShortcutBanner('Cambio deshecho.');
+  }
+
+  function redoHistory() {
+    if (state.redoStack.length === 0) return;
+    const target = state.redoStack.pop();
+    state.undoStack.push(captureEditableSnapshot());
+    applyEditableSnapshot(target);
+    state.lastSnapshot = captureEditableSnapshot();
+    updateUndoRedoButtons();
+    showShortcutBanner('Cambio rehecho.');
+  }
+
+  function updateUndoRedoButtons() {
+    if (dom.undoEqBtn) dom.undoEqBtn.disabled = state.undoStack.length === 0;
+    if (dom.redoEqBtn) dom.redoEqBtn.disabled = state.redoStack.length === 0;
+  }
+
+  function switchAbSlot(slot) {
+    if (!slot || (slot !== 'A' && slot !== 'B' && slot !== 'bypass')) return;
+    audioEngine.init();
+    if (slot === 'bypass') {
+      state.abSlot = 'bypass';
+      state.bypassed = true;
+      recalculateAndApplyDsp();
+      return;
+    }
+    if (state.abSlot === 'A' || state.abSlot === 'B') {
+      state.slotSnapshots[state.abSlot] = captureEditableSnapshot();
+    }
+    state.abSlot = slot;
+    state.bypassed = false;
+    if (state.slotSnapshots[slot]) {
+      applyEditableSnapshot(state.slotSnapshots[slot]);
+      state.lastSnapshot = captureEditableSnapshot();
+    } else {
+      recalculateAndApplyDsp();
+    }
+  }
+
+  function addNotchFilter(freqHz, gainDb, qVal) {
+    const cleanFreq = Math.max(40, Math.min(4000, Math.round(Number(freqHz) || 250)));
+    const existingIdx = state.notchFilters.findIndex((n) => Math.abs((n.fc ?? n.freqHz ?? 0) - cleanFreq) <= 12);
+    if (existingIdx >= 0) {
+      const existingFc = Math.round(state.notchFilters[existingIdx].fc ?? state.notchFilters[existingIdx].freqHz ?? cleanFreq);
+      showShortcutBanner(`Ya existe un Notch cercano en ${existingFc} Hz.`, { warn: true });
+      return;
+    }
+    if (state.notchFilters.length >= 4) {
+      showShortcutBanner('Límite de 4 filtros Notch activos alcanzado. Quita uno primero.', { warn: true });
+      return;
+    }
+    state.notchFilters.push({
+      fc: cleanFreq,
+      gainDb: Number(gainDb) || -4.0,
+      q: Number(qVal) || 6.0
+    });
+    recalculateAndApplyDsp();
+    commitHistoryChange();
+    showShortcutBanner(`Notch agregado en ${cleanFreq} Hz (-4.0 dB, Q=6).`);
+  }
+
+  function syncV2ControlReadouts(dsp) {
+    if (dom.placementButtonsRow) {
+      dom.placementButtonsRow.querySelectorAll('button[data-placement]').forEach((btn) => {
+        btn.classList.toggle('is-selected', btn.getAttribute('data-placement') === state.placementMode);
+      });
+    }
+    if (dom.placementMetaLabel && dsp && dsp.placement) {
+      const rec = state.activeSpeaker && (state.activeSpeaker.recommendedPlacement || state.activeSpeaker.recommended_placement);
+      const recSuffix = rec && rec !== state.placementMode
+        ? ` · Sugerida para bocina: ${EqCalc.PLACEMENT_MODES && EqCalc.PLACEMENT_MODES[rec] ? EqCalc.PLACEMENT_MODES[rec].label : rec}`
+        : '';
+      const baseDesc = dsp.placement.id === 'free'
+        ? 'Libre / Escritorio · Sin filtro de sala'
+        : dsp.placement.label;
+      dom.placementMetaLabel.textContent = `${baseDesc}${recSuffix}`;
+    }
+
+    if (dom.slotABtn && dom.slotBBtn && dom.slotBypassBtn) {
+      const effectiveSlot = state.bypassed ? 'bypass' : state.abSlot;
+      [
+        [dom.slotABtn, 'A'],
+        [dom.slotBBtn, 'B'],
+        [dom.slotBypassBtn, 'bypass']
+      ].forEach(([el, id]) => {
+        const active = effectiveSlot === id;
+        el.classList.toggle('is-selected', active);
+        el.setAttribute('aria-pressed', String(active));
+      });
+    }
+
+    if (dom.monoModeToggle) dom.monoModeToggle.checked = state.monoMode;
+    if (dom.monoRecommendHint) {
+      const isMonoSpk = Boolean(
+        state.activeSpeaker && (
+          state.activeSpeaker.monoRecommended ||
+          state.activeSpeaker.mono_recommended ||
+          state.activeSpeaker.channel_mode === 'mono'
+        )
+      );
+      dom.monoRecommendHint.textContent = isMonoSpk
+        ? 'Recomendado para esta bocina mono: suma (L + R) × 0.7071 sin saturación'
+        : 'Suma segura (L + R) × 0.7071 sin saturación';
+    }
+    if (dom.balanceLrSlider) dom.balanceLrSlider.value = String(state.balanceLr);
+    if (dom.balanceLrValue) {
+      if (state.balanceLr === 0) dom.balanceLrValue.textContent = 'Centro';
+      else if (state.balanceLr < 0) dom.balanceLrValue.textContent = `Izq ${Math.abs(state.balanceLr)}%`;
+      else dom.balanceLrValue.textContent = `Der ${state.balanceLr}%`;
+    }
+    if (dom.swapLrToggle) dom.swapLrToggle.checked = state.swapLr;
+    if (dom.polarityInvertToggle) dom.polarityInvertToggle.checked = state.invertPolarity;
+
+    renderNotchUi(dsp);
+  }
+
+  function renderNotchUi(dsp) {
+    if (dom.notchHintsContainer) {
+      dom.notchHintsContainer.innerHTML = '';
+      const rawHints = state.activeSpeaker && (state.activeSpeaker.notchHintsHz || state.activeSpeaker.notch_hints_hz);
+      const hints = Array.isArray(rawHints) ? rawHints : [];
+      hints.forEach((hz) => {
+        const cleanHz = Math.round(Number(hz) || 0);
+        if (cleanHz < 40) return;
+        const alreadyAdded = state.notchFilters.some((n) => Math.abs((n.fc ?? n.freqHz ?? 0) - cleanHz) <= 12);
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = `btn-secondary btn-compact notch-chip-btn${alreadyAdded ? ' is-added' : ''}`;
+        btn.textContent = alreadyAdded ? `✓ ${cleanHz} Hz` : `+ Sugerido ${cleanHz} Hz`;
+        btn.disabled = alreadyAdded;
+        btn.addEventListener('click', () => addNotchFilter(cleanHz, -4.0, 6.0));
+        dom.notchHintsContainer.appendChild(btn);
+      });
+    }
+
+    if (dom.activeNotchesList) {
+      dom.activeNotchesList.innerHTML = '';
+      const list = (dsp && Array.isArray(dsp.notchFilters)) ? dsp.notchFilters : state.notchFilters;
+      if (list.length === 0) {
+        const empty = document.createElement('p');
+        empty.className = 'help-text';
+        empty.textContent = 'Sin filtros Notch activos. Usa el Detector de Resonancia en Inicio o una frecuencia sugerida.';
+        dom.activeNotchesList.appendChild(empty);
+        return;
+      }
+      list.forEach((n, idx) => {
+        const notchHz = Math.round(Number(n.fc ?? n.freqHz ?? 250));
+        const notchGain = Number(n.gainDb ?? n.gain_db ?? -4.0);
+        const row = document.createElement('div');
+        row.className = 'saved-profile-item';
+        const meta = document.createElement('div');
+        meta.className = 'saved-profile-meta';
+        const nameEl = document.createElement('span');
+        nameEl.className = 'saved-profile-name tabular';
+        nameEl.textContent = `Notch #${idx + 1} · ${notchHz} Hz`;
+        const subEl = document.createElement('span');
+        subEl.className = 'saved-profile-sub tabular';
+        subEl.textContent = `${notchGain.toFixed(1)} dB · Q=${Number(n.q || 6).toFixed(1)}`;
+        meta.appendChild(nameEl);
+        meta.appendChild(subEl);
+
+        const delBtn = document.createElement('button');
+        delBtn.type = 'button';
+        delBtn.className = 'btn-ghost btn-compact';
+        delBtn.textContent = 'Quitar';
+        delBtn.setAttribute('aria-label', `Quitar Notch ${notchHz} Hz`);
+        delBtn.addEventListener('click', () => {
+          state.notchFilters.splice(idx, 1);
+          recalculateAndApplyDsp();
+          commitHistoryChange();
+        });
+
+        row.appendChild(meta);
+        row.appendChild(delBtn);
+        dom.activeNotchesList.appendChild(row);
+      });
+    }
+  }
+
+  function startSleepTimer(minutes) {
+    cancelSleepTimer(false);
+    const totalMs = Math.max(1, Number(minutes) || 15) * 60 * 1000;
+    state.sleepTimerEndsAt = Date.now() + totalMs;
+    state.sleepTimerFadeStarted = false;
+    if (typeof audioEngine.restoreMasterSleepGain === 'function') {
+      audioEngine.restoreMasterSleepGain();
+    }
+    if (dom.cancelSleepTimerBtn) dom.cancelSleepTimerBtn.hidden = false;
+
+    const updateCountdown = () => {
+      const remainingMs = state.sleepTimerEndsAt - Date.now();
+      if (remainingMs <= 5000 && !state.sleepTimerFadeStarted) {
+        state.sleepTimerFadeStarted = true;
+        if (typeof audioEngine.setMasterSleepGain === 'function') {
+          audioEngine.setMasterSleepGain(0.0001, Math.max(0.5, remainingMs / 1000));
+        }
+      }
+      if (remainingMs <= 0) {
+        cancelSleepTimer(false);
+        pauseLocalPlayer();
+        stopAllGeneratorsUi();
+        if (typeof audioEngine.restoreMasterSleepGain === 'function') {
+          audioEngine.restoreMasterSleepGain();
+        }
+        if (dom.sleepTimerStatus) {
+          dom.sleepTimerStatus.textContent = 'Temporizador finalizado · Audio detenido';
+        }
+        showShortcutBanner('Sleep Timer completado tras fade-out suave de 5 s.');
+        return;
+      }
+      const totalSec = Math.ceil(remainingMs / 1000);
+      const mins = Math.floor(totalSec / 60);
+      const secs = totalSec % 60;
+      if (dom.sleepTimerStatus) {
+        dom.sleepTimerStatus.textContent = `Activo · Restante ${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+      }
+    };
+
+    updateCountdown();
+    state.sleepTimerIntervalId = setInterval(updateCountdown, 500);
+    showShortcutBanner(`Temporizador de sueño activado (${minutes} min).`);
+  }
+
+  function cancelSleepTimer(notify) {
+    if (state.sleepTimerIntervalId) {
+      clearInterval(state.sleepTimerIntervalId);
+      state.sleepTimerIntervalId = null;
+    }
+    state.sleepTimerEndsAt = 0;
+    state.sleepTimerFadeStarted = false;
+    if (typeof audioEngine.restoreMasterSleepGain === 'function') {
+      audioEngine.restoreMasterSleepGain();
+    }
+    if (dom.cancelSleepTimerBtn) dom.cancelSleepTimerBtn.hidden = true;
+    if (dom.sleepTimerStatus) {
+      dom.sleepTimerStatus.textContent = 'Desactivado (fade-out suave de 5 s al concluir)';
+    }
+    if (notify) {
+      showShortcutBanner('Temporizador de sueño cancelado.');
+    }
   }
 
   function attachWheelFineTune(sliderEl, onChange) {
@@ -2923,6 +3623,7 @@
 
       state.userBandOffsets = result.bands10.slice();
       recalculateAndApplyDsp();
+      commitHistoryChange();
 
       if (dom.autoEqFeedback) {
         const preampInfo = Number.isFinite(result.preampDb)

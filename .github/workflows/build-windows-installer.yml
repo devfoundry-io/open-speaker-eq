@@ -52,9 +52,11 @@ jobs:
         run: |
           python -c "import numpy, pyaudiowpatch, pycaw, pycaw.pycaw, comtypes, pystray, pystray._win32, PIL.Image; print('DEPS OK:', numpy.__version__, pyaudiowpatch.__file__)"
 
-      - name: Validar integridad de código Python
+      - name: Validar integridad de código, catálogo v2 y pruebas unitarias Python
         run: |
-          python -m py_compile desktop-windows/src/main.py desktop-windows/src/core/__init__.py desktop-windows/src/core/eq_calculator.py desktop-windows/src/core/speaker_repository.py desktop-windows/src/audio/__init__.py desktop-windows/src/audio/device_manager.py desktop-windows/src/audio/session_isolator.py desktop-windows/src/audio/dsp_engine.py desktop-windows/src/ui/__init__.py desktop-windows/src/ui/theme.py desktop-windows/src/ui/widgets.py desktop-windows/src/ui/curve_canvas.py desktop-windows/src/ui/main_window.py desktop-windows/src/ui/tray_icon.py desktop-windows/installer/build_icon.py
+          python -m py_compile desktop-windows/src/main.py desktop-windows/src/core/__init__.py desktop-windows/src/core/eq_calculator.py desktop-windows/src/core/speaker_repository.py desktop-windows/src/audio/__init__.py desktop-windows/src/audio/device_manager.py desktop-windows/src/audio/session_isolator.py desktop-windows/src/audio/dsp_engine.py desktop-windows/src/audio/dual_sync.py desktop-windows/src/ui/__init__.py desktop-windows/src/ui/theme.py desktop-windows/src/ui/widgets.py desktop-windows/src/ui/curve_canvas.py desktop-windows/src/ui/main_window.py desktop-windows/src/ui/mini_window.py desktop-windows/src/ui/calibration_wizard.py desktop-windows/src/ui/tray_icon.py desktop-windows/installer/build_icon.py
+          python scripts/validate_speakers.py
+          python -m unittest discover -s tests -p "test_*.py"
 
       - name: Generar icono multi-resolución (.ico)
         shell: pwsh

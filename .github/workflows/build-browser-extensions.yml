@@ -72,7 +72,7 @@ jobs:
               assert os.path.isfile(f"build-ext/{target}/{popup_rel}"), f"Falta popup en {target}"
               with open(f"build-ext/{target}/data/speakers.json", "r", encoding="utf-8") as sf:
                   spk = json.load(sf)
-              assert len(spk["speakers"]) >= 5, "Catálogo de bocinas incompleto"
+              assert len(spk["speakers"]) >= 8, "Catálogo de bocinas v2 incompleto"
               if target == "firefox":
                   gecko = m["browser_specific_settings"]["gecko"]
                   assert gecko["data_collection_permissions"]["required"] == ["none"]

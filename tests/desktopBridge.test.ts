@@ -36,7 +36,9 @@ test('Equalizer APO exporter generates exact Preamp, double HPQ (24 dB/oct), 10 
   const dsp = WebEqCalc.calculateDspProfile(spk, {
     presetId: 'flat_target',
     bassBoostPct: 50,
-    vocalClarityPct: 50
+    vocalClarityPct: 50,
+    placementMode: 'wall',
+    notchFilters: [{ fc: 250, gainDb: -4.0, q: 6.0 }]
   });
 
   const activeTxt = DesktopBridge.generateEqualizerApoConfig(spk, dsp, {
@@ -53,6 +55,8 @@ test('Equalizer APO exporter generates exact Preamp, double HPQ (24 dB/oct), 10 
   assert.equal(pkBandMatches.length, 10, 'Must emit all 10 ISO peaking filters');
   assert.match(activeTxt, /Filter: ON PK Fc 135 Hz Gain 3\.0 dB Q 1\.050/);
   assert.match(activeTxt, /Filter: ON PK Fc 1750 Hz Gain 2\.5 dB Q 0\.850/);
+  assert.match(activeTxt, /Filter: ON LSC Fc 180 Hz Gain -2\.5 dB/);
+  assert.match(activeTxt, /Filter: ON PK Fc 250 Hz Gain -4\.0 dB Q 6\.00/);
 
   const bypassTxt = DesktopBridge.generateEqualizerApoConfig(spk, dsp, { bypassed: true });
   assert.match(bypassTxt, /^Preamp: 0 dB$/m);
@@ -104,13 +108,13 @@ test('Browser extension manifests, shared modules, Windows .bat, and packaging w
 
   assert.deepEqual(unpackedManifest, chromiumManifest);
   assert.equal(chromiumManifest.manifest_version, 3);
-  assert.match(chromiumManifest.version, /^\d+\.\d+\.\d+$/);
+  assert.equal(chromiumManifest.version, '2.0.0');
   assert.ok(chromiumManifest.permissions.includes('tabCapture'));
   assert.ok(chromiumManifest.permissions.includes('offscreen'));
   assert.equal(chromiumManifest.background.service_worker, 'background.js');
 
   assert.equal(firefoxManifest.manifest_version, 3);
-  assert.match(firefoxManifest.version, /^\d+\.\d+\.\d+$/);
+  assert.equal(firefoxManifest.version, '2.0.0');
   assert.ok(firefoxManifest.permissions.includes('scripting'));
   assert.ok(firefoxManifest.host_permissions.includes('<all_urls>'));
   assert.equal(firefoxManifest.browser_specific_settings.gecko.id, 'openspeaker-eq@devfoundry.io');
@@ -137,7 +141,9 @@ test('Browser extension manifests, shared modules, Windows .bat, and packaging w
 
   const rootSpeakers = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'data/speakers.json'), 'utf-8'));
   const extSpeakers = JSON.parse(fs.readFileSync(path.join(extRoot, 'data/speakers.json'), 'utf-8'));
+  const androidSpeakers = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'android-app/app/src/main/assets/speakers.json'), 'utf-8'));
   assert.deepEqual(extSpeakers, rootSpeakers);
+  assert.deepEqual(androidSpeakers, rootSpeakers);
 
   for (const htmlFile of ['popup/popup.html', 'offscreen.html']) {
     const html = fs.readFileSync(path.join(extRoot, htmlFile), 'utf-8');

@@ -200,6 +200,21 @@
               <button type="button" class="preset-btn" data-preset="bass_safe">Graves Seguros</button>
               <button type="button" class="preset-btn" data-preset="night-dialogue">Modo Noche / Diálogos</button>
             </div>
+
+            <div class="divider"></div>
+
+            <div class="card-header-row" style="margin-bottom:6px;">
+              <div>
+                <h3 class="subsection-title" style="margin-bottom:2px;">Posición Acústica (Boundary Gain)</h3>
+                <p id="placementMetaLabel" class="help-text" style="margin-top:0;">Modo Libre / Escritorio (0.0 dB)</p>
+              </div>
+            </div>
+            <div id="placementButtonsRow" class="placement-chips-row" role="group" aria-label="Posición acústica de la bocina">
+              <button type="button" class="preset-btn is-selected" data-placement="free">Libre / Mesa</button>
+              <button type="button" class="preset-btn" data-placement="wall">Contra Pared</button>
+              <button type="button" class="preset-btn" data-placement="corner">En Esquina</button>
+              <button type="button" class="preset-btn" data-placement="outdoor">Exterior</button>
+            </div>
           </article>
 
           <article class="card">
@@ -291,6 +306,22 @@
             <div id="sweepReadoutRow" class="sweep-readout" aria-live="polite">
               <span>Frecuencia actual del barrido:</span>
               <strong id="sweepFreqValue" class="tabular">Detenido</strong>
+            </div>
+
+            <div class="resonance-finder-box">
+              <div class="shelf-header">
+                <label for="resonanceFreqSlider" class="field-label">Detector de Resonancia (40 Hz–4 kHz)</label>
+                <strong id="resonanceFreqValue" class="shelf-value tabular">250 Hz</strong>
+              </div>
+              <input id="resonanceFreqSlider" type="range" class="horizontal-slider" min="40" max="4000" step="5" value="250">
+              <div class="inline-actions">
+                <button id="resonanceToneBtn" type="button" class="btn-secondary btn-compact" aria-pressed="false">
+                  Tono Senoidal
+                </button>
+                <button id="markResonanceNotchBtn" type="button" class="btn-primary btn-compact">
+                  Marcar Resonancia (-4 dB Q=6)
+                </button>
+              </div>
             </div>
           </article>
         </div>
@@ -388,11 +419,24 @@
           </div>
         </div>
 
-        <div class="canvas-compare-bar">
-          <label for="compareSpeakerSelect" class="field-label compare-label">Comparar contra...</label>
-          <select id="compareSpeakerSelect" class="select-input compare-select" aria-label="Comparar curva contra una segunda bocina">
-            <option value="">Sin comparación</option>
-          </select>
+        <div class="canvas-toolbar">
+          <div class="canvas-tools-group" role="group" aria-label="Herramientas de comparación A/B/C y espectro">
+            <button id="slotABtn" type="button" class="btn-secondary btn-compact is-selected" data-ab-slot="A" aria-pressed="true">Slot A</button>
+            <button id="slotBBtn" type="button" class="btn-secondary btn-compact" data-ab-slot="B" aria-pressed="false">Slot B</button>
+            <button id="slotBypassBtn" type="button" class="btn-secondary btn-compact" data-ab-slot="bypass" aria-pressed="false">Original</button>
+            <button id="loudnessMatchBtn" type="button" class="btn-ghost btn-compact is-active" aria-pressed="true" title="Compensa la sonoridad RMS entre A, B y Original">
+              Igualar volumen
+            </button>
+            <button id="rtaToggleBtn" type="button" class="btn-ghost btn-compact" aria-pressed="false">
+              RTA FFT: OFF
+            </button>
+          </div>
+          <div class="canvas-compare-bar">
+            <label for="compareSpeakerSelect" class="field-label compare-label">Comparar contra...</label>
+            <select id="compareSpeakerSelect" class="select-input compare-select" aria-label="Comparar curva contra una segunda bocina">
+              <option value="">Sin comparación</option>
+            </select>
+          </div>
         </div>
 
         <div class="canvas-wrapper">
@@ -435,6 +479,12 @@
           </div>
           <div class="inline-actions">
             <input id="autoEqFileInput" type="file" class="sr-only" accept=".txt,text/plain">
+            <button id="undoEqBtn" type="button" class="btn-ghost btn-compact" disabled title="Deshacer (Ctrl+Z)">
+              Deshacer
+            </button>
+            <button id="redoEqBtn" type="button" class="btn-ghost btn-compact" disabled title="Rehacer (Ctrl+Y)">
+              Rehacer
+            </button>
             <button id="autoEqImportBtn" type="button" class="btn-secondary btn-compact">
               Importar curva AutoEQ / REW (.txt)
             </button>
@@ -449,6 +499,19 @@
         </div>
         <div id="autoEqFeedback" class="info-box" role="status" aria-live="polite" hidden></div>
         <div id="eqSlidersGrid" class="eq-faders-grid" role="group" aria-label="Controles de ganancia por banda"></div>
+
+        <div class="divider"></div>
+
+        <div class="notch-manager-box">
+          <div class="card-header-row card-header-wrap" style="margin-bottom:8px;">
+            <div>
+              <h3 class="subsection-title" style="margin-bottom:2px;">Filtros Notch de Resonancia (máx. 4)</h3>
+              <p class="help-text" style="margin-top:0;">Neutraliza picos estrechos de vibración plástica sin alterar el resto de la música.</p>
+            </div>
+            <div id="notchHintsContainer" class="inline-actions" aria-label="Frecuencias sugeridas de resonancia"></div>
+          </div>
+          <div id="activeNotchesList" class="saved-profiles-list" aria-live="polite"></div>
+        </div>
       </article>
 
       <article class="card">
@@ -597,6 +660,43 @@
               </div>
             </div>
           </article>
+
+          <article class="card">
+            <span class="eyebrow">Matriz de Salida L / R</span>
+            <h2 class="section-title">Enrutamiento Mono, Balance y Fase</h2>
+
+            <div class="protection-switch-card">
+              <div>
+                <label for="monoModeToggle" class="effect-title">Downmix Mono Inteligente (-3 dB)</label>
+                <p id="monoRecommendHint" class="effect-sub">Suma segura (L + R) × 0.7071 sin saturación</p>
+              </div>
+              <input id="monoModeToggle" type="checkbox" class="toggle-switch">
+            </div>
+
+            <div class="effect-control-card">
+              <div class="shelf-header">
+                <label for="balanceLrSlider" class="field-label">Balance Estéreo (L / R)</label>
+                <span id="balanceLrValue" class="shelf-value tabular">Centro</span>
+              </div>
+              <input id="balanceLrSlider" type="range" class="horizontal-slider" min="-100" max="100" step="5" value="0">
+            </div>
+
+            <div class="protection-switch-card">
+              <div>
+                <label for="swapLrToggle" class="effect-title">Intercambiar Canales (Swap L ↔ R)</label>
+                <p class="effect-sub">Corrige parlantes cableados al revés al instante</p>
+              </div>
+              <input id="swapLrToggle" type="checkbox" class="toggle-switch">
+            </div>
+
+            <div class="protection-switch-card">
+              <div>
+                <label for="polarityInvertToggle" class="effect-title">Invertir Polaridad (180°)</label>
+                <p class="effect-sub">Invierte fase absoluta L/R antes del limitador</p>
+              </div>
+              <input id="polarityInvertToggle" type="checkbox" class="toggle-switch">
+            </div>
+          </article>
         </div>
       </div>
     </section>
@@ -676,6 +776,21 @@
                 Activar Modo Ligero
               </button>
             </div>
+
+            <div class="divider"></div>
+
+            <div class="card-header-row card-header-wrap" style="margin-bottom:8px;">
+              <div>
+                <h3 class="subsection-title" style="margin-bottom:2px;">Temporizador de Sueño (Sleep Timer)</h3>
+                <p id="sleepTimerStatus" class="help-text tabular" style="margin-top:0;">Desactivado (fade-out suave de 5 s al concluir)</p>
+              </div>
+              <button id="cancelSleepTimerBtn" type="button" class="btn-ghost btn-compact" hidden>Cancelar</button>
+            </div>
+            <div id="sleepTimerButtonsRow" class="inline-actions" role="group" aria-label="Opciones de temporizador de sueño">
+              <button type="button" class="btn-secondary btn-compact" data-sleep-min="15">15 min</button>
+              <button type="button" class="btn-secondary btn-compact" data-sleep-min="30">30 min</button>
+              <button type="button" class="btn-secondary btn-compact" data-sleep-min="60">60 min</button>
+            </div>
           </article>
 
           <article class="card">
@@ -712,6 +827,8 @@
             <div class="shortcuts-legend" aria-label="Atajos de teclado disponibles">
               <span class="shortcut-key-item"><kbd>Espacio</kbd> Reproducir/Pausar</span>
               <span class="shortcut-key-item"><kbd>B</kbd> Bypass A/B</span>
+              <span class="shortcut-key-item"><kbd>M</kbd> Mono (-3 dB)</span>
+              <span class="shortcut-key-item"><kbd>Ctrl+Z/Y</kbd> Deshacer/Rehacer</span>
               <span class="shortcut-key-item"><kbd>←</kbd>/<kbd>→</kbd> -5s / +5s</span>
               <span class="shortcut-key-item"><kbd>R</kbd> Restablecer EQ</span>
             </div>

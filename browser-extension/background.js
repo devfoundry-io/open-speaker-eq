@@ -1,9 +1,10 @@
 /**
  * background.js
- * Orquestador Manifest V3 multi-navegador para OpenSpeaker EQ.
+ * Orquestador Manifest V3 v2.0 multi-navegador para OpenSpeaker EQ.
  * - Motor A: Chromium (tabCapture + offscreen document).
  * - Motor B: Universal WebExtension (scripting + content/audioHook.js).
- * - Incluye Auto-Sitio por dominio y estado audible en tiempo real.
+ * - Incluye Auto-Sitio por dominio, Posición Acústica, Notch, Mono -3 dB,
+ *   Comparador Loudness-Matched y Sleep Timer con fade-out de 5 s.
  */
 (function () {
   'use strict';
@@ -34,10 +35,23 @@
     tabVolumePct: 100,
     hpfEnabled: true,
     limiterEnabled: true,
-    bypassed: false
+    bypassed: false,
+    placementMode: 'free',
+    notchFilters: [],
+    monoMode: false,
+    balanceLr: 0,
+    swapLr: false,
+    invertPolarity: false,
+    loudnessMatch: true
   };
 
   let cachedCatalogSpeakers = null;
+  const sleepTimerState = {
+    endsAt: 0,
+    fadeTimerId: null,
+    stopTimerId: null,
+    fadeActive: false
+  };
 
   function extractHostname(rawUrl) {
     if (!rawUrl || typeof rawUrl !== 'string') return '';
@@ -54,6 +68,12 @@
 
   function normalizeSettings(raw) {
     const saved = raw && typeof raw === 'object' ? raw : {};
+    const validPlacements = new Set(['free', 'wall', 'corner', 'outdoor']);
+    const placementMode = validPlacements.has(saved.placementMode) ? saved.placementMode : 'free';
+    const notches = EqCalc && EqCalc.normalizeNotchFilters
+      ? EqCalc.normalizeNotchFilters(saved.notchFilters)
+      : [];
+
     return {
       ...DEFAULT_SETTINGS,
       ...saved,
@@ -64,7 +84,14 @@
       tabVolumePct: Math.max(
         0,
         Math.min(150, Number(saved.tabVolumePct !== undefined ? saved.tabVolumePct : 100))
-      )
+      ),
+      placementMode,
+      notchFilters: notches.map((n) => ({ fc: n.fc, gainDb: n.gainDb, q: n.q })),
+      monoMode: Boolean(saved.monoMode),
+      balanceLr: Math.max(-100, Math.min(100, Number(saved.balanceLr) || 0)),
+      swapLr: Boolean(saved.swapLr),
+      invertPolarity: Boolean(saved.invertPolarity),
+      loudnessMatch: saved.loudnessMatch !== false
     };
   }
 
@@ -111,6 +138,13 @@
       tabVolumePct: Number(settings.tabVolumePct !== undefined ? settings.tabVolumePct : 100),
       hpfEnabled: settings.hpfEnabled !== false,
       limiterEnabled: settings.limiterEnabled !== false,
+      placementMode: settings.placementMode || 'free',
+      notchFilters: Array.isArray(settings.notchFilters) ? settings.notchFilters.slice(0, 4) : [],
+      monoMode: Boolean(settings.monoMode),
+      balanceLr: Number(settings.balanceLr) || 0,
+      swapLr: Boolean(settings.swapLr),
+      invertPolarity: Boolean(settings.invertPolarity),
+      loudnessMatch: settings.loudnessMatch !== false,
       updatedAt: Date.now()
     };
     await Api.storageSet({ [STORAGE_SITE_PROFILES_KEY]: map });
@@ -179,7 +213,7 @@
     }
   }
 
-  async function buildDspPayload(settings, enabled) {
+  async function buildDspPayload(settings, enabled, extraOptions) {
     const catalog = await loadSpeakersCatalog();
     const allSpeakers = [...settings.customSpeakers, ...catalog];
     const activeSpeaker = allSpeakers.find((s) => s.id === settings.speakerId) || allSpeakers[0];
@@ -189,9 +223,27 @@
       userOffsetsDb: settings.userOffsetsDb,
       bassBoostPct: settings.bassBoostPct,
       vocalClarityPct: settings.vocalClarityPct,
-      safeLoudnessPct: settings.safeLoudnessPct
+      safeLoudnessPct: settings.safeLoudnessPct,
+      placementMode: settings.placementMode,
+      notchFilters: settings.notchFilters,
+      monoMode: settings.monoMode,
+      balanceLr: (Number(settings.balanceLr) || 0) / 100,
+      swapLr: settings.swapLr,
+      invertPolarity: settings.invertPolarity
     });
 
+    let wetTrimLinear = 1.0;
+    let dryTrimLinear = 1.0;
+    if (settings.loudnessMatch !== false && EqCalc.computeLoudnessMatchedLinear) {
+      const trims = EqCalc.computeLoudnessMatchedLinear({
+        wet: { dsp, hpfEnabled: settings.hpfEnabled !== false },
+        bypass: { bypassed: true }
+      });
+      wetTrimLinear = trims.wet || 1.0;
+      dryTrimLinear = trims.bypass || 1.0;
+    }
+
+    const extra = extraOptions || {};
     return {
       enabled: Boolean(enabled),
       bypassed: Boolean(settings.bypassed),
@@ -199,6 +251,10 @@
       limiterEnabled: settings.limiterEnabled !== false,
       stereoWidthPct: Number(settings.stereoWidthPct) || 100,
       tabVolumePct: Math.max(0, Math.min(150, Number(settings.tabVolumePct !== undefined ? settings.tabVolumePct : 100))),
+      wetTrimLinear,
+      dryTrimLinear,
+      sleepFadeSec: extra.sleepFadeSec || 0,
+      sleepGain: extra.sleepGain !== undefined ? extra.sleepGain : 1.0,
       speakerId: activeSpeaker.id,
       dsp
     };
@@ -255,7 +311,6 @@
       return tabState;
     }
 
-    // Motor B: Universal WebExtension Hook (Firefox, LibreWolf, Floorp, Zen, Safari)
     await Api.scriptingExecute({
       target: { tabId, allFrames: true },
       files: [
@@ -302,7 +357,7 @@
     return { enabled: false, corsBlocked: false };
   }
 
-  async function broadcastSettingsUpdate(rawNewSettings, optionalHostname) {
+  async function broadcastSettingsUpdate(rawNewSettings, optionalHostname, extraOptions) {
     const newSettings = normalizeSettings(rawNewSettings);
     await Api.storageSet({ [STORAGE_SETTINGS_KEY]: newSettings });
 
@@ -320,11 +375,66 @@
 
     if (activeTabIds.length === 0) return;
 
-    const payload = await buildDspPayload(newSettings, true);
+    const payload = await buildDspPayload(newSettings, true, extraOptions);
     for (const tabId of activeTabIds) {
       await updateTabBadge(tabId, true, newSettings.bypassed);
       await applyPayloadToTab(tabId, payload);
     }
+  }
+
+  function clearSleepTimerHandles() {
+    if (sleepTimerState.fadeTimerId) {
+      clearTimeout(sleepTimerState.fadeTimerId);
+      sleepTimerState.fadeTimerId = null;
+    }
+    if (sleepTimerState.stopTimerId) {
+      clearTimeout(sleepTimerState.stopTimerId);
+      sleepTimerState.stopTimerId = null;
+    }
+    sleepTimerState.endsAt = 0;
+    sleepTimerState.fadeActive = false;
+  }
+
+  async function startGlobalSleepTimer(minutes) {
+    clearSleepTimerHandles();
+    const mins = Math.max(1, Number(minutes) || 15);
+    const totalMs = mins * 60 * 1000;
+    sleepTimerState.endsAt = Date.now() + totalMs;
+
+    const currentSettings = await getSettings();
+    await broadcastSettingsUpdate(currentSettings, '');
+
+    const fadeLeadMs = Math.min(5000, totalMs);
+    const waitFadeMs = Math.max(0, totalMs - fadeLeadMs);
+
+    sleepTimerState.fadeTimerId = setTimeout(async () => {
+      sleepTimerState.fadeActive = true;
+      const s = await getSettings();
+      await broadcastSettingsUpdate(s, '', {
+        sleepFadeSec: Math.max(0.5, fadeLeadMs / 1000),
+        sleepGain: 0.0001
+      });
+    }, waitFadeMs);
+
+    sleepTimerState.stopTimerId = setTimeout(async () => {
+      clearSleepTimerHandles();
+      const map = await getActiveTabsMap();
+      const activeTabIds = Object.keys(map)
+        .filter((id) => map[id] && map[id].enabled)
+        .map((id) => Number(id));
+      for (const id of activeTabIds) {
+        await stopTabEqualization(id);
+      }
+    }, totalMs);
+
+    return sleepTimerState.endsAt;
+  }
+
+  async function cancelGlobalSleepTimer() {
+    clearSleepTimerHandles();
+    const s = await getSettings();
+    await broadcastSettingsUpdate(s, '', { sleepFadeSec: 0, sleepGain: 1.0 });
+    return 0;
   }
 
   if (ext && ext.tabs && ext.tabs.onRemoved) {
@@ -405,7 +515,8 @@
             tabState,
             tabAudible,
             siteHostname,
-            siteRemembered: Boolean(siteRule)
+            siteRemembered: Boolean(siteRule),
+            sleepTimerEndsAt: sleepTimerState.endsAt
           };
         }
 
@@ -434,6 +545,16 @@
             await removeSiteProfile(hostname);
           }
           return { ok: true, siteRemembered: Boolean(msg.enabled) };
+        }
+
+        if (msg.type === 'SET_SLEEP_TIMER') {
+          const endsAt = await startGlobalSleepTimer(msg.minutes);
+          return { ok: true, sleepTimerEndsAt: endsAt };
+        }
+
+        if (msg.type === 'CANCEL_SLEEP_TIMER') {
+          const endsAt = await cancelGlobalSleepTimer();
+          return { ok: true, sleepTimerEndsAt: endsAt };
         }
 
         if (msg.type === 'CORS_STATUS_REPORT' && sender && sender.tab && sender.tab.id) {

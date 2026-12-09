@@ -40,6 +40,7 @@ class SessionManager(
     private var hpfEnabled: Boolean = true
     private var limiterEnabled: Boolean = true
     private var stereoWidthPct: Int = 100
+    private var loudnessTrimDb: Float = 0.0f
     private var receiverRegistered: Boolean = false
 
     private val sessionReceiver = object : BroadcastReceiver() {
@@ -197,6 +198,12 @@ class SessionManager(
         sessionEngines.values.forEach { it.setStereoWidth(stereoWidthPct) }
     }
 
+    fun setLoudnessTrimDb(trimDb: Float) {
+        loudnessTrimDb = trimDb.coerceIn(-18.0f, 0.0f)
+        globalEngine?.setLoudnessTrimDb(loudnessTrimDb)
+        sessionEngines.values.forEach { it.setLoudnessTrimDb(loudnessTrimDb) }
+    }
+
     private fun attachSessionEngine(sessionId: Int, packageName: String) {
         synchronized(sessionLock) {
             sessionPackages[sessionId] = packageName
@@ -242,6 +249,7 @@ class SessionManager(
         engine.setHpfEnabled(hpfEnabled)
         engine.setLimiterEnabled(limiterEnabled)
         engine.setStereoWidth(stereoWidthPct)
+        engine.setLoudnessTrimDb(loudnessTrimDb)
         engine.setAdaptiveLoudnessOffsets(adaptiveLoudnessOffsets)
         activeProfile?.let { engine.applyProfile(it) }
     }

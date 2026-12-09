@@ -1,10 +1,9 @@
 /**
  * eqCalculator.js
- * Motor matemático DSP puro (sin dependencias) para Open Speaker EQ.
- * Idéntico al algoritmo implementado en Kotlin (EqCalculator.kt).
+ * Motor matemático DSP puro v2.0 (sin dependencias) para Open Speaker EQ.
+ * Paridad exacta con desktop-windows/src/core/eq_calculator.py y browser-extension/shared/eqCalculator.js.
  *
- * Incluye los 3 perfiles genéricos embebidos para que la PWA funcione
- * también al abrir index.html directamente desde disco (protocolo file://).
+ * Incluye los 8 perfiles embebidos del catálogo v2 para funcionamiento offline / file://.
  */
 
 (function (globalScope) {
@@ -16,11 +15,58 @@
   /** Factor de calidad Q fijo para filtros peaking */
   const EQ_FILTER_Q = 1.414;
 
+  /** Suma Estéreo a Mono segura (-3.01 dB = 1 / sqrt(2)) sin saturación */
+  const MONO_SUM_GAIN = 0.7071067811865476;
+
+  /** Máximo de filtros Notch de resonancia simultáneos */
+  const MAX_NOTCH_FILTERS = 4;
+
+  /** Frecuencia de muestreo estándar de cálculo */
+  const DEFAULT_SAMPLE_RATE_HZ = 48000;
+
   /** Constantes de corte HPF según tipo de gabinete */
   const ENCLOSURE_HPF_FACTOR = Object.freeze({
     passive_radiator_compact: 1.00,
     bass_reflex_plastic: 0.95,
     bass_reflex_plastic_large: 0.90
+  });
+
+  const PLACEMENT_ORDER = Object.freeze(['free', 'wall', 'corner', 'outdoor']);
+
+  /** Modos de compensación por posición acústica (Boundary Gain) */
+  const PLACEMENT_MODES = Object.freeze({
+    free: {
+      id: 'free',
+      label: 'Libre / Escritorio',
+      shortLabel: 'Libre',
+      gainDb: 0.0,
+      freqHz: 180.0,
+      kind: 'none'
+    },
+    wall: {
+      id: 'wall',
+      label: 'Contra Pared (-2.5 dB <180 Hz)',
+      shortLabel: 'Pared',
+      gainDb: -2.5,
+      freqHz: 180.0,
+      kind: 'low_shelf'
+    },
+    corner: {
+      id: 'corner',
+      label: 'En Esquina (-4.5 dB <180 Hz)',
+      shortLabel: 'Esquina',
+      gainDb: -4.5,
+      freqHz: 180.0,
+      kind: 'low_shelf'
+    },
+    outdoor: {
+      id: 'outdoor',
+      label: 'Exterior (+2.0 dB sobre fMin)',
+      shortLabel: 'Exterior',
+      gainDb: 2.0,
+      freqHz: 180.0,
+      kind: 'safe_boost'
+    }
   });
 
   /** Presets de uso (desplazamientos en dB sumados a la curva base) */
@@ -57,7 +103,7 @@
     }
   });
 
-  /** Perfiles genéricos embebidos (respaldo automático si fetch() falla en file://) */
+  /** Perfiles embebidos v2 (8 perfiles sincronizados con data/speakers.json) */
   const EMBEDDED_SPEAKERS = Object.freeze([
     {
       id: 'cat-compact-passive-radiator',
@@ -85,6 +131,9 @@
         enclosure_type: 'passive_radiator_compact'
       },
       connections: ['bluetooth', 'aux', 'usb', 'microsd'],
+      recommendedPlacement: 'free',
+      monoRecommended: false,
+      notchHintsHz: [250, 2600],
       notes: 'Las cajas falsas o réplicas suelen copiar especificaciones originales (65 Hz–20 kHz, 2x50 mm, 20 W RMS) sin cumplirlas físicamente. Este perfil protege los conos pequeños cortando subgraves bajo 100 Hz y suavizando resonancias plásticas en 250 Hz y estridencia en 2–4 kHz.'
     },
     {
@@ -113,6 +162,9 @@
         enclosure_type: 'bass_reflex_plastic'
       },
       connections: ['bluetooth', 'aux', 'usb', 'microsd', 'fm', 'mic_in'],
+      recommendedPlacement: 'wall',
+      monoRecommended: false,
+      notchHintsHz: [250, 3800],
       notes: 'Las cifras PMPO impresas en cajas locales son publicidad y no representan potencia real. Se estima un amplificador Clase D de ~20 W RMS totales con tendencia a resonar en 250 Hz y presentar agudos duros alrededor de 4 kHz.'
     },
     {
@@ -140,6 +192,9 @@
         enclosure_type: 'bass_reflex_plastic_large'
       },
       connections: ['bluetooth', 'aux', 'usb', 'mic_in'],
+      recommendedPlacement: 'outdoor',
+      monoRecommended: true,
+      notchHintsHz: [240, 4000],
       notes: 'Diseñada para alto volumen en exteriores, pero con gabinete plástico grande que suele presentar pico medio-grave en 250 Hz y tweeter piezoeléctrico o de compresión agresivo en 4 kHz.'
     },
     {
@@ -172,7 +227,10 @@
       channel_mode: 'mono',
       bluetooth_keywords: ['Echo Show', 'Echo Show 5'],
       base_eq_gains: [-5.0, -3.5, 1.5, -2.5, -1.0, -0.5, 0.0, 1.0, 2.0, 2.5],
-      notes: 'Curva base calculada por física acústica del driver de 42 mm y orientación trasera/inferior (sin cámara anecoica), lista para ajuste fino. Dispositivo MONO: mantén el Expansor Estéreo en neutro (100%) para evitar cancelación de fase. El HPF estricto en 100 Hz protege el cono y evita vibración del chasis.'
+      recommendedPlacement: 'wall',
+      monoRecommended: true,
+      notchHintsHz: [250, 2200],
+      notes: 'Curva base calculada por física acústica del driver de 42 mm y orientación trasera/inferior (sin cámara anecoica), lista para ajuste fino. Dispositivo MONO: activa el downmix Mono (-3 dB) para evitar cancelación de fase. El HPF estricto en 100 Hz protege el cono y evita vibración del chasis.'
     },
     {
       id: 'generic-hm-805',
@@ -204,16 +262,128 @@
       channel_mode: 'stereo',
       bluetooth_keywords: ['HM 805', 'HM-805', 'HM805'],
       base_eq_gains: [-3.0, -1.5, 1.5, -2.0, 0.0, 0.0, -1.5, -1.0, 1.5, 2.0],
-      notes: 'Curva base estimada por tamaño de gabinete plástico portátil (sin potencia RMS certificada ni medición anecoica). Al existir variaciones de fabricación en el modelo HM 805, se recomienda afinar las bandas de 125 Hz y 2 kHz usando el botón A/B o el calibrador de micrófono.'
+      recommendedPlacement: 'free',
+      monoRecommended: false,
+      notchHintsHz: [240, 2100],
+      notes: 'Curva base estimada por tamaño de gabinete plástico portátil (sin potencia RMS certificada ni medición anecoica). Al existir variaciones de fabricación en el modelo HM 805, se recomienda afinar las bandas de 125 Hz y 2 kHz usando el comparador A/B/C o el asistente auditivo.'
+    },
+    {
+      id: 'compact-tv-soundbar',
+      model_name: 'Barra de sonido compacta para TV / escritorio (genérica)',
+      brand: 'Genérica (Categoría Base)',
+      category: 'soundbar',
+      is_generic_category_profile: true,
+      confidence_level: 'estimado',
+      data_source: 'Estimación acústica comunitaria para barras de sonido compactas 2.0 de escritorio o televisor con transductores de rango medio (sin medición anecoica).',
+      claimed_pmpo_label: 'Etiquetas comerciales comunes: 100W–600W PMPO (marketing, ignorado en DSP)',
+      model_aliases: [
+        'Soundbar compacta Bluetooth/AUX (genérica)',
+        'Barra de sonido para TV o monitor 2.0',
+        'Soundbar económica de escritorio USB/AUX'
+      ],
+      specs: {
+        freq_min_hz: 85,
+        freq_max_hz: 17000,
+        impedance_ohms: 4,
+        power_rms_watts: 24,
+        power_peak_watts: 40,
+        sensitivity_db: null,
+        driver_type: '2_way_woofer_tweeter',
+        enclosure_type: 'bass_reflex_plastic'
+      },
+      connections: ['bluetooth', 'aux', 'usb'],
+      channel_mode: 'stereo',
+      recommendedPlacement: 'wall',
+      monoRecommended: false,
+      notchHintsHz: [220, 3200],
+      notes: 'Las barras compactas colocadas debajo del televisor o junto a la pared tienden a reforzar en exceso los 180–250 Hz y a sonar sibilantes cerca de 3.2 kHz. El HPF protector en 81 Hz mantiene limpios los diálogos sin exigir subgraves imposibles.'
+    },
+    {
+      id: 'desktop-2-0-monitors',
+      model_name: 'Monitores de escritorio 2.0 multimedia (genéricos)',
+      brand: 'Genérica (Categoría Base)',
+      category: 'bookshelf',
+      is_generic_category_profile: true,
+      confidence_level: 'estimado',
+      data_source: 'Estimación acústica comunitaria para pares de monitores activos 2.0 compactos de escritorio con woofers de 3 a 4 pulgadas (sin cámara anecoica).',
+      claimed_pmpo_label: 'Etiquetas comerciales comunes: 50W–300W PMPO (marketing, ignorado en DSP)',
+      model_aliases: [
+        'Parlantes 2.0 de escritorio USB/AUX/Bluetooth (genéricos)',
+        'Monitores multimedia económicos para PC',
+        'Bocinas estéreo compactas de escritorio'
+      ],
+      specs: {
+        freq_min_hz: 70,
+        freq_max_hz: 19000,
+        impedance_ohms: 4,
+        power_rms_watts: 20,
+        power_peak_watts: 36,
+        sensitivity_db: null,
+        driver_type: '2_way_woofer_tweeter',
+        enclosure_type: 'bass_reflex_plastic'
+      },
+      connections: ['aux', 'bluetooth', 'usb'],
+      channel_mode: 'stereo',
+      recommendedPlacement: 'free',
+      monoRecommended: false,
+      notchHintsHz: [160, 2800],
+      notes: 'Pensada para escucha cercana en escritorio. Controla el acople acústico en la mesa alrededor de 160–250 Hz, suaviza el cruce agudo en 2.8–4 kHz para evitar fatiga y conserva la separación estéreo L/R natural.'
+    },
+    {
+      id: 'cylindrical-portable-360',
+      model_name: 'Bocina portátil cilíndrica 360° con difusor cónico (genérica)',
+      brand: 'Genérica (Categoría Base)',
+      category: 'compact_portable',
+      is_generic_category_profile: true,
+      confidence_level: 'estimado',
+      data_source: 'Estimación física acústica para bocinas portátiles cilíndricas verticales con radiador pasivo inferior y difusor omnidireccional de 360 grados.',
+      claimed_pmpo_label: 'Etiquetas comerciales comunes: 15W–40W comerciales (ignorado en DSP)',
+      model_aliases: [
+        'Bocina cilíndrica vertical 360 grados (genérica)',
+        'Parlante portátil omnidireccional tipo botella',
+        'Bocina Bluetooth 360 con radiador inferior'
+      ],
+      specs: {
+        freq_min_hz: 95,
+        freq_max_hz: 15000,
+        impedance_ohms: 4,
+        power_rms_watts: 8,
+        power_peak_watts: 14,
+        sensitivity_db: null,
+        driver_type: 'full_range',
+        enclosure_type: 'passive_radiator_compact'
+      },
+      connections: ['bluetooth', 'aux', 'usb', 'microsd'],
+      channel_mode: 'mono',
+      recommendedPlacement: 'outdoor',
+      monoRecommended: true,
+      notchHintsHz: [280, 2400],
+      notes: 'El diseño vertical 360° utiliza comúnmente un único transductor interno (Downmix Mono -3 dB recomendado) y presenta resonancia del tubo plástico entre 250 y 300 Hz más pérdida de agudos por difracción superior.'
     }
   ]);
 
+  // Rejilla perceptual precalculada (60 Hz - 14 kHz, 32 puntos log)
+  const PERCEPTUAL_FREQS_HZ = [];
+  const PERCEPTUAL_WEIGHTS = [];
+  let PERCEPTUAL_WEIGHT_SUM = 0;
+  for (let i = 0; i < 32; i += 1) {
+    const f = 60.0 * Math.pow(14000.0 / 60.0, i / 31.0);
+    const w = 0.65 + 0.55 * Math.exp(-0.5 * Math.pow(Math.log2(f / 1400.0) / 1.45, 2));
+    PERCEPTUAL_FREQS_HZ.push(f);
+    PERCEPTUAL_WEIGHTS.push(w);
+    PERCEPTUAL_WEIGHT_SUM += w;
+  }
+
   function clamp(value, min, max) {
-    return Math.min(max, Math.max(min, value));
+    const num = Number(value);
+    if (!Number.isFinite(num)) return min;
+    return Math.min(max, Math.max(min, num));
   }
 
   function roundToHalfDb(value) {
-    const rounded = Math.round(value * 2) / 2;
+    const num = Number(value);
+    if (!Number.isFinite(num)) return 0;
+    const rounded = Math.round(num * 2) / 2;
     return rounded === 0 ? 0 : rounded;
   }
 
@@ -226,17 +396,163 @@
     return Math.exp(-0.5 * Math.pow(octDist / sigmaOctaves, 2));
   }
 
+  function evalBiquadMagnitudeDb(freq, fs, b0, b1, b2, a1, a2) {
+    const safeFs = Math.max(8000, Number(fs) || DEFAULT_SAMPLE_RATE_HZ);
+    const safeF = clamp(freq, 1, safeFs * 0.499);
+    const w = (2 * Math.PI * safeF) / safeFs;
+    const cos1 = Math.cos(w);
+    const cos2 = Math.cos(2 * w);
+    const sin1 = Math.sin(w);
+    const sin2 = Math.sin(2 * w);
+
+    const numRe = b0 + b1 * cos1 + b2 * cos2;
+    const numIm = -b1 * sin1 - b2 * sin2;
+    const denRe = 1 + a1 * cos1 + a2 * cos2;
+    const denIm = -a1 * sin1 - a2 * sin2;
+
+    const magSq = (numRe * numRe + numIm * numIm) / Math.max(1e-12, denRe * denRe + denIm * denIm);
+    return 10 * Math.log10(Math.max(1e-8, magSq));
+  }
+
+  function evalPeakingDb(freqHz, fc, q, gainDb, fs) {
+    const g = Number(gainDb) || 0;
+    if (Math.abs(g) < 0.005) return 0;
+    const safeFs = Math.max(8000, Number(fs) || DEFAULT_SAMPLE_RATE_HZ);
+    const safeFc = clamp(fc, 10, safeFs * 0.48);
+    const safeQ = clamp(q || EQ_FILTER_Q, 0.1, 25);
+    const A = Math.pow(10, clamp(g, -30, 30) / 40);
+    const w0 = (2 * Math.PI * safeFc) / safeFs;
+    const cosW0 = Math.cos(w0);
+    const alpha = Math.sin(w0) / (2 * safeQ);
+    const b0 = 1 + alpha * A;
+    const b1 = -2 * cosW0;
+    const b2 = 1 - alpha * A;
+    const a0 = Math.max(1e-9, 1 + alpha / A);
+    const a1 = -2 * cosW0;
+    const a2 = 1 - alpha / A;
+    return evalBiquadMagnitudeDb(freqHz, safeFs, b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0);
+  }
+
+  function evalShelfDb(freqHz, fc, s, gainDb, shelfType, fs) {
+    const g = Number(gainDb) || 0;
+    if (Math.abs(g) < 0.005) return 0;
+    const safeFs = Math.max(8000, Number(fs) || DEFAULT_SAMPLE_RATE_HZ);
+    const safeFc = clamp(fc, 15, safeFs * 0.48);
+    const safeS = clamp(s || 0.7071, 0.2, 2.0);
+    const A = Math.pow(10, clamp(g, -30, 30) / 40);
+    const w0 = (2 * Math.PI * safeFc) / safeFs;
+    const cosW0 = Math.cos(w0);
+    const sinW0 = Math.sin(w0);
+    const sqrtTerm = Math.max(0.01, (A + 1 / A) * (1 / safeS - 1) + 2);
+    const alpha = (sinW0 / 2) * Math.sqrt(sqrtTerm);
+    const twoSqrtAAlpha = 2 * Math.sqrt(A) * alpha;
+
+    let b0, b1, b2, a0, a1, a2;
+    if (shelfType === 'low') {
+      b0 = A * ((A + 1) - (A - 1) * cosW0 + twoSqrtAAlpha);
+      b1 = 2 * A * ((A - 1) - (A + 1) * cosW0);
+      b2 = A * ((A + 1) - (A - 1) * cosW0 - twoSqrtAAlpha);
+      a0 = Math.max(1e-9, (A + 1) + (A - 1) * cosW0 + twoSqrtAAlpha);
+      a1 = -2 * ((A - 1) + (A + 1) * cosW0);
+      a2 = (A + 1) + (A - 1) * cosW0 - twoSqrtAAlpha;
+    } else {
+      b0 = A * ((A + 1) + (A - 1) * cosW0 + twoSqrtAAlpha);
+      b1 = -2 * A * ((A - 1) + (A + 1) * cosW0);
+      b2 = A * ((A + 1) + (A - 1) * cosW0 - twoSqrtAAlpha);
+      a0 = Math.max(1e-9, (A + 1) - (A - 1) * cosW0 + twoSqrtAAlpha);
+      a1 = 2 * ((A - 1) - (A + 1) * cosW0);
+      a2 = (A + 1) - (A - 1) * cosW0 - twoSqrtAAlpha;
+    }
+    return evalBiquadMagnitudeDb(freqHz, safeFs, b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0);
+  }
+
+  /**
+   * Valida hasta MAX_NOTCH_FILTERS filtros notch (-12 a 0 dB, Q 1..16).
+   */
+  function normalizeNotchFilters(notchFilters, fMax) {
+    if (!Array.isArray(notchFilters)) {
+      return [];
+    }
+    const upperFc = clamp(Number(fMax) || 16000, 400, 16000);
+    const cleaned = [];
+    for (const item of notchFilters) {
+      if (!item || typeof item !== 'object') continue;
+      if (item.enabled === false) continue;
+      const rawFc = Number(item.fc !== undefined ? item.fc : item.freq_hz);
+      const fc = clamp(Number.isFinite(rawFc) ? rawFc : 0, 30, upperFc);
+      const rawGain = item.gainDb !== undefined ? item.gainDb : item.gain_db;
+      const gainDb = roundToHalfDb(clamp(Number.isFinite(Number(rawGain)) ? Number(rawGain) : -4.0, -12.0, 0.0));
+      const qVal = Number(clamp(Number.isFinite(Number(item.q)) ? Number(item.q) : 6.0, 1.0, 16.0).toFixed(2));
+      if (Math.abs(gainDb) < 0.05) continue;
+      cleaned.push({
+        fc: Number(fc.toFixed(1)),
+        gainDb,
+        gain_db: gainDb,
+        q: qVal
+      });
+      if (cleaned.length >= MAX_NOTCH_FILTERS) break;
+    }
+    return cleaned;
+  }
+
+  /**
+   * Downmix estéreo a mono seguro (-3.01 dB / 0.7071).
+   */
+  function downmixStereoToMonoSample(left, right) {
+    return ((Number(left) || 0) + (Number(right) || 0)) * MONO_SUM_GAIN;
+  }
+
+  /**
+   * Calcula la matriz de enrutamiento L/R segura (ganancia <= 1.0 por canal).
+   */
+  function computeChannelRouting(input) {
+    const opts = input || {};
+    let bal = clamp(Number(opts.balanceLr !== undefined ? opts.balanceLr : opts.balance_lr) || 0, -1, 1);
+    if (Math.abs(bal) < 0.01) bal = 0;
+
+    const leftTrim = bal <= 0 ? 1.0 : Math.max(0.0, 1.0 - bal);
+    const rightTrim = bal >= 0 ? 1.0 : Math.max(0.0, 1.0 + bal);
+
+    const invertPolarity = Boolean(opts.invertPolarity !== undefined ? opts.invertPolarity : opts.invert_polarity);
+    const invL = Boolean(opts.invertLeft !== undefined ? opts.invertLeft : opts.invert_left) ^ invertPolarity;
+    const invR = Boolean(opts.invertRight !== undefined ? opts.invertRight : opts.invert_right) ^ invertPolarity;
+
+    const monoMode = Boolean(opts.monoMode !== undefined ? opts.monoMode : opts.mono_mode);
+    const swapLr = Boolean(opts.swapLr !== undefined ? opts.swapLr : opts.swap_lr);
+
+    return {
+      monoMode,
+      mono_mode: monoMode,
+      monoSumGain: MONO_SUM_GAIN,
+      balanceLr: Number(bal.toFixed(3)),
+      balance_lr: Number(bal.toFixed(3)),
+      swapLr,
+      swap_lr: swapLr,
+      invertLeft: invL,
+      invertRight: invR,
+      invertPolarity,
+      leftGain: Number(leftTrim.toFixed(6)),
+      rightGain: Number(rightTrim.toFixed(6)),
+      polarityLeft: invL ? -1.0 : 1.0,
+      polarityRight: invR ? -1.0 : 1.0
+    };
+  }
+
   /**
    * Calcula la curva DSP completa a partir de las especificaciones físicas de la bocina,
-   * el preset activo, ajustes manuales, calibración y efectos seguros (Bajos, Claridad Vocal, Nivelador).
+   * el preset activo, ajustes manuales, calibración, posición acústica, filtros notch y efectos seguros.
    */
   function calculateDspProfile(speaker, options) {
     const opts = options || {};
-    const specs = (speaker && speaker.specs) ? speaker.specs : EMBEDDED_SPEAKERS[0].specs;
+    const spk = speaker && typeof speaker === 'object' ? speaker : EMBEDDED_SPEAKERS[0];
+    const specs = (spk && spk.specs) ? spk.specs : EMBEDDED_SPEAKERS[0].specs;
 
-    const fMin = clamp(Number(specs.freq_min_hz) || 100, 30, 300);
-    const fMax = clamp(Number(specs.freq_max_hz) || 14000, 8000, 24000);
-    const pRms = clamp(Number(specs.power_rms_watts) || 6, 1, 500);
+    const rawFMin = Number(specs.freq_min_hz);
+    const rawFMax = Number(specs.freq_max_hz);
+    const rawPRms = Number(specs.power_rms_watts);
+    const fMin = clamp(Number.isFinite(rawFMin) && rawFMin > 0 ? rawFMin : 100, 30, 300);
+    const fMax = clamp(Number.isFinite(rawFMax) && rawFMax > 0 ? rawFMax : 14000, 8000, 24000);
+    const pRms = clamp(Number.isFinite(rawPRms) && rawPRms > 0 ? rawPRms : 6, 1, 500);
     const driverType = specs.driver_type || 'full_range';
     const enclosureType = specs.enclosure_type || 'passive_radiator_compact';
 
@@ -311,9 +627,9 @@
     rawBase[idx16k] += (fMax >= 16000) ? 1.0 : 0.0;
 
     // 7a. Curva base redondeada a 0.5 dB (usa base_eq_gains validada si el perfil la declara)
-    const hasCustomBaseEq = speaker && Array.isArray(speaker.base_eq_gains) && speaker.base_eq_gains.length === ISO_BANDS_HZ.length;
+    const hasCustomBaseEq = spk && Array.isArray(spk.base_eq_gains) && spk.base_eq_gains.length === ISO_BANDS_HZ.length;
     const baseGains = hasCustomBaseEq
-      ? speaker.base_eq_gains.map((g) => clamp(roundToHalfDb(Number(g) || 0), -5.0, 4.5))
+      ? spk.base_eq_gains.map((g) => clamp(roundToHalfDb(Number(g) || 0), -5.0, 4.5))
       : rawBase.map((g) => clamp(roundToHalfDb(g), -12, 12));
 
     const userOffsets = Array.isArray(opts.userOffsetsDb) && opts.userOffsetsDb.length === 10
@@ -329,22 +645,18 @@
       return clamp(roundToHalfDb(combined), -12, 12);
     });
 
-    // 8. Efectos DSP seguros
-    // 8a. Refuerzo de Bajos Seguro: centrado en ~1.35 * fMin entre [80, 160] Hz, 0 a +6.0 dB
+    // 8. Efectos DSP seguros + Compensación de Posición Acústica (Boundary Gain) + Notch
     const bassBoostPct = clamp(Number(opts.bassBoostPct) || 0, 0, 100);
     const safeBassHz = Math.round(clamp(1.35 * fMin, 80, 160));
     const safeBassGainDb = roundToHalfDb((bassBoostPct / 100) * 6.0);
 
-    // 8b. Claridad Vocal: refuerzo entre 1 kHz y 3 kHz (0 a +4.5 dB) + limpieza en 250 Hz (-1.5 dB)
     const vocalClarityPct = clamp(Number(opts.vocalClarityPct) || 0, 0, 100);
     const vocalClarityBoostDb = roundToHalfDb((vocalClarityPct / 100) * 4.5);
     const vocalClarityCutDb = roundToHalfDb(-(vocalClarityPct / 100) * 1.5);
 
-    // 8c. Volumen Inteligente / Nivelador: makeup controlado 0 a +5.0 dB (antes del limitador)
     const safeLoudnessPct = clamp(Number(opts.safeLoudnessPct) || 0, 0, 100);
     const safeLoudnessGainDb = roundToHalfDb((safeLoudnessPct / 100) * 5.0);
 
-    // 8d. Graves Psicoacústicos (síntesis de 2.º y 3.er armónico en 110–280 Hz fuera del hilo principal)
     const psychoBassPct = clamp(Number(opts.psychoBassPct) || 0, 0, 100);
     const psychoBassMix = Number(((psychoBassPct / 100) * 0.52).toFixed(3));
     const psychoBassLowHz = Math.max(50, Math.min(68, Math.round(fMin * 0.56)));
@@ -353,11 +665,19 @@
       ? roundToHalfDb((psychoBassPct / 100) * 3.0)
       : 0;
 
-    // Tono fino opcional (shelves legacy para compatibilidad con perfiles guardados)
     const bassShelfDb = clamp(Number(opts.bassDb) || 0, -6, 6);
     const trebleShelfDb = clamp(Number(opts.trebleDb) || 0, -6, 6);
 
-    // Contribución combinada por banda (usada para cálculo preciso de headroom y exportadores de PC)
+    const placementKey = PLACEMENT_MODES[opts.placementMode] ? opts.placementMode : 'free';
+    const placementCfg = PLACEMENT_MODES[placementKey];
+    const placementGainDb = placementCfg.gainDb;
+    const placementFreqHz = placementKey === 'outdoor'
+      ? Math.round(clamp(1.45 * fMin, Math.max(85, hpfHz), 240))
+      : placementCfg.freqHz;
+
+    const cleanNotches = normalizeNotchFilters(opts.notchFilters, fMax);
+
+    // Contribución combinada por banda
     const effectBandOffsets = ISO_BANDS_HZ.map((freq) => {
       let delta = 0;
       if (safeBassGainDb > 0 && freq >= Math.max(60, hpfHz * 0.8)) {
@@ -367,31 +687,56 @@
         delta += vocalClarityCutDb * bellWeight(freq, 250, 0.45);
         delta += vocalClarityBoostDb * bellWeight(freq, 1750, 0.72);
       }
+      if (placementKey === 'wall' || placementKey === 'corner') {
+        delta += evalShelfDb(freq, placementFreqHz, 0.7071, placementGainDb, 'low', DEFAULT_SAMPLE_RATE_HZ);
+      } else if (placementKey === 'outdoor' && freq >= Math.max(70, hpfHz * 0.85)) {
+        delta += placementGainDb * bellWeight(freq, placementFreqHz, 0.60);
+      }
+      for (const nf of cleanNotches) {
+        delta += evalPeakingDb(freq, nf.fc, nf.q, nf.gainDb, DEFAULT_SAMPLE_RATE_HZ);
+      }
       return roundToHalfDb(delta);
     });
 
     const combinedGains = finalGains.map((g, i) => clamp(roundToHalfDb(g + effectBandOffsets[i]), -12, 12));
 
-    // 9. Pre-Ganancia segura anti-clipping (incluye Safe Bass Boost, Graves Psicoacústicos, Claridad Vocal y shelves)
+    // 9. Pre-Ganancia segura anti-clipping
     let maxBandBoost = Math.max(0, ...finalGains);
+    const outdoorBoostDb = placementKey === 'outdoor' ? placementGainDb : 0;
     if (
       safeBassGainDb > 0 ||
       vocalClarityBoostDb > 0 ||
       psychoBassHeadroomDb > 0 ||
       bassShelfDb > 0 ||
-      trebleShelfDb > 0
+      trebleShelfDb > 0 ||
+      outdoorBoostDb > 0
     ) {
-      let peakAtSafeBass = safeBassGainDb;
       let nearestIdx = 0;
       let minBassDist = Infinity;
+      let nearestOutdoorIdx = 0;
+      let minOutdoorDist = Infinity;
       ISO_BANDS_HZ.forEach((f, idx) => {
         const d = Math.abs(f - safeBassHz);
         if (d < minBassDist) {
           minBassDist = d;
           nearestIdx = idx;
         }
+        const doDist = Math.abs(f - placementFreqHz);
+        if (doDist < minOutdoorDist) {
+          minOutdoorDist = doDist;
+          nearestOutdoorIdx = idx;
+        }
       });
-      peakAtSafeBass += Math.max(0, finalGains[nearestIdx] || 0) + Math.max(0, bassShelfDb);
+
+      const peakAtSafeBass =
+        safeBassGainDb +
+        Math.max(0, finalGains[nearestIdx] || 0) +
+        Math.max(0, bassShelfDb) +
+        outdoorBoostDb;
+
+      const peakAtOutdoor = outdoorBoostDb > 0
+        ? outdoorBoostDb + Math.max(0, finalGains[nearestOutdoorIdx] || 0) + Math.max(0, bassShelfDb)
+        : 0;
 
       const peakAtPsychoBass = psychoBassHeadroomDb > 0
         ? psychoBassHeadroomDb + Math.max(0, combinedGains[2] || 0, combinedGains[3] || 0)
@@ -404,6 +749,7 @@
         maxBandBoost,
         ...combinedGains,
         peakAtSafeBass,
+        peakAtOutdoor,
         peakAtPsychoBass,
         peakAtVocal,
         peakAtShelfLow,
@@ -441,6 +787,16 @@
       kneeDb: 0
     };
 
+    const monoRecommended = Boolean(spk && (spk.monoRecommended || spk.channel_mode === 'mono'));
+    const routing = computeChannelRouting({
+      monoMode: Boolean(opts.monoMode),
+      balanceLr: opts.balanceLr,
+      swapLr: opts.swapLr,
+      invertLeft: opts.invertLeft,
+      invertRight: opts.invertRight,
+      invertPolarity: opts.invertPolarity
+    });
+
     return {
       bandsHz: ISO_BANDS_HZ,
       qFactor: EQ_FILTER_Q,
@@ -453,6 +809,18 @@
       finalGains,
       combinedGains,
       effectBandOffsets,
+      placement: {
+        id: placementKey,
+        label: placementCfg.label,
+        shortLabel: placementCfg.shortLabel,
+        kind: placementCfg.kind,
+        freqHz: placementFreqHz,
+        gainDb: placementGainDb
+      },
+      notchFilters: cleanNotches,
+      monoRecommended,
+      recommendedPlacement: String((spk && spk.recommendedPlacement) || 'free'),
+      routing,
       effects: {
         bassBoostPct,
         safeBassHz,
@@ -479,6 +847,145 @@
   }
 
   /**
+   * Evalúa la magnitud combinada (en dB) analítica de toda la cadena de filtros sobre freqsHz.
+   */
+  function evaluateCombinedResponseDb(freqsHz, dsp, options) {
+    const opts = options || {};
+    const hpfOn = opts.hpfEnabled !== false;
+    const sampleRate = Number(opts.fs) || DEFAULT_SAMPLE_RATE_HZ;
+    const bassShelfDb = Number(opts.bassDb) || 0;
+    const trebleShelfDb = Number(opts.trebleDb) || 0;
+    const bands = (dsp && dsp.bandsHz) || ISO_BANDS_HZ;
+    const gains = (dsp && dsp.finalGains) || [];
+    const fx = (dsp && dsp.effects) || {};
+    const placement = (dsp && dsp.placement) || {};
+    const notches = normalizeNotchFilters(dsp && dsp.notchFilters, sampleRate * 0.45);
+    const out = [];
+
+    for (let i = 0; i < freqsHz.length; i += 1) {
+      const f = Math.max(1, Number(freqsHz[i]) || 20);
+      let db = 0;
+
+      if (hpfOn && dsp && dsp.hpfHz > 10) {
+        const ratio = dsp.hpfHz / f;
+        const magSq = 1 / (1 + Math.pow(ratio, 8));
+        db += 10 * Math.log10(Math.max(1e-8, magSq));
+      }
+
+      for (let b = 0; b < bands.length; b += 1) {
+        const gainDb = gains[b] || 0;
+        if (Math.abs(gainDb) > 0.01) {
+          db += evalPeakingDb(f, bands[b], (dsp && dsp.qFactor) || EQ_FILTER_Q, gainDb, sampleRate);
+        }
+      }
+
+      if (fx.safeBassGainDb && Math.abs(fx.safeBassGainDb) > 0.01) {
+        const effectiveBassFc = Math.max(Number(fx.safeBassHz) || 135, 85, hpfOn && dsp ? dsp.hpfHz : 0);
+        db += evalPeakingDb(f, effectiveBassFc, 1.05, fx.safeBassGainDb, sampleRate);
+      }
+      if (fx.vocalClarityCutDb && Math.abs(fx.vocalClarityCutDb) > 0.01) {
+        db += evalPeakingDb(f, 250, 1.4, fx.vocalClarityCutDb, sampleRate);
+      }
+      if (fx.vocalClarityBoostDb && Math.abs(fx.vocalClarityBoostDb) > 0.01) {
+        db += evalPeakingDb(f, 1750, 0.85, fx.vocalClarityBoostDb, sampleRate);
+      }
+
+      if (Math.abs(bassShelfDb) > 0.01) {
+        db += evalShelfDb(f, 140, 0.7071, bassShelfDb, 'low', sampleRate);
+      }
+      if (Math.abs(trebleShelfDb) > 0.01) {
+        db += evalShelfDb(f, 6000, 0.7071, trebleShelfDb, 'high', sampleRate);
+      }
+
+      if (placement.kind === 'low_shelf' && Math.abs(placement.gainDb || 0) >= 0.01) {
+        db += evalShelfDb(f, placement.freqHz || 180, 0.7071, placement.gainDb, 'low', sampleRate);
+      } else if (placement.kind === 'safe_boost' && Math.abs(placement.gainDb || 0) >= 0.01) {
+        const safeOutFc = Math.max(Number(placement.freqHz) || 180, 85, hpfOn && dsp ? dsp.hpfHz : 0);
+        db += evalPeakingDb(f, safeOutFc, 1.05, placement.gainDb, sampleRate);
+      }
+
+      for (const nf of notches) {
+        db += evalPeakingDb(f, nf.fc, nf.q, nf.gainDb, sampleRate);
+      }
+
+      out.push(Math.max(-80, db));
+    }
+
+    return out;
+  }
+
+  /**
+   * Estima la sonoridad RMS perceptual (dB) de una configuración DSP respecto a 0 dB plano.
+   */
+  function estimatePerceivedLoudnessDb(dsp, options) {
+    if (!dsp || typeof dsp !== 'object' || Object.keys(dsp).length === 0) {
+      return 0.0;
+    }
+    const opts = options || {};
+    const preDb = Number(dsp.preGainDb ?? dsp.pre_gain_db ?? 0) || 0;
+    const comp = dsp.compressor || {};
+    const makeupDb = comp.enabled
+      ? (Number(comp.makeupDb ?? comp.makeup_db ?? 0) || 0) * 0.45
+      : 0;
+
+    const respDb = evaluateCombinedResponseDb(PERCEPTUAL_FREQS_HZ, dsp, opts);
+    let energySum = 0;
+    for (let i = 0; i < respDb.length; i += 1) {
+      const linSq = Math.pow(10, clamp(respDb[i], -48, 24) / 10);
+      energySum += PERCEPTUAL_WEIGHTS[i] * linSq;
+    }
+    const avgEnergy = Math.max(1e-6, energySum / PERCEPTUAL_WEIGHT_SUM);
+    const eqRmsDb = 10 * Math.log10(avgEnergy);
+    return Number(clamp(preDb + makeupDb + eqRmsDb, -24, 12).toFixed(2));
+  }
+
+  /**
+   * Calcula atenuaciones seguras (<= 0.0 dB) por memoria (Slot A, Slot B, Original/Bypass)
+   * para igualar exactamente el volumen perceptual sin introducir clipping digital.
+   */
+  function computeLoudnessMatchedTrims(slots, fs) {
+    if (!slots || typeof slots !== 'object') {
+      return {};
+    }
+    const keys = Object.keys(slots);
+    if (keys.length === 0) return {};
+
+    const loudnessMap = {};
+    for (const slotKey of keys) {
+      const cfg = slots[slotKey];
+      if (!cfg || cfg.bypassed) {
+        loudnessMap[slotKey] = 0.0;
+        continue;
+      }
+      const dsp = cfg.dsp !== undefined ? cfg.dsp : cfg;
+      loudnessMap[slotKey] = estimatePerceivedLoudnessDb(dsp, {
+        hpfEnabled: cfg.hpfEnabled !== false && cfg.hpf_enabled !== false,
+        bassDb: Number(cfg.bassDb ?? cfg.bass_db ?? 0) || 0,
+        trebleDb: Number(cfg.trebleDb ?? cfg.treble_db ?? 0) || 0,
+        fs
+      });
+    }
+
+    const targetLoudness = Math.min(...Object.values(loudnessMap));
+    const trims = {};
+    for (const slotKey of keys) {
+      let trimDb = Number(clamp(targetLoudness - loudnessMap[slotKey], -18.0, 0.0).toFixed(2));
+      if (Math.abs(trimDb) < 0.05) trimDb = 0.0;
+      trims[slotKey] = trimDb;
+    }
+    return trims;
+  }
+
+  function computeLoudnessMatchedLinear(slots, fs) {
+    const trims = computeLoudnessMatchedTrims(slots, fs);
+    const out = {};
+    for (const key of Object.keys(trims)) {
+      out[key] = Number(Math.pow(10, trims[key] / 20).toFixed(6));
+    }
+    return out;
+  }
+
+  /**
    * Compara el perfil DSP activo (A) frente a un segundo perfil de bocina (B)
    * devolviendo diferencias exactas en HPF (Hz), Pre-Ganancia (dB) y diferencia tonal dominante.
    */
@@ -488,7 +995,8 @@
     }
     const opts = options || {};
     const compareDsp = calculateDspProfile(compareSpeaker, {
-      presetId: opts.presetId || activeDsp.presetId || 'flat_target'
+      presetId: opts.presetId || activeDsp.presetId || 'flat_target',
+      placementMode: opts.placementMode || (activeDsp.placement && activeDsp.placement.id) || 'free'
     });
 
     const hpfDiffHz = Math.round(activeDsp.hpfHz - compareDsp.hpfHz);
@@ -543,6 +1051,12 @@
       tonalSummary = `${bandPhrase} ${hpfPhrase}`;
     }
 
+    const loudnessMatchedTrimsDb = computeLoudnessMatchedTrims({
+      A: { dsp: activeDsp },
+      B: { dsp: compareDsp },
+      bypass: null
+    });
+
     return {
       compareSpeaker,
       compareDsp,
@@ -552,7 +1066,8 @@
       dominantDeltaDb,
       hpfText,
       preGainText,
-      tonalSummary
+      tonalSummary,
+      loudnessMatchedTrimsDb
     };
   }
 
@@ -655,6 +1170,9 @@
       connections: Array.isArray(speaker.connections) && speaker.connections.length > 0
         ? speaker.connections
         : ['bluetooth'],
+      recommendedPlacement: speaker.recommendedPlacement || 'free',
+      monoRecommended: Boolean(speaker.monoRecommended),
+      notchHintsHz: Array.isArray(speaker.notchHintsHz) ? speaker.notchHintsHz : [],
       notes: speaker.notes || ''
     };
 
@@ -671,12 +1189,24 @@
   const api = {
     ISO_BANDS_HZ,
     EQ_FILTER_Q,
+    MONO_SUM_GAIN,
+    MAX_NOTCH_FILTERS,
+    DEFAULT_SAMPLE_RATE_HZ,
     ENCLOSURE_HPF_FACTOR,
+    PLACEMENT_ORDER,
+    PLACEMENT_MODES,
     USE_PRESETS,
     EMBEDDED_SPEAKERS,
     clamp,
     roundToHalfDb,
+    normalizeNotchFilters,
+    downmixStereoToMonoSample,
+    computeChannelRouting,
     calculateDspProfile,
+    evaluateCombinedResponseDb,
+    estimatePerceivedLoudnessDb,
+    computeLoudnessMatchedTrims,
+    computeLoudnessMatchedLinear,
     compareDspProfiles,
     searchSpeakers,
     validateManualSpeakerInput,

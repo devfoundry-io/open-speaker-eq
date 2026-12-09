@@ -34,7 +34,10 @@ object BackupManager {
         val hpfEnabled: Boolean,
         val limiterEnabled: Boolean,
         val adaptiveLoudnessEnabled: Boolean,
-        val globalModeEnabled: Boolean
+        val globalModeEnabled: Boolean,
+        val placementMode: String = "free",
+        val notchFilters: List<EqCalculator.NotchFilter> = emptyList(),
+        val loudnessMatchEnabled: Boolean = true
     )
 
     data class ImportResult(
@@ -79,7 +82,7 @@ object BackupManager {
             val btBindings = loadBluetoothBindings(context)
 
             val root = JSONObject().apply {
-                put("schema_version", "1.0.0")
+                put("schema_version", "2.0.0")
                 put("app", "OpenSpeaker EQ")
                 put("platform", "android")
                 put("exported_at", Instant.now().toString())
@@ -96,6 +99,17 @@ object BackupManager {
                     put("limiter_enabled", state.limiterEnabled)
                     put("adaptive_loudness_enabled", state.adaptiveLoudnessEnabled)
                     put("global_mode_enabled", state.globalModeEnabled)
+                    put("placement_mode", state.placementMode)
+                    put("loudness_match_enabled", state.loudnessMatchEnabled)
+                    put("notch_filters", JSONArray().apply {
+                        state.notchFilters.forEach { nf ->
+                            put(JSONObject().apply {
+                                put("fc", nf.fc)
+                                put("gainDb", nf.gainDb)
+                                put("q", nf.q)
+                            })
+                        }
+                    })
                 })
                 put("bluetooth_bindings", JSONObject().apply {
                     btBindings.forEach { (deviceName, speakerId) -> put(deviceName, speakerId) }
@@ -171,6 +185,23 @@ object BackupManager {
             // 3. Estado DSP opcional
             val dspObj = root.optJSONObject("dsp_settings")
             val importedDsp = if (dspObj != null) {
+                val notchArr = dspObj.optJSONArray("notch_filters")
+                val importedNotches = mutableListOf<EqCalculator.NotchFilter>()
+                if (notchArr != null) {
+                    for (i in 0 until notchArr.length()) {
+                        val nObj = notchArr.optJSONObject(i) ?: continue
+                        val fc = nObj.optDouble("fc", nObj.optDouble("freq_hz", Double.NaN))
+                        if (!fc.isNaN()) {
+                            importedNotches.add(
+                                EqCalculator.NotchFilter(
+                                    fc = fc,
+                                    gainDb = nObj.optDouble("gainDb", nObj.optDouble("gain_db", -4.0)),
+                                    q = nObj.optDouble("q", 6.0)
+                                )
+                            )
+                        }
+                    }
+                }
                 DspBackupState(
                     activeSpeakerId = root.optString("active_speaker_id", ""),
                     presetId = dspObj.optString("preset_id", EqCalculator.UsePreset.FLAT_TARGET.id),
@@ -183,7 +214,10 @@ object BackupManager {
                     hpfEnabled = dspObj.optBoolean("hpf_enabled", true),
                     limiterEnabled = dspObj.optBoolean("limiter_enabled", true),
                     adaptiveLoudnessEnabled = dspObj.optBoolean("adaptive_loudness_enabled", false),
-                    globalModeEnabled = dspObj.optBoolean("global_mode_enabled", false)
+                    globalModeEnabled = dspObj.optBoolean("global_mode_enabled", false),
+                    placementMode = dspObj.optString("placement_mode", "free"),
+                    notchFilters = EqCalculator.normalizeNotchFilters(importedNotches),
+                    loudnessMatchEnabled = dspObj.optBoolean("loudness_match_enabled", true)
                 )
             } else {
                 null
@@ -249,6 +283,16 @@ object BackupManager {
             enclosureType = specsObj.optString("enclosure_type", "passive_radiator_compact")
         )
 
+        val notchHints = mutableListOf<Double>()
+        val hintsArr = obj.optJSONArray("notchHintsHz")
+        if (hintsArr != null) {
+            for (i in 0 until hintsArr.length()) {
+                val hz = hintsArr.optDouble(i, Double.NaN)
+                if (!hz.isNaN() && hz in 30.0..16000.0) notchHints.add(hz)
+            }
+        }
+        val channelMode = if (obj.isNull("channel_mode")) null else obj.optString("channel_mode").ifBlank { null }
+
         return EqCalculator.SpeakerProfile(
             id = id,
             modelName = modelName,
@@ -260,9 +304,12 @@ object BackupManager {
             aliases = aliases,
             notes = obj.optString("notes", ""),
             specs = specs,
-            channelMode = if (obj.isNull("channel_mode")) null else obj.optString("channel_mode").ifBlank { null },
+            channelMode = channelMode,
             bluetoothKeywords = btKeywords,
-            baseEqGains = baseGains
+            baseEqGains = baseGains,
+            recommendedPlacement = obj.optString("recommendedPlacement", "free").ifBlank { "free" },
+            monoRecommended = obj.optBoolean("monoRecommended", channelMode == "mono"),
+            notchHintsHz = notchHints
         )
     }
 
@@ -287,6 +334,9 @@ object BackupManager {
             if (spk.channelMode != null) put("channel_mode", spk.channelMode)
             if (spk.bluetoothKeywords.isNotEmpty()) put("bluetooth_keywords", JSONArray(spk.bluetoothKeywords))
             if (spk.baseEqGains != null) put("base_eq_gains", doubleArrayToJson(spk.baseEqGains))
+            put("recommendedPlacement", spk.recommendedPlacement)
+            put("monoRecommended", spk.monoRecommended)
+            if (spk.notchHintsHz.isNotEmpty()) put("notchHintsHz", JSONArray(spk.notchHintsHz))
             put("notes", spk.notes)
         }
     }

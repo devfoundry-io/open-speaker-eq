@@ -3,6 +3,7 @@ package com.openspeakereq.dsp
 import android.media.audiofx.DynamicsProcessing
 import android.media.audiofx.Virtualizer
 import android.util.Log
+import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.log2
 import kotlin.math.max
@@ -12,13 +13,13 @@ import kotlin.math.round
 
 /**
  * SpeakerEqEngine.kt
- * Motor DSP Dual-Stage nativo para Android 9 a 17 (API 28+) basado en DynamicsProcessing.
+ * Motor DSP Dual-Stage v2.0 nativo para Android 9 a 17 (API 28+) basado en DynamicsProcessing.
  *
  * Cadena de procesamiento estrictamente separada:
- *   InputGain (Pre-Ganancia global que suma PreEQ + PostEQ para 0 clipping digital)
+ *   InputGain (Pre-Ganancia global + trim de Loudness-Match para 0 clipping digital)
  *   -> PreEQ (12 bandas): 2 bandas sub-HPF progresivo en fMin + 10 bandas base de hardware + Safe Bass
- *   -> MBC (3 bandas): Volumen Inteligente / Nivelador (<= +6.0 dB) y control de picos en graves
- *   -> PostEQ (10 bandas): Presets rápidos + offsets personales + mic + Claridad Vocal + Loudness Adaptativo
+ *   -> MBC (3 bandas): Volumen Inteligente / Nivelador (<= +6.0 dB), compresión Modo Noche y control de picos
+ *   -> PostEQ (10 bandas): Presets rápidos + offsets personales + mic + Posición Acústica + Notch + Claridad + Loudness Adaptativo
  *   -> Limiter nativo (ratio 20:1, attack 3 ms, release 150 ms)
  *   + Expansor Estéreo opcional (Virtualizer envuelto en try/catch)
  */
@@ -38,6 +39,7 @@ class SpeakerEqEngine(private val audioSessionId: Int) {
     private var hpfEnabled: Boolean = true
     private var limiterEnabled: Boolean = true
     private var stereoWidthPct: Int = 100
+    private var loudnessTrimDb: Float = 0.0f
 
     fun initialize(): Boolean = synchronized(lock) {
         if (released) return false
@@ -46,20 +48,20 @@ class SpeakerEqEngine(private val audioSessionId: Int) {
         val dpReady = try {
             val config = DynamicsProcessing.Config.Builder(
                 DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION,
-                2,    // Estéreo (L y R)
-                true, // preEqInUse: 2 sub-HPF + 10 corrección física bocina
+                2,
+                true,
                 PRE_EQ_BAND_COUNT,
-                true, // mbcInUse: nivelador + control picos graves
+                true,
                 MBC_BAND_COUNT,
-                true, // postEqInUse: usuario + presets + claridad + loudness adaptativo
+                true,
                 POST_EQ_BAND_COUNT,
-                true  // limiterInUse
+                true
             )
                 .setPreferredFrameDuration(10.0f)
                 .build()
 
             dynamicsProcessing = DynamicsProcessing(0, audioSessionId, config).apply {
-                enabled = !bypassed
+                enabled = !bypassed || loudnessTrimDb < -0.05f
             }
             true
         } catch (ex: Exception) {
@@ -122,6 +124,11 @@ class SpeakerEqEngine(private val audioSessionId: Int) {
         applyStereoWidthLocked()
     }
 
+    fun setLoudnessTrimDb(trimDb: Float) = synchronized(lock) {
+        loudnessTrimDb = trimDb.coerceIn(-18.0f, 0.0f)
+        currentProfile?.let { applyProfileLocked(it) }
+    }
+
     fun release() = synchronized(lock) {
         released = true
         try {
@@ -147,11 +154,9 @@ class SpeakerEqEngine(private val audioSessionId: Int) {
         try {
             val hpf = profile.hpfHz.toDouble().coerceIn(30.0, 300.0)
             val preEqActive = !bypassed
-            val preEqHardware10 = DoubleArray(10)
             val preEqFinal12 = DoubleArray(PRE_EQ_BAND_COUNT)
             val postEqFinal10 = DoubleArray(POST_EQ_BAND_COUNT)
 
-            // 1. PreEQ (12 bandas): 2 bandas sub-HPF + 10 bandas hardware + Safe Bass centrado en 1.35 * fMin
             preEqFinal12[0] = if (hpfEnabled && !bypassed) -24.0 else 0.0
             preEqFinal12[1] = if (hpfEnabled && !bypassed) -18.0 else 0.0
 
@@ -166,7 +171,6 @@ class SpeakerEqEngine(private val audioSessionId: Int) {
                     0.0
                 }
                 val basePlusSafeBass = clampHalfDb(profile.baseGains[i] + safeBassDelta, -12.0, 12.0)
-                preEqHardware10[i] = basePlusSafeBass
 
                 val withHpf = if (hpfEnabled && freq < hpf) {
                     val hpfTarget = -6.0 * (log2(hpf / freq) + 1.0)
@@ -176,7 +180,7 @@ class SpeakerEqEngine(private val audioSessionId: Int) {
                 }
                 preEqFinal12[i + 2] = if (bypassed) 0.0 else withHpf
 
-                // 2. PostEQ (10 bandas): presets + usuario + mic + claridad vocal + Loudness Adaptativo
+                // PostEQ (10 bandas): presets + usuario + mic + claridad + colocación + notch + Loudness Adaptativo
                 val userAndFxOnly = profile.combinedGains[i] - basePlusSafeBass
                 val rawPost = userAndFxOnly + adaptiveLoudnessOffsets[i]
                 val protectedPost = if (hpfEnabled && freq < hpf * 0.85) {
@@ -187,7 +191,7 @@ class SpeakerEqEngine(private val audioSessionId: Int) {
                 postEqFinal10[i] = if (bypassed) 0.0 else clampHalfDb(protectedPost, -12.0, 12.0)
             }
 
-            // 3. Pre-Ganancia global segura: suma real PreEQ + PostEQ para evitar clipping digital
+            // Pre-Ganancia global segura + trim de igualación perceptual
             var peakCombinedSum = 0.0
             for (i in 0 until 10) {
                 val combinedBandDb = preEqFinal12[i + 2] + postEqFinal10[i]
@@ -196,15 +200,14 @@ class SpeakerEqEngine(private val audioSessionId: Int) {
                 }
             }
             val safeInputGainDb = if (bypassed) {
-                0.0f
+                loudnessTrimDb.coerceIn(-18.0f, 0.0f)
             } else {
-                min(profile.preGainDb, -(round(peakCombinedSum * 2.0) / 2.0 + 1.0))
-                    .toFloat()
-                    .coerceIn(-24.0f, 0.0f)
+                val basePre = min(profile.preGainDb, -(round(peakCombinedSum * 2.0) / 2.0 + 1.0))
+                (basePre.toFloat() + loudnessTrimDb).coerceIn(-24.0f, 0.0f)
             }
             dp.setInputGainAllChannelsTo(safeInputGainDb)
 
-            // Aplicar PreEQ (12 bandas en orden ascendente estricto de frecuencia)
+            // Aplicar PreEQ (12 bandas en orden ascendente)
             val preEq = DynamicsProcessing.Eq(true, preEqActive, PRE_EQ_BAND_COUNT)
             for (b in 0 until PRE_EQ_BAND_COUNT) {
                 val bandEnabled = preEqActive && (b >= 2 || hpfEnabled)
@@ -219,20 +222,30 @@ class SpeakerEqEngine(private val audioSessionId: Int) {
             }
             dp.setPreEqAllChannelsTo(preEq)
 
-            // 4. MBC (3 bandas): Volumen Inteligente (<= +6.0 dB) + control protector de picos en graves
+            // MBC (3 bandas): Volumen Inteligente (<= +6.0 dB), compresión suave Modo Noche y graves
             val loudPct = profile.effects.safeLoudnessPct.coerceIn(0, 100)
+            val nightMode = profile.nightMode
             val mbcActive = !bypassed
             val mbcFrac = loudPct / 100.0f
             val mbcPostGain = (mbcFrac * 6.0f).coerceIn(0.0f, 6.0f)
-            val mbcRatio = 1.0f + mbcFrac * 1.35f
+            val baseMbcRatio = 1.0f + mbcFrac * 1.35f
+            val mbcRatio = if (nightMode) max(1.8f, baseMbcRatio) else baseMbcRatio
             val mbcCutoffs = floatArrayOf(250.0f, 2500.0f, 20000.0f)
 
             val mbc = DynamicsProcessing.Mbc(true, mbcActive, MBC_BAND_COUNT)
             for (b in 0 until MBC_BAND_COUNT) {
                 val isBassBand = (b == 0)
-                val bandEnabled = mbcActive && (isBassBand || loudPct > 0)
-                val ratio = if (isBassBand) max(1.65f, mbcRatio) else if (loudPct > 0) mbcRatio else 1.0f
-                val threshold = if (isBassBand && loudPct == 0) -16.0f else -20.0f
+                val bandEnabled = mbcActive && (isBassBand || loudPct > 0 || nightMode)
+                val ratio = when {
+                    isBassBand -> max(1.65f, mbcRatio)
+                    loudPct > 0 || nightMode -> mbcRatio
+                    else -> 1.0f
+                }
+                val threshold = when {
+                    nightMode -> -24.0f
+                    isBassBand && loudPct == 0 -> -16.0f
+                    else -> -20.0f
+                }
                 val postGain = if (loudPct > 0) mbcPostGain else 0.0f
                 mbc.setBand(
                     b,
@@ -267,7 +280,7 @@ class SpeakerEqEngine(private val audioSessionId: Int) {
             }
             dp.setPostEqAllChannelsTo(postEq)
 
-            // 5. Limitador nativo protector
+            // Limitador nativo protector
             val limActive = limiterEnabled && !bypassed
             val limiter = DynamicsProcessing.Limiter(
                 true,
@@ -281,7 +294,7 @@ class SpeakerEqEngine(private val audioSessionId: Int) {
             )
             dp.setLimiterAllChannelsTo(limiter)
 
-            dp.enabled = !bypassed
+            dp.enabled = !bypassed || abs(loudnessTrimDb) > 0.05f
             applyStereoWidthLocked()
         } catch (ex: Exception) {
             Log.e(TAG, "Error al aplicar parámetros DSP dual-stage en sesión $audioSessionId", ex)

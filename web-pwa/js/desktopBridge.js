@@ -74,6 +74,26 @@
       }
     }
 
+    const placement = dsp && dsp.placement;
+    if (placement && Math.abs(Number(placement.gainDb) || 0) >= 0.1) {
+      lines.push('');
+      lines.push(`# Posición Acústica (${placement.label || placement.id || 'libre'})`);
+      if (placement.kind === 'low_shelf' || placement.filterType === 'lowshelf') {
+        lines.push(`Filter: ON LSC Fc ${Math.round(placement.freqHz || 180)} Hz Gain ${round1(placement.gainDb)} dB`);
+      } else {
+        lines.push(`Filter: ON PK Fc ${Math.round(placement.freqHz || 120)} Hz Gain ${round1(placement.gainDb)} dB Q ${Number(placement.q || 1.05).toFixed(2)}`);
+      }
+    }
+
+    const notches = (dsp && Array.isArray(dsp.notchFilters)) ? dsp.notchFilters : [];
+    if (notches.length > 0) {
+      lines.push('');
+      lines.push('# Filtros Notch de Resonancia');
+      notches.forEach((n) => {
+        lines.push(`Filter: ON PK Fc ${Math.round(n.fc || n.freqHz || 250)} Hz Gain ${round1(n.gainDb)} dB Q ${Number(n.q || 6).toFixed(2)}`);
+      });
+    }
+
     const bassShelf = Number(st.bassDb) || 0;
     const trebleShelf = Number(st.trebleDb) || 0;
     if (Math.abs(bassShelf) >= 0.1 || Math.abs(trebleShelf) >= 0.1) {
@@ -146,7 +166,7 @@
           type: 'High-pass'
         },
         'equalizer#0': {
-          balance: 0.0,
+          balance: Number((Math.max(-100, Math.min(100, Number(st.balanceLr) || 0)) / 100).toFixed(2)),
           bypass: bypassed,
           'input-gain': bypassed ? 0.0 : Number(dsp ? dsp.preGainDb : -3.0),
           left: buildChannelBands(),
@@ -174,13 +194,13 @@
         },
         'stereo_tools#0': {
           balance: 0.0,
-          bypass: bypassed || stereoWidthPct === 100,
+          bypass: bypassed || (stereoWidthPct === 100 && !st.monoMode),
           'input-gain': 0.0,
           mode: 'LR > LR (Stereo Default)',
           'output-gain': 0.0,
           'sbal': 0.0,
           'slev': 0.0,
-          'stereo-base': stereoLevel,
+          'stereo-base': st.monoMode ? -1.0 : stereoLevel,
           'stereo-phase': 0.0
         },
         'limiter#0': {
@@ -266,6 +286,36 @@
         );
         activeFilterNames.push(name);
       }
+
+      const placement = dsp && dsp.placement;
+      if (placement && Math.abs(Number(placement.gainDb) || 0) >= 0.1) {
+        const isShelf = placement.kind === 'low_shelf' || placement.filterType === 'lowshelf';
+        yaml.push(
+          '  placement_comp:',
+          '    type: Biquad',
+          '    parameters:',
+          `      type: ${isShelf ? 'Lowshelf' : 'Peaking'}`,
+          `      freq: ${Math.round(placement.freqHz || 180)}`,
+          `      q: ${Number(placement.q || (isShelf ? 0.707 : 1.05)).toFixed(2)}`,
+          `      gain: ${round1(placement.gainDb)}`
+        );
+        activeFilterNames.push('placement_comp');
+      }
+
+      const notches = (dsp && Array.isArray(dsp.notchFilters)) ? dsp.notchFilters : [];
+      notches.forEach((n, idx) => {
+        const name = `notch_${idx}`;
+        yaml.push(
+          `  ${name}:`,
+          '    type: Biquad',
+          '    parameters:',
+          '      type: Peaking',
+          `      freq: ${Math.round(n.fc || n.freqHz || 250)}`,
+          `      q: ${Number(n.q || 6).toFixed(2)}`,
+          `      gain: ${round1(n.gainDb)}`
+        );
+        activeFilterNames.push(name);
+      });
     }
 
     yaml.push('', 'pipeline:');

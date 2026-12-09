@@ -1,8 +1,8 @@
 /**
  * popup/popup.js
- * Interfaz progresiva de OpenSpeaker EQ:
- * - Vista Rápida: Interruptor maestro, Volumen 0-150%, Selector visual, Auto-Sitio, 4 Escenas y 2 controles clave.
- * - Modo Avanzado desplegable: Curva Canvas, 10 bandas ISO, Nivelador, Estéreo, HPF/Limitador y Restablecer en 2 toques.
+ * Interfaz progresiva v2.0 de OpenSpeaker EQ:
+ * - Vista Rápida: Loudness-Matched A/B, Volumen 0-150%, Selector visual + Posición Acústica, Auto-Sitio y 4 Escenas.
+ * - Modo Avanzado desplegable: Curva analítica v2, 10 bandas ISO, Nivelador, Estéreo, Notches, Mono -3 dB / L-R, HPF/Limitador y Sleep Timer.
  */
 (function () {
   'use strict';
@@ -14,7 +14,9 @@
   const CATEGORY_LABELS = {
     compact_portable: 'Compacta / Escritorio',
     tower_subwoofer: 'Torre Multimedia',
-    party_trolley: 'Cabina de Fiesta'
+    party_trolley: 'Cabina de Fiesta',
+    soundbar: 'Barra de Sonido',
+    bookshelf: 'Monitores 2.0'
   };
 
   const state = {
@@ -31,6 +33,8 @@
     advancedOpen: false,
     resetConfirmArmed: false,
     resetConfirmTimer: null,
+    sleepTimerEndsAt: 0,
+    sleepCountdownInterval: null,
     settings: {
       speakerId: 'cat-compact-passive-radiator',
       customSpeakers: [],
@@ -43,13 +47,21 @@
       tabVolumePct: 100,
       hpfEnabled: true,
       limiterEnabled: true,
-      bypassed: false
+      bypassed: false,
+      placementMode: 'free',
+      notchFilters: [],
+      monoMode: false,
+      balanceLr: 0,
+      swapLr: false,
+      invertPolarity: false,
+      loudnessMatch: true
     },
     currentDsp: null
   };
 
   const dom = {
     engineBadge: document.getElementById('engineBadge'),
+    loudnessMatchBtn: document.getElementById('loudnessMatchBtn'),
     tabToggleBtn: document.getElementById('tabToggleBtn'),
     bypassBtn: document.getElementById('bypassBtn'),
     statusBanner: document.getElementById('statusBanner'),
@@ -63,6 +75,8 @@
     speakerBadgeLabel: document.getElementById('speakerBadgeLabel'),
     speakerConfidence: document.getElementById('speakerConfidence'),
     speakerSpecsLine: document.getElementById('speakerSpecsLine'),
+    placementReadout: document.getElementById('placementReadout'),
+    placementChipRow: document.getElementById('placementChipRow'),
     siteMemoryToggle: document.getElementById('siteMemoryToggle'),
     siteHostLabel: document.getElementById('siteHostLabel'),
     presetRow: document.getElementById('presetRow'),
@@ -86,8 +100,21 @@
     fxStereoWidth: document.getElementById('fxStereoWidth'),
     fxStereoVal: document.getElementById('fxStereoVal'),
     fxStereoSub: document.getElementById('fxStereoSub'),
+    extNotchHintsRow: document.getElementById('extNotchHintsRow'),
+    extNotchFreqInput: document.getElementById('extNotchFreqInput'),
+    extAddNotchBtn: document.getElementById('extAddNotchBtn'),
+    extNotchList: document.getElementById('extNotchList'),
+    extMonoToggle: document.getElementById('extMonoToggle'),
+    extMonoHint: document.getElementById('extMonoHint'),
+    extBalanceSlider: document.getElementById('extBalanceSlider'),
+    extBalanceVal: document.getElementById('extBalanceVal'),
+    extSwapLrToggle: document.getElementById('extSwapLrToggle'),
+    extPolarityToggle: document.getElementById('extPolarityToggle'),
     fxHpfToggle: document.getElementById('fxHpfToggle'),
-    fxLimiterToggle: document.getElementById('fxLimiterToggle')
+    fxLimiterToggle: document.getElementById('fxLimiterToggle'),
+    extSleepStatus: document.getElementById('extSleepStatus'),
+    extSleepCancelBtn: document.getElementById('extSleepCancelBtn'),
+    extSleepBtnsRow: document.getElementById('extSleepBtnsRow')
   };
 
   const bandSliders = [];
@@ -216,7 +243,9 @@
       dom.tabStatusLine.textContent = 'Ecualizador apagado — pulsa APAGADO para activar en esta pestaña';
     } else if (state.settings.bypassed) {
       dom.statusBanner.classList.add('is-bypassed');
-      dom.tabStatusLine.textContent = 'Comparación A/B activa — escuchando sonido original sin EQ';
+      dom.tabStatusLine.textContent = state.settings.loudnessMatch !== false
+        ? 'Comparación A/B igualada en volumen — audio original'
+        : 'Comparación A/B activa — escuchando sonido original sin EQ';
     } else if (hasExtensionRuntime && !state.tabAudible) {
       dom.statusBanner.classList.add('is-idle');
       dom.tabStatusLine.textContent = 'Pestaña en silencio — reproduce audio para activar';
@@ -228,6 +257,74 @@
     dom.corsNotice.hidden = !state.corsBlocked;
   }
 
+  function renderNotchSection(spk, dsp) {
+    const hintsRaw = spk.notchHintsHz || spk.notch_hints_hz || [];
+    const hints = Array.isArray(hintsRaw) ? hintsRaw : [];
+    const notches = Array.isArray(state.settings.notchFilters) ? state.settings.notchFilters : [];
+
+    if (dom.extNotchHintsRow) {
+      dom.extNotchHintsRow.innerHTML = '';
+      hints.forEach((hz) => {
+        const cleanHz = Math.round(Number(hz) || 0);
+        if (cleanHz < 40) return;
+        const already = notches.some((n) => Math.abs((n.fc ?? n.freqHz ?? 0) - cleanHz) <= 12);
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = `chip-btn${already ? ' is-selected' : ''}`;
+        btn.style.padding = '4px 8px';
+        btn.textContent = already ? `✓ ${cleanHz} Hz` : `+ ${cleanHz} Hz`;
+        btn.disabled = already;
+        btn.addEventListener('click', () => addNotchFilter(cleanHz));
+        dom.extNotchHintsRow.appendChild(btn);
+      });
+    }
+
+    if (dom.extNotchList) {
+      dom.extNotchList.innerHTML = '';
+      const activeList = (dsp && Array.isArray(dsp.notchFilters)) ? dsp.notchFilters : notches;
+      activeList.forEach((n, idx) => {
+        const fc = Math.round(Number(n.fc ?? n.freqHz ?? 250));
+        const gainDb = Number(n.gainDb ?? n.gain_db ?? -4.0);
+        const row = document.createElement('div');
+        row.className = 'notch-active-row tabular';
+
+        const text = document.createElement('span');
+        text.textContent = `Notch #${idx + 1} · ${fc} Hz (${gainDb.toFixed(1)} dB, Q=${Number(n.q || 6).toFixed(1)})`;
+
+        const delBtn = document.createElement('button');
+        delBtn.type = 'button';
+        delBtn.className = 'btn-reset';
+        delBtn.textContent = 'Quitar';
+        delBtn.setAttribute('aria-label', `Quitar Notch ${fc} Hz`);
+        delBtn.addEventListener('click', () => {
+          state.settings.notchFilters.splice(idx, 1);
+          refreshUiAndSync();
+        });
+
+        row.appendChild(text);
+        row.appendChild(delBtn);
+        dom.extNotchList.appendChild(row);
+      });
+    }
+  }
+
+  function addNotchFilter(rawHz) {
+    const fc = Math.max(40, Math.min(4000, Math.round(Number(rawHz) || 250)));
+    const list = state.settings.notchFilters || [];
+    if (list.some((n) => Math.abs((n.fc ?? n.freqHz ?? 0) - fc) <= 12)) {
+      showError(`Ya existe un filtro Notch cercano a ${fc} Hz.`);
+      setTimeout(() => showError(''), 2400);
+      return;
+    }
+    if (list.length >= 4) {
+      showError('Máximo 4 filtros Notch activos.');
+      setTimeout(() => showError(''), 2400);
+      return;
+    }
+    state.settings.notchFilters = [...list, { fc, gainDb: -4.0, q: 6.0 }];
+    refreshUiAndSync();
+  }
+
   function renderAllControls() {
     const spk = getActiveSpeaker();
     const dsp = EqCalc.calculateDspProfile(spk, {
@@ -235,11 +332,23 @@
       userOffsetsDb: state.settings.userOffsetsDb,
       bassBoostPct: state.settings.bassBoostPct,
       vocalClarityPct: state.settings.vocalClarityPct,
-      safeLoudnessPct: state.settings.safeLoudnessPct
+      safeLoudnessPct: state.settings.safeLoudnessPct,
+      placementMode: state.settings.placementMode,
+      notchFilters: state.settings.notchFilters,
+      monoMode: state.settings.monoMode,
+      balanceLr: (Number(state.settings.balanceLr) || 0) / 100,
+      swapLr: state.settings.swapLr,
+      invertPolarity: state.settings.invertPolarity
     });
     state.currentDsp = dsp;
 
-    dom.engineBadge.textContent = state.engineLabel;
+    dom.engineBadge.textContent = `${state.engineLabel} · v2.0`;
+
+    if (dom.loudnessMatchBtn) {
+      const lm = state.settings.loudnessMatch !== false;
+      dom.loudnessMatchBtn.classList.toggle('is-active', lm);
+      dom.loudnessMatchBtn.setAttribute('aria-pressed', String(lm));
+    }
 
     dom.tabToggleBtn.classList.toggle('is-on', state.tabEnabled);
     dom.tabToggleBtn.classList.toggle('is-off', !state.tabEnabled);
@@ -257,10 +366,20 @@
     dom.tabVolumeVal.textContent = `${tabVol}%`;
 
     const catText = CATEGORY_LABELS[spk.category] || 'Altavoz';
-    const monoTag = spk.channel_mode === 'mono' ? ' · MONO' : '';
+    const isMono = Boolean(spk.monoRecommended || spk.channel_mode === 'mono');
+    const monoTag = isMono ? ' · MONO' : '';
     dom.speakerBadgeLabel.textContent = `${catText}${monoTag} · HPF ${dsp.hpfHz} Hz`;
     dom.speakerConfidence.textContent = spk.confidence_level || 'estimado';
     dom.speakerSpecsLine.textContent = `${spk.specs.power_rms_watts} W RMS · ${spk.specs.freq_min_hz}–${spk.specs.freq_max_hz} Hz · HPF ${dsp.hpfHz} Hz`;
+
+    if (dom.placementChipRow) {
+      dom.placementChipRow.querySelectorAll('button[data-placement]').forEach((btn) => {
+        btn.classList.toggle('is-selected', btn.getAttribute('data-placement') === state.settings.placementMode);
+      });
+    }
+    if (dom.placementReadout && dsp.placement) {
+      dom.placementReadout.textContent = dsp.placement.label;
+    }
 
     if (state.siteHostname) {
       dom.siteMemoryToggle.disabled = false;
@@ -307,12 +426,30 @@
 
     dom.fxStereoWidth.value = String(state.settings.stereoWidthPct);
     dom.fxStereoVal.textContent = `${state.settings.stereoWidthPct}%`;
-    dom.fxStereoSub.textContent = spk.channel_mode === 'mono'
+    dom.fxStereoSub.textContent = isMono
       ? 'Dispositivo MONO: mantén en 100% (neutro)'
       : 'Con compensación RMS';
 
+    if (dom.extMonoToggle) dom.extMonoToggle.checked = Boolean(state.settings.monoMode);
+    if (dom.extMonoHint) {
+      dom.extMonoHint.textContent = isMono
+        ? 'Recomendado para esta bocina mono: (L + R) × 0.7071'
+        : 'Suma segura (L + R) × 0.7071 sin saturación';
+    }
+    const bal = Number(state.settings.balanceLr) || 0;
+    if (dom.extBalanceSlider) dom.extBalanceSlider.value = String(bal);
+    if (dom.extBalanceVal) {
+      if (bal === 0) dom.extBalanceVal.textContent = 'Centro';
+      else if (bal < 0) dom.extBalanceVal.textContent = `Izq ${Math.abs(bal)}%`;
+      else dom.extBalanceVal.textContent = `Der ${bal}%`;
+    }
+    if (dom.extSwapLrToggle) dom.extSwapLrToggle.checked = Boolean(state.settings.swapLr);
+    if (dom.extPolarityToggle) dom.extPolarityToggle.checked = Boolean(state.settings.invertPolarity);
+
     dom.fxHpfToggle.checked = state.settings.hpfEnabled !== false;
     dom.fxLimiterToggle.checked = state.settings.limiterEnabled !== false;
+
+    renderNotchSection(spk, dsp);
 
     if (state.advancedOpen) {
       drawPopupEqCurve(dsp);
@@ -369,22 +506,31 @@
       ctx.restore();
     }
 
+    const numPoints = 96;
+    const freqs = new Array(numPoints);
+    for (let i = 0; i < numPoints; i += 1) {
+      freqs[i] = minHz * Math.pow(maxHz / minHz, i / (numPoints - 1));
+    }
+
+    const curveDb = EqCalc.evaluateCombinedResponseDb
+      ? EqCalc.evaluateCombinedResponseDb(freqs, dsp, { hpfEnabled: state.settings.hpfEnabled })
+      : dsp.bandsHz.map((_, i) => dsp.combinedGains[i] || 0);
+
     ctx.beginPath();
-    let started = false;
-    for (let i = 0; i < dsp.bandsHz.length; i += 1) {
-      const f = dsp.bandsHz[i];
-      let g = dsp.combinedGains[i];
-      if (state.settings.hpfEnabled && f < dsp.hpfHz) {
-        g -= 12 * Math.log2(dsp.hpfHz / f);
+    if (EqCalc.evaluateCombinedResponseDb) {
+      for (let i = 0; i < numPoints; i += 1) {
+        const x = freqToX(freqs[i]);
+        const y = dbToY(curveDb[i]);
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
       }
-      const x = freqToX(f);
-      const y = dbToY(g);
-      if (!started) {
-        ctx.moveTo(x, y);
-        started = true;
-      } else {
-        ctx.lineTo(x, y);
-      }
+    } else {
+      dsp.bandsHz.forEach((f, idx) => {
+        const x = freqToX(f);
+        const y = dbToY(dsp.combinedGains[idx]);
+        if (idx === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      });
     }
     ctx.strokeStyle = state.settings.bypassed ? '#64748B' : '#38BDF8';
     ctx.lineWidth = 2;
@@ -392,9 +538,9 @@
 
     dsp.bandsHz.forEach((f, idx) => {
       const x = freqToX(f);
-      const y = dbToY(dsp.combinedGains[idx]);
+      const y = dbToY(dsp.finalGains[idx]);
       ctx.beginPath();
-      ctx.arc(x, y, 2.5, 0, Math.PI * 2);
+      ctx.arc(x, y, 2.3, 0, Math.PI * 2);
       ctx.fillStyle = state.settings.bypassed ? '#94A3B8' : '#7DD3FC';
       ctx.fill();
 
@@ -406,6 +552,36 @@
         ctx.fillText(formatHzShort(f), x, padTop + plotH + 4);
       }
     });
+  }
+
+  function updateSleepTimerUi() {
+    if (!dom.extSleepStatus || !dom.extSleepCancelBtn) return;
+    if (!state.sleepTimerEndsAt || state.sleepTimerEndsAt <= Date.now()) {
+      state.sleepTimerEndsAt = 0;
+      dom.extSleepCancelBtn.hidden = true;
+      dom.extSleepStatus.textContent = 'Desactivado (fade-out suave de 5 s)';
+      if (state.sleepCountdownInterval) {
+        clearInterval(state.sleepCountdownInterval);
+        state.sleepCountdownInterval = null;
+      }
+      return;
+    }
+    dom.extSleepCancelBtn.hidden = false;
+    const remSec = Math.ceil((state.sleepTimerEndsAt - Date.now()) / 1000);
+    const m = Math.floor(remSec / 60);
+    const s = remSec % 60;
+    dom.extSleepStatus.textContent = `Activo · ${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  }
+
+  function ensureSleepCountdownTicker() {
+    if (state.sleepCountdownInterval) {
+      clearInterval(state.sleepCountdownInterval);
+      state.sleepCountdownInterval = null;
+    }
+    updateSleepTimerUi();
+    if (state.sleepTimerEndsAt > Date.now()) {
+      state.sleepCountdownInterval = setInterval(updateSleepTimerUi, 500);
+    }
   }
 
   async function syncSettingsToBackground() {
@@ -442,6 +618,13 @@
           logoImg.dataset.fallbackApplied = '1';
           logoImg.src = '../../web-pwa/icons/icon-192.png';
         }
+      });
+    }
+
+    if (dom.loudnessMatchBtn) {
+      dom.loudnessMatchBtn.addEventListener('click', () => {
+        state.settings.loudnessMatch = state.settings.loudnessMatch === false;
+        refreshUiAndSync();
       });
     }
 
@@ -491,6 +674,7 @@
       if (state.filteredSpeakers.length > 0 && !state.filteredSpeakers.some((s) => s.id === state.settings.speakerId)) {
         state.settings.speakerId = state.filteredSpeakers[0].id;
         state.settings.userOffsetsDb = new Array(10).fill(0);
+        state.settings.notchFilters = [];
         refreshUiAndSync();
       }
     });
@@ -499,8 +683,18 @@
       if (!dom.speakerSelect.value) return;
       state.settings.speakerId = dom.speakerSelect.value;
       state.settings.userOffsetsDb = new Array(10).fill(0);
+      state.settings.notchFilters = [];
       refreshUiAndSync();
     });
+
+    if (dom.placementChipRow) {
+      dom.placementChipRow.addEventListener('click', (e) => {
+        const btn = e.target.closest('button[data-placement]');
+        if (!btn) return;
+        state.settings.placementMode = btn.getAttribute('data-placement') || 'free';
+        refreshUiAndSync();
+      });
+    }
 
     dom.siteMemoryToggle.addEventListener('change', async () => {
       const enabled = dom.siteMemoryToggle.checked;
@@ -574,6 +768,12 @@
       state.settings.tabVolumePct = 100;
       state.settings.hpfEnabled = true;
       state.settings.limiterEnabled = true;
+      state.settings.placementMode = 'free';
+      state.settings.notchFilters = [];
+      state.settings.monoMode = false;
+      state.settings.balanceLr = 0;
+      state.settings.swapLr = false;
+      state.settings.invertPolarity = false;
       refreshUiAndSync();
     });
 
@@ -587,6 +787,40 @@
       refreshUiAndSync();
     });
 
+    if (dom.extAddNotchBtn && dom.extNotchFreqInput) {
+      dom.extAddNotchBtn.addEventListener('click', () => {
+        addNotchFilter(dom.extNotchFreqInput.value);
+      });
+    }
+
+    if (dom.extMonoToggle) {
+      dom.extMonoToggle.addEventListener('change', () => {
+        state.settings.monoMode = dom.extMonoToggle.checked;
+        refreshUiAndSync();
+      });
+    }
+
+    if (dom.extBalanceSlider) {
+      dom.extBalanceSlider.addEventListener('input', () => {
+        state.settings.balanceLr = Number(dom.extBalanceSlider.value) || 0;
+        refreshUiAndSync();
+      });
+    }
+
+    if (dom.extSwapLrToggle) {
+      dom.extSwapLrToggle.addEventListener('change', () => {
+        state.settings.swapLr = dom.extSwapLrToggle.checked;
+        refreshUiAndSync();
+      });
+    }
+
+    if (dom.extPolarityToggle) {
+      dom.extPolarityToggle.addEventListener('change', () => {
+        state.settings.invertPolarity = dom.extPolarityToggle.checked;
+        refreshUiAndSync();
+      });
+    }
+
     dom.fxHpfToggle.addEventListener('change', () => {
       state.settings.hpfEnabled = dom.fxHpfToggle.checked;
       refreshUiAndSync();
@@ -596,6 +830,37 @@
       state.settings.limiterEnabled = dom.fxLimiterToggle.checked;
       refreshUiAndSync();
     });
+
+    if (dom.extSleepBtnsRow) {
+      dom.extSleepBtnsRow.addEventListener('click', async (e) => {
+        const btn = e.target.closest('button[data-sleep-min]');
+        if (!btn) return;
+        const mins = Number(btn.getAttribute('data-sleep-min')) || 15;
+        if (!hasExtensionRuntime) {
+          state.sleepTimerEndsAt = Date.now() + mins * 60 * 1000;
+          ensureSleepCountdownTicker();
+          return;
+        }
+        const res = await Api.runtimeSendMessage({ type: 'SET_SLEEP_TIMER', minutes: mins }).catch(() => null);
+        if (res && res.ok) {
+          state.sleepTimerEndsAt = res.sleepTimerEndsAt || 0;
+          ensureSleepCountdownTicker();
+        }
+      });
+    }
+
+    if (dom.extSleepCancelBtn) {
+      dom.extSleepCancelBtn.addEventListener('click', async () => {
+        if (!hasExtensionRuntime) {
+          state.sleepTimerEndsAt = 0;
+          ensureSleepCountdownTicker();
+          return;
+        }
+        await Api.runtimeSendMessage({ type: 'CANCEL_SLEEP_TIMER' }).catch(() => null);
+        state.sleepTimerEndsAt = 0;
+        ensureSleepCountdownTicker();
+      });
+    }
   }
 
   async function init() {
@@ -632,6 +897,7 @@
           state.tabAudible = Boolean(res.tabAudible ?? state.tabAudible);
           state.siteHostname = res.siteHostname || state.siteHostname;
           state.siteRemembered = Boolean(res.siteRemembered);
+          state.sleepTimerEndsAt = Number(res.sleepTimerEndsAt) || 0;
         }
       } catch (_) {
         hasExtensionRuntime = false;
@@ -656,6 +922,7 @@
 
     renderSpeakersSelect();
     renderAllControls();
+    ensureSleepCountdownTicker();
   }
 
   document.addEventListener('DOMContentLoaded', init);

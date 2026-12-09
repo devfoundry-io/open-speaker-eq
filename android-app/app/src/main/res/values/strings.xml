@@ -9,6 +9,16 @@
     <string name="tone_play">Reproducir Señal</string>
     <string name="tone_stop">Detener Señal</string>
     <string name="tone_idle_readout">Señal detenida · Sin MP3/WAV locales</string>
+    <string name="placement_section">POSICIÓN ACÚSTICA (BOUNDARY GAIN)</string>
+    <string name="placement_free">Libre</string>
+    <string name="placement_wall">Pared</string>
+    <string name="placement_corner">Esquina</string>
+    <string name="placement_outdoor">Exterior</string>
+    <string name="notch_section">FILTROS NOTCH DE RESONANCIA (-4 dB Q=6)</string>
+    <string name="notch_hint">Hz resonancia (30–16000)</string>
+    <string name="notch_add">+ Notch</string>
+    <string name="sleep_timer_section">TEMPORIZADOR DE SUEÑO (SLEEP TIMER)</string>
+    <string name="sleep_timer_idle">Temporizador apagado.</string>
     <string name="backup_section">RESPALDO UNIVERSAL (.JSON)</string>
     <string name="backup_desc">Exporta o importa perfiles personalizados, enlaces Bluetooth y ajustes DSP compatibles con la aplicación web.</string>
     <string name="backup_export">Exportar respaldo (.json)</string>

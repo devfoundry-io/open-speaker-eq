@@ -1590,3 +1590,85 @@ button:disabled {
   line-height: 1.38;
 }
 
+/* ==========================================================================
+   v2.0: Posición Acústica, Detector de Resonancias, Toolbar A/B/C + RTA, Notch
+   ========================================================================== */
+.placement-chips-row {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 8px;
+  margin-top: 8px;
+}
+
+@media (min-width: 560px) {
+  .placement-chips-row {
+    grid-template-columns: repeat(4, 1fr);
+  }
+}
+
+.resonance-finder-box {
+  margin-top: 12px;
+  padding: 12px;
+  background-color: var(--bg-control);
+  border: 1px solid var(--border-card);
+  border-radius: var(--radius-control);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.canvas-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  margin-bottom: 10px;
+}
+
+.canvas-tools-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.canvas-toolbar .canvas-compare-bar {
+  margin-bottom: 0;
+  flex: 1 1 250px;
+  justify-content: flex-end;
+}
+
+.canvas-tools-group .btn-secondary.is-selected {
+  background-color: var(--accent-cyan);
+  color: var(--accent-cyan-ink);
+  border-color: var(--accent-cyan);
+}
+
+.canvas-tools-group .btn-secondary[data-ab-slot="bypass"].is-selected {
+  background-color: var(--state-amber);
+  color: #1E1B08;
+  border-color: var(--state-amber);
+}
+
+.canvas-tools-group .btn-ghost.is-active,
+.btn-secondary.is-playing {
+  border-color: var(--accent-cyan);
+  color: var(--accent-cyan-hover);
+  background-color: rgba(56, 189, 248, 0.12);
+}
+
+.notch-manager-box {
+  margin-top: 4px;
+}
+
+.notch-chip-btn {
+  min-height: 36px;
+  padding: 6px 10px;
+  font-size: 0.78rem;
+}
+
+.notch-chip-btn.is-added {
+  border-color: var(--state-active);
+  color: #4ADE80;
+}

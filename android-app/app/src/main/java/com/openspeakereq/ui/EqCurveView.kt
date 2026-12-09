@@ -9,16 +9,14 @@ import android.graphics.Path
 import android.util.AttributeSet
 import android.view.View
 import com.openspeakereq.dsp.EqCalculator
-import kotlin.math.cos
 import kotlin.math.log10
 import kotlin.math.max
 import kotlin.math.pow
-import kotlin.math.sin
 
 /**
  * EqCurveView.kt
- * Vista personalizada OLED oscura para renderizar en tiempo real la curva de
- * respuesta en frecuencia (20 Hz a 20 kHz), corte HPF y línea de Pre-Ganancia.
+ * Vista personalizada OLED oscura v2.0 para renderizar en tiempo real la curva analítica de
+ * respuesta en frecuencia (HPF + 10 bandas + Posición Acústica + Filtros Notch) y Pre-Ganancia.
  */
 class EqCurveView @JvmOverloads constructor(
     context: Context,
@@ -67,6 +65,13 @@ class EqCurveView @JvmOverloads constructor(
         strokeWidth = dp(1.25f)
         style = Paint.Style.STROKE
         pathEffect = DashPathEffect(floatArrayOf(dp(4f), dp(4f)), 0f)
+    }
+
+    private val notchMarkerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#F59E0B")
+        strokeWidth = dp(1.2f)
+        style = Paint.Style.STROKE
+        pathEffect = DashPathEffect(floatArrayOf(dp(3f), dp(3f)), 0f)
     }
 
     private val curvePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -156,34 +161,28 @@ class EqCurveView @JvmOverloads constructor(
             canvas.drawLine(xHpf, padTop, xHpf, padTop + plotH, hpfPaint)
         }
 
+        for (nf in active.notchFilters) {
+            val xNotch = freqToX(nf.fc.coerceIn(minHz, maxHz))
+            canvas.drawLine(xNotch, padTop, xNotch, padTop + plotH, notchMarkerPaint)
+        }
+
         val yPre = dbToY(active.preGainDb)
         canvas.drawLine(padLeft, yPre, w - padRight, yPre, preGainPaint)
 
-        val points = 140
+        val points = 160
+        val freqs = DoubleArray(points) { i ->
+            val t = i.toDouble() / (points - 1)
+            minHz * (maxHz / minHz).pow(t)
+        }
+        val responseDb = EqCalculator.evaluateCombinedResponseDb(freqs, active, hpfEnabled)
+
         val zeroY = dbToY(0.0)
         curvePath.reset()
         fillPath.reset()
 
         for (i in 0 until points) {
-            val t = i.toDouble() / (points - 1)
-            val freq = minHz * (maxHz / minHz).pow(t)
-            var db = 0.0
-
-            if (hpfEnabled && active.hpfHz > 10) {
-                val ratio = active.hpfHz.toDouble() / freq
-                val magSq = 1.0 / (1.0 + ratio.pow(8.0))
-                db += 10.0 * log10(max(1e-8, magSq))
-            }
-
-            for (b in active.bandsHz.indices) {
-                val g = active.combinedGains[b]
-                if (kotlin.math.abs(g) > 0.01) {
-                    db += evalPeakingDb(freq, active.bandsHz[b].toDouble(), active.qFactor.toDouble(), g, 48000.0)
-                }
-            }
-
-            val x = freqToX(freq)
-            val y = dbToY(db)
+            val x = freqToX(freqs[i])
+            val y = dbToY(responseDb[i])
             if (i == 0) {
                 curvePath.moveTo(x, y)
                 fillPath.moveTo(x, zeroY)
@@ -204,34 +203,5 @@ class EqCurveView @JvmOverloads constructor(
             val y = dbToY(active.combinedGains[b])
             canvas.drawCircle(x, y, dp(3.2f), dotPaint)
         }
-    }
-
-    private fun evalPeakingDb(freq: Double, fc: Double, q: Double, gainDb: Double, fs: Double): Double {
-        val a = 10.0.pow(gainDb / 40.0)
-        val w0 = (2.0 * Math.PI * fc) / fs
-        val alpha = sin(w0) / (2.0 * q)
-        val b0 = 1.0 + alpha * a
-        val b1 = -2.0 * cos(w0)
-        val b2 = 1.0 - alpha * a
-        val a0 = 1.0 + alpha / a
-        val a1 = -2.0 * cos(w0)
-        val a2 = 1.0 - alpha / a
-
-        val w = (2.0 * Math.PI * freq) / fs
-        val cos1 = cos(w)
-        val cos2 = cos(2.0 * w)
-        val sin1 = sin(w)
-        val sin2 = sin(2.0 * w)
-
-        val nb0 = b0 / a0; val nb1 = b1 / a0; val nb2 = b2 / a0
-        val na1 = a1 / a0; val na2 = a2 / a0
-
-        val numRe = nb0 + nb1 * cos1 + nb2 * cos2
-        val numIm = -nb1 * sin1 - nb2 * sin2
-        val denRe = 1.0 + na1 * cos1 + na2 * cos2
-        val denIm = -na1 * sin1 - na2 * sin2
-
-        val magSq = (numRe * numRe + numIm * numIm) / max(1e-12, denRe * denRe + denIm * denIm)
-        return 10.0 * log10(max(1e-8, magSq))
     }
 }

@@ -7,8 +7,24 @@
 (function () {
   'use strict';
 
-  const Api = globalThis.OpenSpeakerExtApi;
-  const EqCalc = globalThis.OpenSpeakerEqCalculator;
+  const Api =
+    (typeof globalThis !== 'undefined' && globalThis.OpenSpeakerExtApi) ||
+    (typeof window !== 'undefined' && window.OpenSpeakerExtApi) ||
+    undefined;
+
+  function resolveEqCalc() {
+    const calc =
+      (typeof globalThis !== 'undefined' && (globalThis.EqCalc || globalThis.OpenSpeakerEqCalculator)) ||
+      (typeof window !== 'undefined' && (window.EqCalc || window.OpenSpeakerEqCalculator)) ||
+      (typeof self !== 'undefined' && (self.EqCalc || self.OpenSpeakerEqCalculator)) ||
+      undefined;
+    if (!calc || typeof calc.calculateDspProfile !== 'function') {
+      return null;
+    }
+    return calc;
+  }
+
+  const EqCalc = resolveEqCalc();
   const PREVIEW_STORAGE_KEY = 'openspeaker_ext_preview_fallback_v2';
 
   const CATEGORY_LABELS = {
@@ -19,6 +35,10 @@
     bookshelf: 'Monitores 2.0'
   };
 
+  const initialSpeakers = EqCalc && Array.isArray(EqCalc.EMBEDDED_SPEAKERS)
+    ? EqCalc.EMBEDDED_SPEAKERS.slice()
+    : [];
+
   const state = {
     activeTabId: null,
     activeTabUrl: '',
@@ -27,9 +47,9 @@
     tabEnabled: false,
     tabAudible: false,
     corsBlocked: false,
-    engineLabel: Api.getEngineLabel(),
-    speakers: EqCalc.EMBEDDED_SPEAKERS.slice(),
-    filteredSpeakers: EqCalc.EMBEDDED_SPEAKERS.slice(),
+    engineLabel: Api && typeof Api.getEngineLabel === 'function' ? Api.getEngineLabel() : 'Motor Universal',
+    speakers: initialSpeakers,
+    filteredSpeakers: initialSpeakers.slice(),
     advancedOpen: false,
     resetConfirmArmed: false,
     resetConfirmTimer: null,
@@ -161,11 +181,16 @@
   }
 
   function buildBandSliders() {
+    const eqCalc = EqCalc || resolveEqCalc();
+    if (!eqCalc || !Array.isArray(eqCalc.ISO_BANDS_HZ)) {
+      console.error('[OpenSpeaker EQ][popup] EqCalc.ISO_BANDS_HZ no está disponible.');
+      return;
+    }
     dom.popupEqGrid.innerHTML = '';
     bandSliders.length = 0;
     bandLabels.length = 0;
 
-    EqCalc.ISO_BANDS_HZ.forEach((hz, idx) => {
+    eqCalc.ISO_BANDS_HZ.forEach((hz, idx) => {
       const col = document.createElement('div');
       col.className = 'band-col';
 
@@ -183,12 +208,17 @@
       input.setAttribute('aria-label', `Banda ${formatHzShort(hz)} Hz`);
 
       input.addEventListener('input', () => {
+        const calc = EqCalc || resolveEqCalc();
+        if (!calc) {
+          console.error('[OpenSpeaker EQ][popup] EqCalc.calculateDspProfile no disponible al ajustar banda.');
+          return;
+        }
         const desired = Number(input.value);
-        const basePlusPreset = EqCalc.calculateDspProfile(getActiveSpeaker(), {
+        const basePlusPreset = calc.calculateDspProfile(getActiveSpeaker(), {
           presetId: state.settings.presetId,
           userOffsetsDb: new Array(10).fill(0)
         }).finalGains[idx];
-        state.settings.userOffsetsDb[idx] = EqCalc.roundToHalfDb(desired - basePlusPreset);
+        state.settings.userOffsetsDb[idx] = calc.roundToHalfDb(desired - basePlusPreset);
         refreshUiAndSync();
       });
 
@@ -212,8 +242,11 @@
   }
 
   function renderSpeakersSelect() {
+    const eqCalc = EqCalc || resolveEqCalc();
     const all = [...(state.settings.customSpeakers || []), ...state.speakers];
-    state.filteredSpeakers = EqCalc.searchSpeakers(all, dom.speakerSearch.value);
+    state.filteredSpeakers = eqCalc && typeof eqCalc.searchSpeakers === 'function'
+      ? eqCalc.searchSpeakers(all, dom.speakerSearch.value)
+      : all.slice();
     dom.speakerSelect.innerHTML = '';
 
     if (state.filteredSpeakers.length === 0) {
@@ -326,8 +359,14 @@
   }
 
   function renderAllControls() {
+    const eqCalc = EqCalc || resolveEqCalc();
+    if (!eqCalc) {
+      console.error('[OpenSpeaker EQ][popup] EqCalc.calculateDspProfile no está disponible.');
+      showError('Error cargando el motor DSP local (EqCalc). Recarga la extensión.');
+      return;
+    }
     const spk = getActiveSpeaker();
-    const dsp = EqCalc.calculateDspProfile(spk, {
+    const dsp = eqCalc.calculateDspProfile(spk, {
       presetId: state.settings.presetId,
       userOffsetsDb: state.settings.userOffsetsDb,
       bassBoostPct: state.settings.bassBoostPct,
@@ -616,7 +655,7 @@
       logoImg.addEventListener('error', () => {
         if (!logoImg.dataset.fallbackApplied) {
           logoImg.dataset.fallbackApplied = '1';
-          logoImg.src = '../../web-pwa/icons/icon-192.png';
+          logoImg.src = '../icons/icon-48.png';
         }
       });
     }
@@ -864,6 +903,12 @@
   }
 
   async function init() {
+    const eqCalc = EqCalc || resolveEqCalc();
+    if (!eqCalc) {
+      console.error('[OpenSpeaker EQ][popup] No se cargó shared/eqCalculator.js antes de popup.js.');
+      showError('No se pudo inicializar EqCalc. Verifica la carga de shared/eqCalculator.js.');
+      return;
+    }
     buildBandSliders();
     bindEvents();
 

@@ -73,8 +73,14 @@
       this.hpf2.Q.value = 0.707;
 
       // 3. EQ 10 bandas ISO
-      const bands = globalScope.OpenSpeakerEqCalculator
-        ? globalScope.OpenSpeakerEqCalculator.ISO_BANDS_HZ
+      const eqCalc =
+        (typeof globalThis !== 'undefined' && (globalThis.EqCalc || globalThis.OpenSpeakerEqCalculator)) ||
+        (typeof window !== 'undefined' && (window.EqCalc || window.OpenSpeakerEqCalculator)) ||
+        (typeof self !== 'undefined' && (self.EqCalc || self.OpenSpeakerEqCalculator)) ||
+        globalScope.EqCalc ||
+        globalScope.OpenSpeakerEqCalculator;
+      const bands = eqCalc && Array.isArray(eqCalc.ISO_BANDS_HZ)
+        ? eqCalc.ISO_BANDS_HZ
         : [31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000];
 
       this.eqFilters = bands.map((freq) => {
@@ -418,8 +424,19 @@
     }
   }
 
+  if (typeof globalThis !== 'undefined') {
+    globalThis.OpenSpeakerExtDspEngine = ExtensionDspEngine;
+  }
+  if (typeof window !== 'undefined') {
+    window.OpenSpeakerExtDspEngine = ExtensionDspEngine;
+  }
+  if (typeof self !== 'undefined') {
+    self.OpenSpeakerExtDspEngine = ExtensionDspEngine;
+  }
+  if (typeof globalScope !== 'undefined') {
+    globalScope.OpenSpeakerExtDspEngine = ExtensionDspEngine;
+  }
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = { ExtensionDspEngine, computeStereoCompensationGain };
   }
-  globalScope.OpenSpeakerExtDspEngine = ExtensionDspEngine;
-})(typeof globalThis !== 'undefined' ? globalThis : self);
+})(typeof globalThis !== 'undefined' ? globalThis : (typeof self !== 'undefined' ? self : window));

@@ -9,15 +9,35 @@
 (function () {
   'use strict';
 
-  if (typeof importScripts === 'function' && !globalThis.OpenSpeakerExtApi) {
-    importScripts('shared/browserApi.js', 'shared/eqCalculator.js');
-  } else if (typeof importScripts === 'function' && !globalThis.OpenSpeakerEqCalculator) {
-    importScripts('shared/eqCalculator.js');
+  if (typeof importScripts === 'function') {
+    if (!globalThis.OpenSpeakerExtApi) {
+      importScripts('shared/browserApi.js');
+    }
+    if (!globalThis.EqCalc && !globalThis.OpenSpeakerEqCalculator) {
+      importScripts('shared/eqCalculator.js');
+    }
   }
 
-  const Api = globalThis.OpenSpeakerExtApi;
-  const EqCalc = globalThis.OpenSpeakerEqCalculator;
-  const ext = Api.ext;
+  const Api =
+    (typeof globalThis !== 'undefined' && globalThis.OpenSpeakerExtApi) ||
+    (typeof self !== 'undefined' && self.OpenSpeakerExtApi) ||
+    undefined;
+
+  function resolveEqCalc() {
+    const calc =
+      (typeof globalThis !== 'undefined' && (globalThis.EqCalc || globalThis.OpenSpeakerEqCalculator)) ||
+      (typeof window !== 'undefined' && (window.EqCalc || window.OpenSpeakerEqCalculator)) ||
+      (typeof self !== 'undefined' && (self.EqCalc || self.OpenSpeakerEqCalculator)) ||
+      undefined;
+    if (!calc || typeof calc.calculateDspProfile !== 'function') {
+      console.error('[OpenSpeaker EQ][background] EqCalc.calculateDspProfile no está disponible en este contexto.');
+      return null;
+    }
+    return calc;
+  }
+
+  const EqCalc = resolveEqCalc();
+  const ext = Api && Api.ext;
 
   const STORAGE_SETTINGS_KEY = 'openspeaker_ext_settings_v1';
   const STORAGE_ACTIVE_TABS_KEY = 'openspeaker_ext_active_tabs_v1';
@@ -70,8 +90,9 @@
     const saved = raw && typeof raw === 'object' ? raw : {};
     const validPlacements = new Set(['free', 'wall', 'corner', 'outdoor']);
     const placementMode = validPlacements.has(saved.placementMode) ? saved.placementMode : 'free';
-    const notches = EqCalc && EqCalc.normalizeNotchFilters
-      ? EqCalc.normalizeNotchFilters(saved.notchFilters)
+    const eqCalc = EqCalc || resolveEqCalc();
+    const notches = eqCalc && typeof eqCalc.normalizeNotchFilters === 'function'
+      ? eqCalc.normalizeNotchFilters(saved.notchFilters)
       : [];
 
     return {
@@ -110,7 +131,10 @@
     } catch (_) {
       // Fallback embebido
     }
-    cachedCatalogSpeakers = EqCalc.EMBEDDED_SPEAKERS.slice();
+    const eqCalc = EqCalc || resolveEqCalc();
+    cachedCatalogSpeakers = eqCalc && Array.isArray(eqCalc.EMBEDDED_SPEAKERS)
+      ? eqCalc.EMBEDDED_SPEAKERS.slice()
+      : [];
     return cachedCatalogSpeakers;
   }
 
@@ -218,7 +242,12 @@
     const allSpeakers = [...settings.customSpeakers, ...catalog];
     const activeSpeaker = allSpeakers.find((s) => s.id === settings.speakerId) || allSpeakers[0];
 
-    const dsp = EqCalc.calculateDspProfile(activeSpeaker, {
+    const eqCalc = EqCalc || resolveEqCalc();
+    if (!eqCalc) {
+      throw new Error('Motor matemático EqCalc no cargado en background.');
+    }
+
+    const dsp = eqCalc.calculateDspProfile(activeSpeaker, {
       presetId: settings.presetId,
       userOffsetsDb: settings.userOffsetsDb,
       bassBoostPct: settings.bassBoostPct,
@@ -234,8 +263,8 @@
 
     let wetTrimLinear = 1.0;
     let dryTrimLinear = 1.0;
-    if (settings.loudnessMatch !== false && EqCalc.computeLoudnessMatchedLinear) {
-      const trims = EqCalc.computeLoudnessMatchedLinear({
+    if (settings.loudnessMatch !== false && typeof eqCalc.computeLoudnessMatchedLinear === 'function') {
+      const trims = eqCalc.computeLoudnessMatchedLinear({
         wet: { dsp, hpfEnabled: settings.hpfEnabled !== false },
         bypass: { bypassed: true }
       });

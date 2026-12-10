@@ -545,7 +545,9 @@
   function calculateDspProfile(speaker, options) {
     const opts = options || {};
     const spk = speaker && typeof speaker === 'object' ? speaker : EMBEDDED_SPEAKERS[0];
-    const specs = (spk && spk.specs) ? spk.specs : EMBEDDED_SPEAKERS[0].specs;
+    const specs = (spk && spk.specs && typeof spk.specs === 'object')
+      ? spk.specs
+      : EMBEDDED_SPEAKERS[0].specs;
 
     const rawFMin = Number(specs.freq_min_hz);
     const rawFMax = Number(specs.freq_max_hz);
@@ -1214,10 +1216,25 @@
     buildSpeakerExportJson
   };
 
-  if (typeof module !== 'undefined' && module.exports) {
-    module.exports = api;
+  const EqCalc = api;
+
+  if (typeof globalThis !== 'undefined') {
+    globalThis.EqCalc = EqCalc;
+    globalThis.OpenSpeakerEqCalculator = EqCalc;
+  }
+  if (typeof window !== 'undefined') {
+    window.EqCalc = EqCalc;
+    window.OpenSpeakerEqCalculator = EqCalc;
+  }
+  if (typeof self !== 'undefined') {
+    self.EqCalc = EqCalc;
+    self.OpenSpeakerEqCalculator = EqCalc;
   }
   if (typeof globalScope !== 'undefined') {
-    globalScope.OpenSpeakerEqCalculator = api;
+    globalScope.EqCalc = EqCalc;
+    globalScope.OpenSpeakerEqCalculator = EqCalc;
   }
-})(typeof window !== 'undefined' ? window : globalThis);
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = EqCalc;
+  }
+})(typeof globalThis !== 'undefined' ? globalThis : (typeof self !== 'undefined' ? self : window));

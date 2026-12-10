@@ -28,6 +28,7 @@
   "background": {
     "scripts": [
       "shared/browserApi.js",
+      "shared/eqCalculator.js",
       "background.js"
     ]
   },

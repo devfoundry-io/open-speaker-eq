@@ -58,25 +58,56 @@ jobs:
           cp browser-extension/manifests/manifest.chromium.json build-ext/chromium/manifest.json
           cp browser-extension/manifests/manifest.firefox.json build-ext/firefox/manifest.json
 
-          # Validar manifiestos MV3, catálogo y ausencia de archivos basura antes de comprimir
+          # Validar manifiestos MV3, orden de scripts, catálogo y ausencia de rutas externas antes de comprimir
           mkdir -p dist-extensions
           python - << 'EOF'
           import json, os, re
           for target in ["chromium", "firefox"]:
-              m_path = f"build-ext/{target}/manifest.json"
+              root_dir = f"build-ext/{target}"
+              m_path = f"{root_dir}/manifest.json"
               with open(m_path, "r", encoding="utf-8") as f:
                   m = json.load(f)
               assert m["manifest_version"] == 3, f"MV3 requerido en {target}"
               assert re.match(r"^\d+\.\d+\.\d+$", m["version"]), f"Versión inválida en {target}"
               popup_rel = m["action"]["default_popup"]
-              assert os.path.isfile(f"build-ext/{target}/{popup_rel}"), f"Falta popup en {target}"
-              with open(f"build-ext/{target}/data/speakers.json", "r", encoding="utf-8") as sf:
+              popup_path = f"{root_dir}/{popup_rel}"
+              assert os.path.isfile(popup_path), f"Falta popup en {target}"
+
+              with open(popup_path, "r", encoding="utf-8") as pf:
+                  popup_html = pf.read()
+              scripts = re.findall(r'<script\b([^>]*)src=["\']([^"\']+)["\']', popup_html, flags=re.IGNORECASE)
+              assert all('type="module"' not in attrs and "type='module'" not in attrs for attrs, _ in scripts), f"No mezclar type=module en {target} popup.html"
+              src_list = [src for _, src in scripts]
+              assert "../shared/eqCalculator.js" in src_list and "popup.js" in src_list, f"Scripts faltantes en popup.html ({target})"
+              assert src_list.index("../shared/eqCalculator.js") < src_list.index("popup.js"), f"Orden inválido en popup.html ({target})"
+              popup_dir = os.path.dirname(popup_path)
+              for src in src_list:
+                  resolved = os.path.normpath(os.path.join(popup_dir, src))
+                  assert os.path.isfile(resolved), f"Script inexistente en {target}: {src}"
+
+              with open(f"{root_dir}/data/speakers.json", "r", encoding="utf-8") as sf:
                   spk = json.load(sf)
               assert len(spk["speakers"]) >= 8, "Catálogo de bocinas v2 incompleto"
+
               if target == "firefox":
                   gecko = m["browser_specific_settings"]["gecko"]
                   assert gecko["data_collection_permissions"]["required"] == ["none"]
+                  bg_scripts = m["background"]["scripts"]
+                  assert "shared/eqCalculator.js" in bg_scripts and "background.js" in bg_scripts, "Falta shared/eqCalculator.js en Firefox background.scripts"
+                  assert bg_scripts.index("shared/eqCalculator.js") < bg_scripts.index("background.js"), "shared/eqCalculator.js debe cargar antes de background.js en Firefox"
+                  for bs in bg_scripts:
+                      assert os.path.isfile(f"{root_dir}/{bs}"), f"Falta background script {bs} en Firefox"
+
+              for dirpath, _, filenames in os.walk(root_dir):
+                  for fn in filenames:
+                      if fn.endswith((".js", ".html", ".css")):
+                          fpath = os.path.join(dirpath, fn)
+                          with open(fpath, "r", encoding="utf-8", errors="ignore") as cf:
+                              content = cf.read()
+                          assert "web-pwa" not in content and "../data/" not in content, f"Ruta externa prohibida en {fpath}"
           EOF
+
+          node -e 'const c = require("./build-ext/firefox/shared/eqCalculator.js"); if (typeof c.calculateDspProfile !== "function" || typeof globalThis.EqCalc?.calculateDspProfile !== "function") { throw new Error("EqCalc.calculateDspProfile no exportado"); } console.log("EXT EQCALC VERIFIED OK");'
 
           (cd build-ext/chromium && zip -r ../../dist-extensions/OpenSpeaker-EQ-Chromium.zip . -x "*.DS_Store" "__MACOSX/*" "*.bak" "*.git*" "node_modules/*" "manifests/*" "*.md")
           (cd build-ext/firefox && zip -r ../../dist-extensions/OpenSpeaker-EQ-Firefox.zip . -x "*.DS_Store" "__MACOSX/*" "*.bak" "*.git*" "node_modules/*" "manifests/*" "*.md")

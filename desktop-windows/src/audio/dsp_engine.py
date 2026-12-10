@@ -30,6 +30,7 @@ from typing import Any, Callable, Sequence
 
 from audio.device_manager import (
     IMPORT_ERROR_DETAIL as DEVICE_IMPORT_ERROR_DETAIL,
+    PORTAUDIO_LOCK,
     AudioDeviceInfo,
     are_same_physical_endpoint,
     com_thread_scope,
@@ -39,7 +40,10 @@ from audio.device_manager import (
     list_input_devices,
     list_output_devices,
     log_audio,
+    mark_portaudio_stream_active,
+    mark_portaudio_stream_inactive,
     resolve_capture_device,
+    resolve_live_device_index,
     resolve_output_device,
     resolve_secondary_output_device,
     validate_dual_device_routing,
@@ -335,7 +339,8 @@ def _open_stream_with_fallback(
                     kwargs["start"] = False
 
                 try:
-                    stream = pa.open(**kwargs)
+                    with PORTAUDIO_LOCK:
+                        stream = pa.open(**kwargs)
                     log_audio(
                         f"Stream {direction} idx={device_index} abierto con éxito: "
                         f"{fmt_name} | {cand_rate} Hz | {cand_ch} ch",
@@ -347,7 +352,7 @@ def _open_stream_with_fallback(
                     log_audio(
                         f"Stream {direction} idx={device_index} rechazó {fmt_name} "
                         f"({cand_rate} Hz, {cand_ch} ch): {exc}. Probando siguiente combinación...",
-                        "WARN",
+                        "DEBUG" if "-9996" in str(exc) else "WARN",
                     )
 
     if last_exc is not None:
@@ -1614,13 +1619,13 @@ class NativeDspEngine:
         return self.start()
 
     def refresh_browser_diagnostics(self) -> dict[str, Any]:
-        """Inspecciona sesiones de navegadores web en Windows (COM seguro) y actualiza telemetría."""
+        """Inspecciona sesiones de navegadores web en Windows (COM seguro + caché sin abrir PyAudio)."""
         with self._telemetry_lock:
             cap_name = self._active_capture_label or self._input_device_name
             out_name = self._active_output_label or self._output_device_name
             same_ep = self._same_endpoint_conflict
-        inputs = list_input_devices(include_loopbacks=True)
-        outputs = list_output_devices()
+        inputs = list_input_devices(include_loopbacks=True, force_refresh=False)
+        outputs = list_output_devices(force_refresh=False)
         diag = self.isolator.get_browser_diagnostics(
             cap_name,
             out_name,
@@ -1644,7 +1649,7 @@ class NativeDspEngine:
                 diag.get("detail")
                 or "No hay otro origen loopback disponible para sincronizar el navegador."
             )
-        inputs = list_input_devices(include_loopbacks=True)
+        inputs = list_input_devices(include_loopbacks=True, force_refresh=False)
         matched = find_loopback_for_endpoint_name(rec_cap, inputs=inputs)
         target_name = matched.name if matched is not None else rec_cap
         self.configure_routing(
@@ -1657,9 +1662,11 @@ class NativeDspEngine:
 
     def _browser_monitor_loop(self) -> None:
         with com_thread_scope():
-            while not self._browser_stop_event.wait(2.0):
+            while not self._browser_stop_event.wait(4.5):
                 if self._stop_event.is_set():
                     break
+                if not self._ui_visible or self._is_testing_speaker or self._tone_active:
+                    continue
                 try:
                     self.refresh_browser_diagnostics()
                 except Exception as exc:
@@ -1967,6 +1974,7 @@ class NativeDspEngine:
         in_stream = None
         out_stream = None
         out_b_stream = None
+        pa_marked_active = False
 
         with com_thread_scope():
             try:
@@ -2007,8 +2015,9 @@ class NativeDspEngine:
                     with self._telemetry_lock:
                         self._same_endpoint_conflict = True
                     msg = (
-                        f"El origen '{in_dev.name}' y la salida '{out_dev.name}' son el mismo dispositivo. "
-                        "Elige otra bocina física, usa Cable Virtual (VB-Cable) o prueba la bocina directamente."
+                        f"EN ESPERA (1 SALIDA): Origen '{in_dev.name}' y Salida '{out_dev.name}' comparten hardware. "
+                        "Conecta una 2.ª bocina/audífono o usa VB-Cable y pulsa 'Actualizar dispositivos'. "
+                        "Puedes probar la EQ ahora con Ruido Rosa o Detector de Resonancias."
                     )
                     log_audio(msg, "WARN")
                     self._set_status("same_endpoint", msg)
@@ -2016,41 +2025,7 @@ class NativeDspEngine:
                         pass
                     return
 
-                pa = pyaudio.PyAudio()
-
-                in_stream, actual_in_sr, actual_in_ch, in_fmt_name = _open_stream_with_fallback(
-                    pa,
-                    device_index=in_dev.index,
-                    channels=req_in_ch,
-                    rate=req_in_sr,
-                    is_input=True,
-                    frames_per_buffer=self.block_frames,
-                    stream_callback=self._on_input_data,
-                )
-
-                out_stream, actual_out_sr, actual_out_ch, out_fmt_name = _open_stream_with_fallback(
-                    pa,
-                    device_index=out_dev.index,
-                    channels=req_out_ch,
-                    rate=req_out_sr,
-                    is_input=False,
-                    frames_per_buffer=self.block_frames,
-                    stream_callback=self._on_output_data,
-                    in_rate=actual_in_sr,
-                )
-
-                in_is_f32 = in_fmt_name == "float32"
-                out_is_f32 = out_fmt_name == "float32"
-                lat_a_sec = _safe_stream_output_latency(out_stream, 0.020)
-
-                # Abrir Bocina B si Salida Dual está activa y es segura
                 out_b_dev: AudioDeviceInfo | None = None
-                actual_out_b_sr = actual_out_sr
-                actual_out_b_ch = actual_out_ch
-                out_b_fmt_name = out_fmt_name
-                lat_b_sec = 0.0
-                dual_ready = False
-
                 if self._dual_enabled and self._secondary_device_name:
                     out_b_dev = resolve_secondary_output_device(
                         self._secondary_device_name,
@@ -2062,11 +2037,52 @@ class NativeDspEngine:
                         with self._telemetry_lock:
                             self._dual_error = route_err or "Bocina B no disponible."
                             self._dual_active = False
-                    else:
+                        out_b_dev = None
+
+                with PORTAUDIO_LOCK:
+                    mark_portaudio_stream_active()
+                    pa_marked_active = True
+                    pa = pyaudio.PyAudio()
+
+                    live_in_idx = resolve_live_device_index(pa, in_dev, is_input=True)
+                    in_stream, actual_in_sr, actual_in_ch, in_fmt_name = _open_stream_with_fallback(
+                        pa,
+                        device_index=live_in_idx,
+                        channels=req_in_ch,
+                        rate=req_in_sr,
+                        is_input=True,
+                        frames_per_buffer=self.block_frames,
+                        stream_callback=self._on_input_data,
+                    )
+
+                    live_out_idx = resolve_live_device_index(pa, out_dev, is_input=False)
+                    out_stream, actual_out_sr, actual_out_ch, out_fmt_name = _open_stream_with_fallback(
+                        pa,
+                        device_index=live_out_idx,
+                        channels=req_out_ch,
+                        rate=req_out_sr,
+                        is_input=False,
+                        frames_per_buffer=self.block_frames,
+                        stream_callback=self._on_output_data,
+                        in_rate=actual_in_sr,
+                    )
+
+                    in_is_f32 = in_fmt_name == "float32"
+                    out_is_f32 = out_fmt_name == "float32"
+                    lat_a_sec = _safe_stream_output_latency(out_stream, 0.020)
+
+                    actual_out_b_sr = actual_out_sr
+                    actual_out_b_ch = actual_out_ch
+                    out_b_fmt_name = out_fmt_name
+                    lat_b_sec = 0.0
+                    dual_ready = False
+
+                    if out_b_dev is not None:
                         try:
+                            live_b_idx = resolve_live_device_index(pa, out_b_dev, is_input=False)
                             out_b_stream, actual_out_b_sr, actual_out_b_ch, out_b_fmt_name = _open_stream_with_fallback(
                                 pa,
-                                device_index=out_b_dev.index,
+                                device_index=live_b_idx,
                                 channels=max(1, int(out_b_dev.max_output_channels)),
                                 rate=int(out_b_dev.default_sample_rate),
                                 is_input=False,
@@ -2077,7 +2093,7 @@ class NativeDspEngine:
                             lat_b_sec = _safe_stream_output_latency(out_b_stream, 0.025)
                             dual_ready = True
                             log_audio(
-                                f"Salida Dual activa -> Bocina B [{out_b_dev.index}] {out_b_dev.name} | "
+                                f"Salida Dual activa -> Bocina B [{live_b_idx}] {out_b_dev.name} | "
                                 f"{actual_out_b_sr} Hz/{actual_out_b_ch} ch ({out_b_fmt_name})",
                                 "INFO",
                             )
@@ -2158,7 +2174,6 @@ class NativeDspEngine:
                     if not self._dual_independent_eq:
                         self.processor_b.update_chain(chain, bypassed=self._bypassed)
 
-                    # Prueba determinista de arranque: confirma en audio_engine.log que la cadena Biquad altera la señal
                     if np is not None:
                         probe_proc = BiquadBlockProcessor(sample_rate_hz=float(actual_in_sr), max_block_frames=1024)
                         probe_proc.update_chain(chain, bypassed=False)
@@ -2195,19 +2210,20 @@ class NativeDspEngine:
                 self.processor.reset_states()
                 self.processor_b.reset_states()
 
-                if hasattr(out_stream, "start_stream"):
-                    out_stream.start_stream()
-                if out_b_stream is not None and hasattr(out_b_stream, "start_stream"):
-                    out_b_stream.start_stream()
-                if hasattr(in_stream, "start_stream"):
-                    in_stream.start_stream()
+                with PORTAUDIO_LOCK:
+                    if hasattr(out_stream, "start_stream"):
+                        out_stream.start_stream()
+                    if out_b_stream is not None and hasattr(out_b_stream, "start_stream"):
+                        out_b_stream.start_stream()
+                    if hasattr(in_stream, "start_stream"):
+                        in_stream.start_stream()
 
                 if self._bypassed:
                     self._set_status("bypass", "BYPASS A/B (Sonido original sin EQ)")
                 else:
                     self._set_status("ready", "Motor listo — reproduce audio en Windows")
 
-                # Heartbeat cada 100 ms: evalúa señal, desconexión de B y Sleep Timer
+                # Heartbeat cada 100 ms sin retener PORTAUDIO_LOCK
                 while not self._stop_event.wait(0.10):
                     self._tick_sleep_timer()
 
@@ -2227,14 +2243,15 @@ class NativeDspEngine:
 
                     if out_b_stream is not None and self._dual_b_disconnected_flag:
                         log_audio("Cerrando stream secundario tras desconexión sin afectar Bocina A.", "WARN")
-                        try:
-                            out_b_stream.stop_stream()
-                        except Exception as exc:
-                            log_audio(f"Error deteniendo stream B desconectado: {exc}", "WARN")
-                        try:
-                            out_b_stream.close()
-                        except Exception as exc:
-                            log_audio(f"Error cerrando stream B desconectado: {exc}", "WARN")
+                        with PORTAUDIO_LOCK:
+                            try:
+                                out_b_stream.stop_stream()
+                            except Exception as exc:
+                                log_audio(f"Error deteniendo stream B desconectado: {exc}", "WARN")
+                            try:
+                                out_b_stream.close()
+                            except Exception as exc:
+                                log_audio(f"Error cerrando stream B desconectado: {exc}", "WARN")
                         out_b_stream = None
                         with self._telemetry_lock:
                             self._dual_active = False
@@ -2277,25 +2294,28 @@ class NativeDspEngine:
                 self._set_status("error", f"Error de motor: {short_reason}")
                 log_audio(f"Excepción fatal en _stream_worker: {exc}\n{tb}", "ERROR")
             finally:
-                for label, stream in (
-                    ("entrada", in_stream),
-                    ("salida A", out_stream),
-                    ("salida B", out_b_stream),
-                ):
-                    if stream is not None:
+                with PORTAUDIO_LOCK:
+                    for label, stream in (
+                        ("entrada", in_stream),
+                        ("salida A", out_stream),
+                        ("salida B", out_b_stream),
+                    ):
+                        if stream is not None:
+                            try:
+                                stream.stop_stream()
+                            except Exception as exc:
+                                log_audio(f"Error deteniendo stream de {label}: {exc}", "WARN")
+                            try:
+                                stream.close()
+                            except Exception as exc:
+                                log_audio(f"Error cerrando stream de {label}: {exc}", "WARN")
+                    if pa is not None:
                         try:
-                            stream.stop_stream()
+                            pa.terminate()
                         except Exception as exc:
-                            log_audio(f"Error deteniendo stream de {label}: {exc}", "WARN")
-                        try:
-                            stream.close()
-                        except Exception as exc:
-                            log_audio(f"Error cerrando stream de {label}: {exc}", "WARN")
-                if pa is not None:
-                    try:
-                        pa.terminate()
-                    except Exception as exc:
-                        log_audio(f"Error cerrando PyAudioWPatch: {exc}", "WARN")
+                            log_audio(f"Error cerrando PyAudioWPatch: {exc}", "WARN")
+                    if pa_marked_active:
+                        mark_portaudio_stream_inactive()
 
                 if self._sleep_stopped_by_timer:
                     pending_sleep_cb = self._sleep_completed_pending
@@ -2317,7 +2337,7 @@ class NativeDspEngine:
     # Generador de Tono Senoidal Continuo (Buscador de Resonancias)
     # ------------------------------------------------------------------
     def start_resonance_tone(self, freq_hz: float = 250.0, level_dbfs: float = -18.0) -> bool:
-        """Inicia tono senoidal limpio y continuo para localizar resonancias físicas."""
+        """Inicia tono senoidal limpio y continuo procesado por la EQ activa para localizar resonancias físicas."""
         if pyaudio is None or np is None:
             return False
         self.set_resonance_frequency(freq_hz)
@@ -2332,29 +2352,111 @@ class NativeDspEngine:
         def _tone_worker() -> None:
             pa = None
             stream = None
+            pa_marked_active = False
             with com_thread_scope():
                 try:
                     out_dev = resolve_output_device(self._output_device_name)
                     if out_dev is None:
                         raise RuntimeError("No hay bocina física WASAPI para el tono de resonancia.")
-                    pa = pyaudio.PyAudio()
-                    stream, actual_sr, actual_ch, out_fmt = _open_stream_with_fallback(
-                        pa,
-                        device_index=out_dev.index,
-                        channels=max(1, int(out_dev.max_output_channels)),
-                        rate=int(out_dev.default_sample_rate),
-                        is_input=False,
-                        frames_per_buffer=self.block_frames,
-                        stream_callback=None,
-                        in_rate=self._in_sr if self._in_sr > 0 else None,
+                    preferred_in_rate = (
+                        self._in_sr if (self._in_sr > 0 and self._in_sr <= 96000) else 48000
                     )
+                    with PORTAUDIO_LOCK:
+                        mark_portaudio_stream_active()
+                        pa_marked_active = True
+                        pa = pyaudio.PyAudio()
+                        live_out_idx = resolve_live_device_index(pa, out_dev, is_input=False)
+                        stream, actual_sr, actual_ch, out_fmt = _open_stream_with_fallback(
+                            pa,
+                            device_index=live_out_idx,
+                            channels=max(1, int(out_dev.max_output_channels)),
+                            rate=int(out_dev.default_sample_rate),
+                            is_input=False,
+                            frames_per_buffer=self.block_frames,
+                            stream_callback=None,
+                            in_rate=preferred_in_rate,
+                        )
+
                     is_f32 = out_fmt == "float32"
+                    if not self.is_running or self._same_endpoint_conflict:
+                        with self._telemetry_lock:
+                            self._out_sr = actual_sr
+                            self._out_ch = actual_ch
+                            self._out_fmt_name = out_fmt
+                            self._out_is_float32 = is_f32
+                            self._active_output_label = out_dev.name
+
+                    tone_proc = BiquadBlockProcessor(sample_rate_hz=float(actual_sr))
+
+                    def _sync_tone_chain() -> tuple[Any, ...]:
+                        rev_val = self._dsp_revision
+                        dsp_ref = self._last_dsp
+                        bypassed_val = self._bypassed
+                        hpf_val = self._last_hpf_enabled
+                        lim_val = self._last_limiter_enabled
+                        bass_val = self._last_bass_db
+                        treble_val = self._last_treble_db
+                        fit_val = self._last_fit_mode
+                        cf_en_val = self._last_crossfeed_enabled
+                        cf_str_val = self._last_crossfeed_strength
+                        sib_en_val = self._last_sibilance_guard_enabled
+                        sib_hz_val = self._last_sibilance_guard_hz
+                        if dsp_ref is not None:
+                            chain = build_biquad_chain(
+                                dsp=dsp_ref,
+                                fs=float(actual_sr),
+                                hpf_enabled=hpf_val,
+                                limiter_enabled=lim_val,
+                                bass_db=bass_val,
+                                treble_db=treble_val,
+                                fit_mode=fit_val,
+                                crossfeed_enabled=cf_en_val,
+                                crossfeed_strength=cf_str_val,
+                                sibilance_guard_enabled=sib_en_val,
+                                sibilance_guard_hz=sib_hz_val,
+                            )
+                            tone_proc.update_chain(chain, bypassed=bypassed_val)
+                        else:
+                            tone_proc.set_bypassed(bypassed_val)
+                        return (
+                            rev_val,
+                            bypassed_val,
+                            hpf_val,
+                            lim_val,
+                            bass_val,
+                            treble_val,
+                            fit_val,
+                            cf_en_val,
+                            cf_str_val,
+                            sib_en_val,
+                            sib_hz_val,
+                        )
+
+                    last_cfg_sig = _sync_tone_chain()
+                    tone_proc.reset_states()
+
                     phase = 0.0
                     amp = 10.0 ** (self._tone_level_dbfs / 20.0)
                     idx_arr = np.arange(self.block_frames, dtype=np.float64)
                     stereo_buf = np.zeros((self.block_frames, 2), dtype=np.float32)
 
                     while not self._tone_stop_event.is_set():
+                        current_sig = (
+                            self._dsp_revision,
+                            self._bypassed,
+                            self._last_hpf_enabled,
+                            self._last_limiter_enabled,
+                            self._last_bass_db,
+                            self._last_treble_db,
+                            self._last_fit_mode,
+                            self._last_crossfeed_enabled,
+                            self._last_crossfeed_strength,
+                            self._last_sibilance_guard_enabled,
+                            self._last_sibilance_guard_hz,
+                        )
+                        if current_sig != last_cfg_sig:
+                            last_cfg_sig = _sync_tone_chain()
+
                         freq = clamp(self._tone_freq_hz, 40.0, min(6000.0, actual_sr * 0.42))
                         step = (2.0 * math.pi * freq) / float(actual_sr)
                         phases = phase + step * idx_arr
@@ -2362,26 +2464,37 @@ class NativeDspEngine:
                         phase = float((phase + step * self.block_frames) % (2.0 * math.pi))
                         stereo_buf[:, 0] = wave
                         stereo_buf[:, 1] = wave
-                        out_bytes = _stereo_float32_to_output_bytes(stereo_buf, actual_ch, is_f32)
+                        processed, peak, rms, lim_hit = tone_proc.process_block_numpy(stereo_buf)
+                        self._push_rta_mono(processed)
+                        out_bytes = _stereo_float32_to_output_bytes(processed, actual_ch, is_f32)
                         if out_bytes:
                             stream.write(out_bytes)
+                        with self._telemetry_lock:
+                            self._peak_level = 0.45 * self._peak_level + 0.55 * peak
+                            self._rms_db = max(-60.0, 20.0 * math.log10(max(1e-4, rms)))
+                            self._last_rms_linear = rms
+                            self._limiter_engaged = lim_hit
+                            self._last_audio_ts = time.monotonic()
                 except Exception as exc:
                     log_audio(f"Error en generador de tono de resonancia: {exc}", "ERROR", exc_info=True)
                 finally:
-                    if stream is not None:
-                        try:
-                            stream.stop_stream()
-                        except Exception as exc:
-                            log_audio(f"Error deteniendo stream de tono: {exc}", "WARN")
-                        try:
-                            stream.close()
-                        except Exception as exc:
-                            log_audio(f"Error cerrando stream de tono: {exc}", "WARN")
-                    if pa is not None:
-                        try:
-                            pa.terminate()
-                        except Exception as exc:
-                            log_audio(f"Error cerrando PyAudio de tono: {exc}", "WARN")
+                    with PORTAUDIO_LOCK:
+                        if stream is not None:
+                            try:
+                                stream.stop_stream()
+                            except Exception as exc:
+                                log_audio(f"Error deteniendo stream de tono: {exc}", "WARN")
+                            try:
+                                stream.close()
+                            except Exception as exc:
+                                log_audio(f"Error cerrando stream de tono: {exc}", "WARN")
+                        if pa is not None:
+                            try:
+                                pa.terminate()
+                            except Exception as exc:
+                                log_audio(f"Error cerrando PyAudio de tono: {exc}", "WARN")
+                        if pa_marked_active:
+                            mark_portaudio_stream_inactive()
                     with self._telemetry_lock:
                         self._tone_active = False
 
@@ -2459,6 +2572,7 @@ class NativeDspEngine:
         def _worker() -> None:
             pa = None
             stream = None
+            pa_marked_active = False
             ok = False
             result_msg = ""
             with com_thread_scope():
@@ -2469,22 +2583,28 @@ class NativeDspEngine:
 
                     req_out_sr = int(out_dev.default_sample_rate)
                     req_out_ch = max(1, int(out_dev.max_output_channels))
-                    preferred_in_rate = self._in_sr if self._in_sr > 0 else None
-
-                    pa = pyaudio.PyAudio()
-                    stream, actual_out_sr, actual_out_ch, out_fmt_name = _open_stream_with_fallback(
-                        pa,
-                        device_index=out_dev.index,
-                        channels=req_out_ch,
-                        rate=req_out_sr,
-                        is_input=False,
-                        frames_per_buffer=self.block_frames,
-                        stream_callback=None,
-                        in_rate=preferred_in_rate,
+                    preferred_in_rate = (
+                        self._in_sr if (self._in_sr > 0 and self._in_sr <= 96000) else 48000
                     )
+
+                    with PORTAUDIO_LOCK:
+                        mark_portaudio_stream_active()
+                        pa_marked_active = True
+                        pa = pyaudio.PyAudio()
+                        live_out_idx = resolve_live_device_index(pa, out_dev, is_input=False)
+                        stream, actual_out_sr, actual_out_ch, out_fmt_name = _open_stream_with_fallback(
+                            pa,
+                            device_index=live_out_idx,
+                            channels=req_out_ch,
+                            rate=req_out_sr,
+                            is_input=False,
+                            frames_per_buffer=self.block_frames,
+                            stream_callback=None,
+                            in_rate=preferred_in_rate,
+                        )
                     out_is_f32 = out_fmt_name == "float32"
 
-                    if not self.is_running:
+                    if not self.is_running or self._same_endpoint_conflict:
                         with self._telemetry_lock:
                             self._out_sr = actual_out_sr
                             self._out_ch = actual_out_ch
@@ -2601,20 +2721,23 @@ class NativeDspEngine:
                         self._last_error_details = f"{exc}\n{tb}"
                     log_audio(f"{result_msg}\n{tb}", "ERROR")
                 finally:
-                    if stream is not None:
-                        try:
-                            stream.stop_stream()
-                        except Exception as exc:
-                            log_audio(f"Error deteniendo stream de prueba: {exc}", "WARN")
-                        try:
-                            stream.close()
-                        except Exception as exc:
-                            log_audio(f"Error cerrando stream de prueba: {exc}", "WARN")
-                    if pa is not None:
-                        try:
-                            pa.terminate()
-                        except Exception as exc:
-                            log_audio(f"Error cerrando PyAudio en prueba: {exc}", "WARN")
+                    with PORTAUDIO_LOCK:
+                        if stream is not None:
+                            try:
+                                stream.stop_stream()
+                            except Exception as exc:
+                                log_audio(f"Error deteniendo stream de prueba: {exc}", "WARN")
+                            try:
+                                stream.close()
+                            except Exception as exc:
+                                log_audio(f"Error cerrando stream de prueba: {exc}", "WARN")
+                        if pa is not None:
+                            try:
+                                pa.terminate()
+                            except Exception as exc:
+                                log_audio(f"Error cerrando PyAudio en prueba: {exc}", "WARN")
+                        if pa_marked_active:
+                            mark_portaudio_stream_inactive()
                     with self._telemetry_lock:
                         self._is_testing_speaker = False
                     self._test_lock.release()
@@ -2654,6 +2777,7 @@ class NativeDspEngine:
             pa = None
             stream_a = None
             stream_b = None
+            pa_marked_active = False
             ok = False
             result_msg = ""
             with com_thread_scope():
@@ -2663,28 +2787,33 @@ class NativeDspEngine:
                     if out_a is None or out_b is None:
                         raise RuntimeError("Selecciona Bocina Principal y Bocina Secundaria (B) para calibrar sincronía.")
 
-                    pa = pyaudio.PyAudio()
-                    base_sr = 48000
-                    stream_a, sr_a, ch_a, fmt_a = _open_stream_with_fallback(
-                        pa,
-                        device_index=out_a.index,
-                        channels=max(1, int(out_a.max_output_channels)),
-                        rate=int(out_a.default_sample_rate),
-                        is_input=False,
-                        frames_per_buffer=self.block_frames,
-                        stream_callback=None,
-                        in_rate=base_sr,
-                    )
-                    stream_b, sr_b, ch_b, fmt_b = _open_stream_with_fallback(
-                        pa,
-                        device_index=out_b.index,
-                        channels=max(1, int(out_b.max_output_channels)),
-                        rate=int(out_b.default_sample_rate),
-                        is_input=False,
-                        frames_per_buffer=self.block_frames,
-                        stream_callback=None,
-                        in_rate=sr_a,
-                    )
+                    with PORTAUDIO_LOCK:
+                        mark_portaudio_stream_active()
+                        pa_marked_active = True
+                        pa = pyaudio.PyAudio()
+                        base_sr = 48000
+                        live_a_idx = resolve_live_device_index(pa, out_a, is_input=False)
+                        stream_a, sr_a, ch_a, fmt_a = _open_stream_with_fallback(
+                            pa,
+                            device_index=live_a_idx,
+                            channels=max(1, int(out_a.max_output_channels)),
+                            rate=int(out_a.default_sample_rate),
+                            is_input=False,
+                            frames_per_buffer=self.block_frames,
+                            stream_callback=None,
+                            in_rate=base_sr,
+                        )
+                        live_b_idx = resolve_live_device_index(pa, out_b, is_input=False)
+                        stream_b, sr_b, ch_b, fmt_b = _open_stream_with_fallback(
+                            pa,
+                            device_index=live_b_idx,
+                            channels=max(1, int(out_b.max_output_channels)),
+                            rate=int(out_b.default_sample_rate),
+                            is_input=False,
+                            frames_per_buffer=self.block_frames,
+                            stream_callback=None,
+                            in_rate=sr_a,
+                        )
                     f32_a = fmt_a == "float32"
                     f32_b = fmt_b == "float32"
 
@@ -2727,21 +2856,24 @@ class NativeDspEngine:
                     result_msg = f"Error en pulso de sincronía dual: {exc}"
                     log_audio(f"{result_msg}\n{tb}", "ERROR")
                 finally:
-                    for label, st in (("pulso A", stream_a), ("pulso B", stream_b)):
-                        if st is not None:
+                    with PORTAUDIO_LOCK:
+                        for label, st in (("pulso A", stream_a), ("pulso B", stream_b)):
+                            if st is not None:
+                                try:
+                                    st.stop_stream()
+                                except Exception as exc:
+                                    log_audio(f"Error deteniendo {label}: {exc}", "WARN")
+                                try:
+                                    st.close()
+                                except Exception as exc:
+                                    log_audio(f"Error cerrando {label}: {exc}", "WARN")
+                        if pa is not None:
                             try:
-                                st.stop_stream()
+                                pa.terminate()
                             except Exception as exc:
-                                log_audio(f"Error deteniendo {label}: {exc}", "WARN")
-                            try:
-                                st.close()
-                            except Exception as exc:
-                                log_audio(f"Error cerrando {label}: {exc}", "WARN")
-                    if pa is not None:
-                        try:
-                            pa.terminate()
-                        except Exception as exc:
-                            log_audio(f"Error cerrando PyAudio en pulso dual: {exc}", "WARN")
+                                log_audio(f"Error cerrando PyAudio en pulso dual: {exc}", "WARN")
+                        if pa_marked_active:
+                            mark_portaudio_stream_inactive()
                     with self._telemetry_lock:
                         self._is_testing_speaker = False
                     self._test_lock.release()

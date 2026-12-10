@@ -22,10 +22,12 @@ Motor DSP autónomo en tiempo real (WASAPI Loopback + pycaw + Biquad IIR Zero-Al
 from __future__ import annotations
 
 import copy
+from datetime import datetime
 import os
 from pathlib import Path
 import sys
 import threading
+import traceback
 from typing import Any
 
 try:
@@ -51,6 +53,7 @@ from audio.device_manager import (
     list_output_devices,
     log_audio,
     open_windows_app_volume_settings,
+    refresh_wasapi_device_cache,
     resolve_output_device,
     resolve_secondary_output_device,
     set_autostart_with_windows,
@@ -59,6 +62,12 @@ from audio.device_manager import (
 from audio.dsp_engine import NativeDspEngine, get_audio_engine_log_path
 from audio.dual_sync import DualSyncProfileStore
 from audio.session_isolator import emergency_unmute_all
+from core.speaker_repository import (
+    SpeakerRepository,
+    get_app_data_dir,
+    resolve_resource_path,
+    sanitize_speaker,
+)
 from core.eq_calculator import (
     ALL_PRESETS,
     FIT_MODES,
@@ -81,7 +90,6 @@ from core.eq_calculator import (
     round_to_half_db,
     to_slug,
 )
-from core.speaker_repository import SpeakerRepository, resolve_resource_path, sanitize_speaker
 from ui.calibration_wizard import CalibrationWizardDialog, merge_notch_filters
 from ui.curve_canvas import FrequencyCurveCanvas
 from ui.mini_window import OpenSpeakerMiniWindow
@@ -154,6 +162,7 @@ class OpenSpeakerDesktopApp:
         self.root = root
         self.root.title("OpenSpeaker EQ")
         self.root.minsize(1180, 720)
+        self.root.report_callback_exception = self._on_tk_callback_exception
 
         apply_dark_theme(self.root)
         self._apply_window_icon()
@@ -243,17 +252,17 @@ class OpenSpeakerDesktopApp:
         self.audio_engine.start()
 
         self.tray = TrayController(
-            on_open_window=lambda: self.root.after(0, self.show_window),
-            on_toggle_bypass=lambda: self.root.after(0, self.toggle_bypass),
-            on_select_preset=lambda pid: self.root.after(0, lambda: self.select_preset(pid)),
-            on_exit_app=lambda: self.root.after(0, self.quit_completely),
+            on_open_window=lambda: self._safe_ui_call(self.show_window),
+            on_toggle_bypass=lambda: self._safe_ui_call(self.toggle_bypass),
+            on_select_preset=lambda pid: self._safe_ui_call(lambda p=pid: self.select_preset(p)),
+            on_exit_app=lambda: self._safe_ui_call(self.quit_completely),
             get_state=lambda: (
                 bool(self.settings.get("bypassed", False)),
                 str(self.settings.get("preset_id", "flat_target")),
                 str(self.active_speaker.get("model_name", "OpenSpeaker EQ")),
             ),
-            on_toggle_mini=lambda: self.root.after(0, self.toggle_mini_window),
-            on_toggle_dual=lambda: self.root.after(0, self._toggle_dual_from_tray),
+            on_toggle_mini=lambda: self._safe_ui_call(self.toggle_mini_window),
+            on_toggle_dual=lambda: self._safe_ui_call(self._toggle_dual_from_tray),
             get_extended_state=lambda: {
                 "mini_open": bool(self.mini_window and self.mini_window.is_open()),
                 "dual_enabled": bool((self.settings.get("dual_output") or {}).get("enabled", False)),
@@ -269,7 +278,6 @@ class OpenSpeakerDesktopApp:
             self._set_ui_visibility(False)
 
         self._telemetry_after_id = self.root.after(120, self._poll_audio_status)
-        self._hotplug_after_id = self.root.after(2500, self._poll_device_hotplug)
 
     def _configure_initial_window_geometry(self, start_minimized: bool = False) -> None:
         screen_w = self.root.winfo_screenwidth()
@@ -323,6 +331,48 @@ class OpenSpeakerDesktopApp:
         self.audio_engine.set_ui_visible(vis)
         if hasattr(self, "curve_canvas"):
             self.curve_canvas.set_visible(vis)
+
+    def _widget_alive(self, widget: Any) -> bool:
+        if widget is None or self._closing:
+            return False
+        try:
+            return bool(widget.winfo_exists())
+        except Exception:
+            return False
+
+    def _safe_ui_call(self, callback: Any) -> None:
+        if self._closing or callback is None or not self._widget_alive(self.root):
+            return
+
+        def _dispatch() -> None:
+            if self._closing or not self._widget_alive(self.root):
+                return
+            try:
+                callback()
+            except Exception as exc:
+                log_audio(f"Excepción en callback seguro UI: {exc}", "ERROR", exc_info=True)
+
+        try:
+            self.root.after(0, _dispatch)
+        except Exception as exc:
+            log_audio(f"No se pudo encolar callback UI: {exc}", "DEBUG")
+
+    def _on_tk_callback_exception(self, exc_type: Any, exc_value: Any, exc_tb: Any) -> None:
+        formatted = "".join(traceback.format_exception(exc_type, exc_value, exc_tb))
+        log_audio(f"Excepción en callback Tkinter: {exc_value}\n{formatted}", "ERROR")
+        try:
+            app_dir = get_app_data_dir()
+            os.makedirs(app_dir, exist_ok=True)
+            ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            with open(app_dir / "crash.log", "a", encoding="utf-8", errors="replace", newline="\n") as fh:
+                fh.write(f"[{ts}] EXCEPCION_TKINTER:\n{formatted}\n")
+        except OSError:
+            pass
+        if hasattr(self, "diag_feedback_lbl") and self._widget_alive(self.diag_feedback_lbl):
+            try:
+                self.diag_feedback_lbl.configure(text=f"Error UI controlado: {exc_value}")
+            except Exception:
+                pass
 
     # ------------------------------------------------------------------
     # Construcción Bento Grid v2.0
@@ -1000,11 +1050,11 @@ class OpenSpeakerDesktopApp:
 
         RoundedButton(
             hdr,
-            text="Refrescar",
-            command=lambda: self._refresh_audio_devices(restart_engine=True),
+            text="Actualizar dispositivos",
+            command=lambda: self._refresh_audio_devices(restart_engine=True, force_refresh=True),
             radius=8,
             height=24,
-            width=82,
+            width=148,
             font=FONTS["small"],
             parent_bg=COLORS["bg_card"],
         ).pack(side="right")
@@ -2205,14 +2255,30 @@ class OpenSpeakerDesktopApp:
     # ------------------------------------------------------------------
     # Audio Nativo WASAPI, Auto-Perfil por Bocina y Salida Dual A+B
     # ------------------------------------------------------------------
-    def _refresh_audio_devices(self, restart_engine: bool = True) -> None:
+    def _refresh_audio_devices(
+        self,
+        restart_engine: bool = True,
+        force_refresh: bool = False,
+    ) -> None:
+        was_running = bool(force_refresh and restart_engine and self.audio_engine.is_running)
+        if was_running:
+            try:
+                self.audio_engine.stop()
+            except Exception as stop_exc:
+                log_audio(f"Advertencia deteniendo motor antes de actualizar dispositivos: {stop_exc}", "WARN")
+
         try:
-            self._output_devices = list_output_devices()
-            self._input_devices = list_input_devices(include_loopbacks=True)
-            self._last_device_sig = compute_device_signature()
+            if force_refresh:
+                refresh_wasapi_device_cache(force_refresh=True)
+            self._output_devices = list_output_devices(force_refresh=False)
+            self._input_devices = list_input_devices(include_loopbacks=True, force_refresh=False)
+            self._last_device_sig = compute_device_signature(force_refresh=False)
         except Exception as exc:
             log_audio(f"Error enumerando dispositivos WASAPI en interfaz: {exc}", "ERROR", exc_info=True)
-            self.diag_feedback_lbl.configure(text=f"Error listando audio: {exc}")
+            if self._widget_alive(getattr(self, "diag_feedback_lbl", None)):
+                self.diag_feedback_lbl.configure(text=f"Error listando audio: {exc}")
+            if was_running:
+                self.audio_engine.start()
             return
 
         selected_primary: AudioDeviceInfo | None = None
@@ -2278,9 +2344,11 @@ class OpenSpeakerDesktopApp:
                 audio_mode="smart_global",
                 output_device_name=str(self.settings.get("output_device_name", "")),
                 input_device_name=str(self.settings.get("input_device_name", "")),
-                restart_if_running=True,
+                restart_if_running=not was_running,
             )
-            self._push_dual_config_to_engine(restart_if_running=True)
+            self._push_dual_config_to_engine(restart_if_running=not was_running)
+            if was_running or not self.audio_engine.is_running:
+                self.audio_engine.start()
 
     def _on_output_device_selected(self, _event: Any) -> None:
         chosen_label = self.output_device_var.get()
@@ -2444,19 +2512,17 @@ class OpenSpeakerDesktopApp:
 
         def _on_done(_ok: bool, msg: str) -> None:
             def _ui_restore() -> None:
-                if self._closing:
+                if not self._widget_alive(self.test_speaker_btn):
                     return
                 is_hp_now = self.repo.get_device_class(self.active_speaker) == "headphone"
                 self.test_speaker_btn.set_disabled(False)
                 self.test_speaker_btn.set_text(
                     "Probar Audífono (Ruido Rosa 3 s)" if is_hp_now else "Probar Bocina (Ruido Rosa 3 s)"
                 )
-                self.diag_feedback_lbl.configure(text=msg)
+                if self._widget_alive(self.diag_feedback_lbl):
+                    self.diag_feedback_lbl.configure(text=msg)
 
-            try:
-                self.root.after(0, _ui_restore)
-            except Exception as exc:
-                log_audio(f"Error restaurando botón de prueba de bocina: {exc}", "WARN")
+            self._safe_ui_call(_ui_restore)
 
         started = self.audio_engine.play_pink_noise_test(duration_sec=3.0, on_finish=_on_done)
         if not started:
@@ -2608,16 +2674,14 @@ class OpenSpeakerDesktopApp:
 
         def _done(_ok: bool, msg: str) -> None:
             def _ui() -> None:
-                if self._closing:
+                if not self._widget_alive(self.dual_pulse_btn):
                     return
                 self.dual_pulse_btn.set_disabled(False)
                 self.dual_pulse_btn.set_text("Pulso 10 s")
-                self.dual_feedback_lbl.configure(text=msg)
+                if self._widget_alive(self.dual_feedback_lbl):
+                    self.dual_feedback_lbl.configure(text=msg)
 
-            try:
-                self.root.after(0, _ui)
-            except Exception as exc:
-                log_audio(f"Error restaurando botón de pulso dual: {exc}", "WARN")
+            self._safe_ui_call(_ui)
 
         started = self.audio_engine.play_dual_sync_pulse(duration_sec=10.0, on_finish=_done)
         if not started:
@@ -2763,15 +2827,15 @@ class OpenSpeakerDesktopApp:
     def _start_sleep_timer(self, minutes: int) -> None:
         def _on_sleep_done() -> None:
             def _ui() -> None:
-                if self._closing:
+                if not self._widget_alive(self.sleep_countdown_lbl):
                     return
                 self.sleep_countdown_lbl.configure(text="Finalizado", fg=COLORS["accent_amber_text"])
-                self.diag_feedback_lbl.configure(text="Temporizador de sueño finalizado tras fade-out suave.")
+                if self._widget_alive(self.diag_feedback_lbl):
+                    self.diag_feedback_lbl.configure(
+                        text="Temporizador de sueño finalizado tras fade-out suave."
+                    )
 
-            try:
-                self.root.after(0, _ui)
-            except Exception as exc:
-                log_audio(f"Error actualizando UI al finalizar Sleep Timer: {exc}", "WARN")
+            self._safe_ui_call(_ui)
 
         self.audio_engine.start_sleep_timer(float(minutes), fade_sec=5.0, on_complete=_on_sleep_done)
         self.sleep_countdown_lbl.configure(text=f"{minutes:02d}:00", fg=COLORS["accent_cyan"])
@@ -2967,7 +3031,7 @@ class OpenSpeakerDesktopApp:
     # Telemetría UI (0 % CPU FFT cuando oculta, cero except pass)
     # ------------------------------------------------------------------
     def _poll_audio_status(self) -> None:
-        if self._closing:
+        if self._closing or not self._widget_alive(self.root):
             return
         try:
             tel = self.audio_engine.get_telemetry()
@@ -3007,7 +3071,7 @@ class OpenSpeakerDesktopApp:
                     )
                 elif state == "same_endpoint":
                     self.dsp_status_pill.set_badge(
-                        "SELECCIONA OTRA SALIDA O CABLE VIRTUAL",
+                        "EN ESPERA (1 SALIDA)",
                         bg_pill=COLORS["accent_amber_bg"],
                         fg_pill=COLORS["accent_amber_text"],
                         border_color="#4B3410",
@@ -3053,7 +3117,7 @@ class OpenSpeakerDesktopApp:
                 self.telemetry_line_lbl.configure(
                     text=f"In: {in_sr}Hz/{in_ch}ch | Out: {out_sr}Hz/{out_ch}ch | Tramas: {frames_cap} | Nivel: {rms_db:.1f} dBFS"
                 )
-                if tel.get("is_testing_speaker"):
+                if tel.get("is_testing_speaker") or tel.get("tone_active"):
                     self.diag_feedback_lbl.configure(
                         text="Reproduciendo prueba directa de audio DSP en la(s) bocina(s) física(s)..."
                     )
@@ -3096,7 +3160,7 @@ class OpenSpeakerDesktopApp:
                 # Diagnóstico de sesiones de navegadores web (pycaw)
                 b_diag = tel.get("browser_diagnostics") or {}
                 b_status = str(b_diag.get("status") or "idle")
-                b_summary = str(b_diag.get("summary") or "Sin navegador activo")
+                b_summary = str(b_diag.get("summary") or b_diag.get("headline") or "Sin navegador activo")
                 b_detail = str(b_diag.get("detail") or "")
                 if b_status == "ok":
                     self.browser_diag_badge.set_badge(
@@ -3105,7 +3169,14 @@ class OpenSpeakerDesktopApp:
                         fg_pill=COLORS["accent_green_text"],
                         border_color="#14492E",
                     )
-                elif b_status in ("mismatch", "same_endpoint_loop", "virtual_cable_recommended"):
+                elif b_status in (
+                    "device_mismatch",
+                    "bypassing_eq_same_endpoint",
+                    "bypassing_eq_direct_output",
+                    "mismatch",
+                    "same_endpoint_loop",
+                    "virtual_cable_recommended",
+                ):
                     self.browser_diag_badge.set_badge(
                         "REVISAR WEB",
                         bg_pill=COLORS["accent_amber_bg"],
@@ -3165,29 +3236,20 @@ class OpenSpeakerDesktopApp:
             except Exception as ui_exc:
                 log_audio(f"Error reportando telemetría UI: {ui_exc}", "WARN")
         finally:
-            if not self._closing:
+            if not self._closing and self._widget_alive(self.root):
                 self._telemetry_after_id = self.root.after(120, self._poll_audio_status)
 
     def _poll_device_hotplug(self) -> None:
+        """
+        Desactivado el sondeo periódico con PyAudio() en segundo plano para evitar
+        corrupción de índices en PortAudio. El usuario refresca manualmente con 'Actualizar dispositivos'.
+        """
         if self._closing:
             return
-        if not self._device_scan_inflight:
-            self._device_scan_inflight = True
-
-            def _scan() -> None:
-                with com_thread_scope():
-                    try:
-                        sig = compute_device_signature()
-                        if sig != self._last_device_sig and not self._closing:
-                            self.root.after(0, lambda: self._refresh_audio_devices(restart_engine=True))
-                    except Exception as exc:
-                        log_audio(f"Error detectando hot-plug de audio: {exc}", "WARN", exc_info=True)
-                    finally:
-                        self._device_scan_inflight = False
-
-            threading.Thread(target=_scan, daemon=True).start()
-
-        self._hotplug_after_id = self.root.after(2500, self._poll_device_hotplug)
+        try:
+            self._hotplug_after_id = None
+        except Exception as exc:
+            log_audio(f"Advertencia limpiando estado de hotplug: {exc}", "DEBUG")
 
     # ------------------------------------------------------------------
     # Modos de pantalla (Maximizado / F11 / Esc)
@@ -4221,12 +4283,15 @@ class OpenSpeakerDesktopApp:
     # Ciclo de ventana, Diagnóstico y Bandeja
     # ------------------------------------------------------------------
     def _on_close_requested(self) -> None:
-        if self.tray_toggle.get() and self.tray.is_supported:
-            self.root.withdraw()
-            self._set_ui_visibility(False)
-            self.repo.save_settings(self.settings)
-        else:
-            self.quit_completely()
+        try:
+            if hasattr(self, "tray_toggle") and self.tray_toggle.get() and self.tray.is_supported:
+                self.root.withdraw()
+                self._set_ui_visibility(False)
+                self.repo.save_settings(self.settings)
+                return
+        except Exception as exc:
+            log_audio(f"Error ocultando ventana en bandeja al cerrar: {exc}", "WARN", exc_info=True)
+        self.quit_completely()
 
     def show_window(self) -> None:
         self.root.deiconify()
@@ -4290,7 +4355,7 @@ class OpenSpeakerDesktopApp:
             f"• Salida Principal (A): {tel.get('output_name') or 'Predeterminado'} ({out_sr} Hz, {out_ch} ch, {out_fmt})",
             f"• Salida Dual (B): {dual_desc}",
             f"• Verificación DSP en muestras: Δ Pico={eq_d:.2f} dB · Δ RMS={eq_rms_d:.2f} dB · Probe arranque={probe_d:.2f} dB · Activo={'SÍ' if tel.get('eq_processing_verified') else 'En espera/Plano'}",
-            f"• Navegadores web (pycaw): [{b_diag.get('status', 'idle')}] {b_diag.get('summary', 'Sin sesiones')} — {b_diag.get('detail', '')}",
+            f"• Navegadores web (pycaw): [{b_diag.get('status', 'idle')}] {b_diag.get('summary') or b_diag.get('headline', 'Sin sesiones')} — {b_diag.get('detail', '')}",
             f"• Tramas: Capturadas={frames_cap} · Reproducidas={frames_play} · Nivel={rms_db:.1f} dBFS · Headroom={tel.get('headroom_db', 0):.1f} dB",
             f"• Último error: {tel.get('last_error') or 'Ninguno'}",
         ]

@@ -314,6 +314,215 @@ class Phase2AudioTests(unittest.TestCase):
         self.assertTrue(args.check_audio_deps)
         self.assertTrue(args.minimized)
 
+    def test_09_portaudio_active_guard_and_live_index_remapping(self) -> None:
+        device_manager.clear_wasapi_device_cache()
+        sample_out = device_manager.AudioDeviceInfo(
+            index=10,
+            name="Altavoces (Realtek High Definition Audio)",
+            max_input_channels=0,
+            max_output_channels=2,
+            default_sample_rate=192000,
+            host_api_name="Windows WASAPI",
+            is_wasapi=True,
+            is_loopback=False,
+            is_default_output=True,
+            is_default_input=False,
+        )
+        # Pre-poblar caché y verificar que con stream activo no se vuelve a abrir PyAudio()
+        with device_manager._DEVICE_CACHE_LOCK:
+            device_manager._CACHED_OUTPUTS = [sample_out]
+            device_manager._CACHED_LOOPBACKS = []
+            device_manager._CACHED_INPUTS = []
+            device_manager._DEVICE_CACHE_POPULATED = True
+
+        device_manager.mark_portaudio_stream_active()
+        try:
+            with mock.patch.object(device_manager, "_open_pyaudio", side_effect=AssertionError("No debe abrir PyAudio con stream activo")):
+                outs = device_manager.list_output_devices(force_refresh=True)
+                self.assertEqual(len(outs), 1)
+                self.assertEqual(outs[0].name, sample_out.name)
+        finally:
+            device_manager.mark_portaudio_stream_inactive()
+            device_manager.clear_wasapi_device_cache()
+
+        # Simular desplazamiento de índices en PortAudio (idx 10 previo -> Errno -9996 en 14..17, ahora en idx 3)
+        class _ShiftedPa:
+            def get_device_count(self):
+                return 6
+
+            def get_host_api_info_by_type(self, _t):
+                return {"index": 2, "name": "Windows WASAPI", "deviceCount": 4, "defaultOutputDevice": 3, "defaultInputDevice": -1}
+
+            def get_device_info_by_host_api_device_index(self, _host_idx, api_dev_idx):
+                if api_dev_idx == 0:
+                    return {"index": 3, "name": "Altavoces (Realtek High Definition Audio)", "hostApi": 2, "maxInputChannels": 0, "maxOutputChannels": 2, "defaultSampleRate": 192000.0, "isLoopbackDevice": False}
+                raise OSError(-9996, "Invalid device info")
+
+            def get_device_info_by_index(self, idx):
+                if idx == 3:
+                    return {"index": 3, "name": "Altavoces (Realtek High Definition Audio)", "hostApi": 2, "maxInputChannels": 0, "maxOutputChannels": 2, "defaultSampleRate": 192000.0, "isLoopbackDevice": False}
+                raise OSError(-9996, "Invalid device info")
+
+        with mock.patch.object(device_manager, "pyaudio", SimpleNamespace(paWASAPI=13)):
+            resolved_idx = device_manager.resolve_live_device_index(_ShiftedPa(), sample_out, is_input=False)
+        self.assertEqual(resolved_idx, 3)
+
+    def test_10_windowed_crash_hooks_and_com_guard(self) -> None:
+        import os
+        import threading as _thr
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            old_appdata = os.environ.get("APPDATA")
+            old_xdg = os.environ.get("XDG_CONFIG_HOME")
+            old_excepthook = sys.excepthook
+            old_thr_hook = _thr.excepthook
+            old_stderr = sys.stderr
+            try:
+                os.environ["APPDATA"] = tmpdir
+                os.environ["XDG_CONFIG_HOME"] = tmpdir
+                sys.stderr = None  # Simular binario PyInstaller --windowed
+                desktop_main.install_exception_logger(enable_unmute_hook=False)
+                crash_path = Path(tmpdir) / "OpenSpeakerEQ" / "crash.log"
+                self.assertTrue(crash_path.exists())
+                # Simular invocación de threading.excepthook sin stderr
+                try:
+                    raise RuntimeError("boom_test_thread")
+                except RuntimeError as exc:
+                    args = _thr.ExceptHookArgs((RuntimeError, exc, exc.__traceback__, _thr.current_thread()))
+                    _thr.excepthook(args)
+                content = crash_path.read_text(encoding="utf-8")
+                self.assertIn("boom_test_thread", content)
+            finally:
+                sys.stderr = old_stderr
+                sys.excepthook = old_excepthook
+                _thr.excepthook = old_thr_hook
+                if getattr(desktop_main, "_CRASH_LOG_HANDLE", None) is not None:
+                    try:
+                        import faulthandler
+                        faulthandler.disable()
+                    except Exception:
+                        pass
+                    desktop_main._CRASH_LOG_HANDLE.close()
+                    desktop_main._CRASH_LOG_HANDLE = None
+                if old_appdata is not None:
+                    os.environ["APPDATA"] = old_appdata
+                else:
+                    os.environ.pop("APPDATA", None)
+                if old_xdg is not None:
+                    os.environ["XDG_CONFIG_HOME"] = old_xdg
+                else:
+                    os.environ.pop("XDG_CONFIG_HOME", None)
+
+        # COM RPC_E_CHANGED_MODE (-2147417850) no debe provocar CoUninitialize()
+        from audio import session_isolator
+
+        class _MockComtypes:
+            def __init__(self):
+                self.uninit_calls = 0
+
+            def CoInitialize(self):
+                err = OSError("RPC_E_CHANGED_MODE")
+                err.winerror = -2147417850
+                raise err
+
+            def CoUninitialize(self):
+                self.uninit_calls += 1
+
+        mc = _MockComtypes()
+        with mock.patch.object(session_isolator, "comtypes", mc), mock.patch.object(sys, "platform", "win32"):
+            did = session_isolator._com_init()
+            session_isolator._com_uninit(did)
+        self.assertFalse(did)
+        self.assertEqual(mc.uninit_calls, 0)
+
+    @unittest.skipIf(dsp_engine.np is None, "NumPy no instalado en este entorno")
+    def test_11_single_output_idle_and_pink_noise_192khz_negotiation(self) -> None:
+        eng = dsp_engine.NativeDspEngine(block_frames=512)
+        spk = EMBEDDED_SPEAKERS[0]
+        dsp = calculate_dsp_profile(spk, preset_id="music")
+        eng.update_dsp_settings(dsp, bypassed=False)
+
+        lb = device_manager.AudioDeviceInfo(
+            index=13,
+            name="Altavoces (Realtek High Definition Audio) [Loopback]",
+            max_input_channels=2,
+            max_output_channels=0,
+            default_sample_rate=192000,
+            host_api_name="Windows WASAPI",
+            is_wasapi=True,
+            is_loopback=True,
+            is_default_output=False,
+            is_default_input=True,
+        )
+        out_realtek = device_manager.AudioDeviceInfo(
+            index=10,
+            name="Altavoces (Realtek High Definition Audio)",
+            max_input_channels=0,
+            max_output_channels=2,
+            default_sample_rate=192000,
+            host_api_name="Windows WASAPI",
+            is_wasapi=True,
+            is_loopback=False,
+            is_default_output=True,
+            is_default_input=False,
+        )
+
+        # Verificar que en modo 1 salida el worker entra en espera estable sin abrir PyAudio
+        def _stop_soon(*_a, **_kw):
+            eng._stop_event.set()
+            return True
+
+        with mock.patch.object(eng, "_resolve_stream_devices", return_value=(lb, out_realtek)), mock.patch.object(
+            dsp_engine, "pyaudio", SimpleNamespace(PyAudio=lambda: (_ for _ in ()).throw(AssertionError("No debe abrir PyAudio en 1 salida")))
+        ), mock.patch.object(eng._stop_event, "wait", side_effect=_stop_soon):
+            eng._stream_worker()
+        self.assertEqual(eng.get_telemetry()["state"], "same_endpoint")
+        self.assertIn("EN ESPERA (1 SALIDA)", eng.get_telemetry()["message"])
+
+        # Verificar que Pink Noise en 1 salida (Realtek 192 kHz) negocia 48000 Hz y aplica EQ
+        written_bytes: list[bytes] = []
+
+        class _FakeStream:
+            def write(self, data):
+                written_bytes.append(data)
+
+            def stop_stream(self):
+                pass
+
+            def close(self):
+                pass
+
+        class _FakePaPink:
+            def open(self, **kwargs):
+                if kwargs["rate"] > 96000:
+                    raise OSError(-9997, "Invalid sample rate")
+                return _FakeStream()
+
+            def terminate(self):
+                pass
+
+        done_evt = __import__("threading").Event()
+        results: list[tuple[bool, str]] = []
+
+        def _on_done(ok, msg):
+            results.append((ok, msg))
+            done_evt.set()
+
+        fake_pa_mod = SimpleNamespace(PyAudio=_FakePaPink, paFloat32=1, paInt16=8, paWASAPI=13)
+        with mock.patch.object(dsp_engine, "pyaudio", fake_pa_mod), mock.patch.object(
+            dsp_engine, "resolve_output_device", return_value=out_realtek
+        ):
+            started = eng.play_pink_noise_test(duration_sec=0.05, on_finish=_on_done)
+            self.assertTrue(started)
+            self.assertTrue(done_evt.wait(timeout=3.0))
+
+        self.assertEqual(len(results), 1)
+        self.assertTrue(results[0][0], results[0][1])
+        self.assertIn("48000 Hz", results[0][1])
+        self.assertGreater(len(written_bytes), 0)
+        self.assertFalse(device_manager.is_portaudio_stream_active())
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+

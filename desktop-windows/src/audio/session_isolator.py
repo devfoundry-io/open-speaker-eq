@@ -118,11 +118,13 @@ def _com_init() -> bool:
         comtypes.CoInitialize()
         return True
     except OSError as exc:
-        if getattr(exc, "winerror", None) != -2147417850:
-            log_audio(f"Advertencia CoInitialize en SessionIsolator: {exc}", "WARN", exc_info=True)
+        win_err = getattr(exc, "winerror", None)
+        hr_err = getattr(exc, "hresult", None)
+        if win_err not in (-2147417850, 0x80010106) and hr_err not in (-2147417850, 0x80010106):
+            log_audio(f"Advertencia CoInitialize en SessionIsolator: {exc}", "DEBUG")
         return False
     except Exception as exc:
-        log_audio(f"Error CoInitialize en SessionIsolator: {exc}", "ERROR", exc_info=True)
+        log_audio(f"Error CoInitialize en SessionIsolator: {exc}", "DEBUG")
         return False
 
 
@@ -131,7 +133,7 @@ def _com_uninit(did_init: bool) -> None:
         try:
             comtypes.CoUninitialize()
         except Exception as exc:
-            log_audio(f"Error CoUninitialize en SessionIsolator: {exc}", "WARN", exc_info=True)
+            log_audio(f"Error CoUninitialize en SessionIsolator: {exc}", "DEBUG")
 
 
 def _is_no_audio_device_com_error(exc: BaseException) -> bool:
@@ -349,6 +351,9 @@ def scan_browser_sessions(
                 continue
             seen_keys.add(dedup_key)
             records.append(rec)
+    except Exception as exc:
+        if not _is_no_audio_device_com_error(exc):
+            log_audio(f"Error transitorio COM escaneando sesiones de navegadores: {exc}", "DEBUG")
     finally:
         _com_uninit(did_init)
     return records
@@ -491,6 +496,7 @@ def diagnose_browser_routing(
         "status": status,
         "ok": status in ("ok", "no_browser_audio"),
         "headline": headline,
+        "summary": headline,
         "detail": detail,
         "capture_name": capture_name,
         "output_name": output_name,

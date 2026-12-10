@@ -148,7 +148,7 @@ class TrayController:
         menu_entries: list[Any] = [
             pystray.MenuItem(
                 "Abrir Consola Principal",
-                lambda _icon, _item: self.on_open_window(),
+                lambda _icon, _item: self._safe_call(self.on_open_window, label="Abrir Consola"),
                 default=True,
             ),
         ]
@@ -156,22 +156,22 @@ class TrayController:
             menu_entries.append(
                 pystray.MenuItem(
                     "Mini-Barra Flotante",
-                    lambda _icon, _item: self.on_toggle_mini(),
+                    lambda _icon, _item: self._safe_call(self.on_toggle_mini, label="Mini-Barra"),
                     checked=lambda _item: bool((self._safe_ext()).get("mini_open", False)),
                 )
             )
         menu_entries.append(
             pystray.MenuItem(
                 "Ecualizador activo (EQ ON)",
-                lambda _icon, _item: self.on_toggle_bypass(),
-                checked=lambda _item: not self.get_state()[0],
+                lambda _icon, _item: self._safe_call(self.on_toggle_bypass, label="Bypass EQ"),
+                checked=lambda _item: not self._safe_get_state()[0],
             )
         )
         if self.on_toggle_dual is not None:
             menu_entries.append(
                 pystray.MenuItem(
                     "Salida Dual Sincronizada (A+B)",
-                    lambda _icon, _item: self.on_toggle_dual(),
+                    lambda _icon, _item: self._safe_call(self.on_toggle_dual, label="Dual A+B"),
                     checked=lambda _item: bool((self._safe_ext()).get("dual_enabled", False)),
                 )
             )
@@ -183,16 +183,39 @@ class TrayController:
                 pystray.Menu.SEPARATOR,
                 pystray.MenuItem(
                     "Salir y restaurar audio",
-                    lambda _icon, _item: self.on_exit_app(),
+                    lambda _icon, _item: self._safe_call(self.on_exit_app, label="Salir"),
                 ),
             ]
         )
 
         menu = pystray.Menu(*menu_entries)
         self._icon = pystray.Icon("OpenSpeakerEQ", image, "OpenSpeaker EQ", menu)
-        self._thread = threading.Thread(target=self._icon.run, daemon=True)
+        self._thread = threading.Thread(target=self._run_icon_loop, name="OpenSpeakerTray", daemon=True)
         self._thread.start()
         return True
+
+    def _run_icon_loop(self) -> None:
+        if self._icon is None:
+            return
+        try:
+            self._icon.run()
+        except Exception as exc:
+            log_audio(f"Excepción en hilo de bandeja del sistema: {exc}", "ERROR", exc_info=True)
+
+    def _safe_call(self, fn: Callable[..., Any] | None, *args: Any, label: str = "Tray") -> None:
+        if fn is None:
+            return
+        try:
+            fn(*args)
+        except Exception as exc:
+            log_audio(f"Error en acción de bandeja ({label}): {exc}", "ERROR", exc_info=True)
+
+    def _safe_get_state(self) -> tuple[bool, str, str]:
+        try:
+            return self.get_state()
+        except Exception as exc:
+            log_audio(f"Error leyendo estado de bandeja: {exc}", "WARN")
+            return (False, "flat_target", "OpenSpeaker EQ")
 
     def _safe_ext(self) -> dict[str, Any]:
         if self.get_extended_state is None:
@@ -204,10 +227,10 @@ class TrayController:
             return {}
 
     def _make_preset_handler(self, preset_id: str):
-        return lambda _icon, _item: self.on_select_preset(preset_id)
+        return lambda _icon, _item: self._safe_call(self.on_select_preset, preset_id, label=f"Preset {preset_id}")
 
     def _make_preset_checker(self, preset_id: str):
-        return lambda _item: self.get_state()[1] == preset_id
+        return lambda _item: self._safe_get_state()[1] == preset_id
 
     def refresh(self) -> None:
         if self._icon is None:

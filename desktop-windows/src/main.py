@@ -16,16 +16,20 @@ import argparse
 import atexit
 import ctypes
 from datetime import datetime
+import faulthandler
 import os
 from pathlib import Path
 import signal
 import sys
+import threading
 import traceback
 
 # Asegurar imports absolutos desde desktop-windows/src tanto en desarrollo como en PyInstaller
 _SRC_DIR = Path(__file__).resolve().parent
 if str(_SRC_DIR) not in sys.path:
     sys.path.insert(0, str(_SRC_DIR))
+
+_CRASH_LOG_HANDLE = None
 
 
 def enable_windows_dpi_awareness() -> None:
@@ -38,7 +42,49 @@ def enable_windows_dpi_awareness() -> None:
         try:
             ctypes.windll.user32.SetProcessDPIAware()
         except (OSError, AttributeError) as exc:
-            sys.stderr.write(f"[OpenSpeakerEQ] Advertencia DPI awareness: {exc}\n")
+            if sys.stderr is not None:
+                try:
+                    sys.stderr.write(f"[OpenSpeakerEQ] Advertencia DPI awareness: {exc}\n")
+                except OSError:
+                    pass
+
+
+def enable_crash_faulthandler() -> Path | None:
+    """
+    Habilita faulthandler hacia %APPDATA%\\OpenSpeakerEQ\\crash.log con all_threads=True.
+    Totalmente seguro bajo PyInstaller --windowed donde sys.stderr puede ser None.
+    """
+    global _CRASH_LOG_HANDLE
+    from core.speaker_repository import get_app_data_dir
+
+    app_dir = get_app_data_dir()
+    os.makedirs(app_dir, exist_ok=True)
+    crash_log_path = app_dir / "crash.log"
+    try:
+        if _CRASH_LOG_HANDLE is None or getattr(_CRASH_LOG_HANDLE, "closed", True):
+            _CRASH_LOG_HANDLE = open(crash_log_path, "a", encoding="utf-8", errors="replace", buffering=1)
+        faulthandler.enable(file=_CRASH_LOG_HANDLE, all_threads=True)
+        return crash_log_path
+    except Exception:
+        return None
+
+
+def _append_crash_record(source: str, formatted_tb: str) -> None:
+    from core.speaker_repository import get_app_data_dir
+
+    app_dir = get_app_data_dir()
+    os.makedirs(app_dir, exist_ok=True)
+    crash_log_path = app_dir / "crash.log"
+    timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    try:
+        with open(crash_log_path, "a", encoding="utf-8", errors="replace", newline="\n") as fh:
+            fh.write(f"[{timestamp}] {source}:\n{formatted_tb}\n")
+    except OSError as exc:
+        if sys.stderr is not None:
+            try:
+                sys.stderr.write(f"[OpenSpeakerEQ] No se pudo escribir crash.log: {exc}\n")
+            except OSError:
+                pass
 
 
 def install_exception_logger(enable_unmute_hook: bool = True) -> None:
@@ -48,7 +94,7 @@ def install_exception_logger(enable_unmute_hook: bool = True) -> None:
     app_dir = get_app_data_dir()
     os.makedirs(app_dir, exist_ok=True)
     configure_audio_logger()
-    crash_log_path = app_dir / "openspeaker_eq.log"
+    enable_crash_faulthandler()
 
     def _excepthook(exc_type, exc_value, exc_tb) -> None:
         if enable_unmute_hook:
@@ -59,24 +105,23 @@ def install_exception_logger(enable_unmute_hook: bool = True) -> None:
             except Exception as exc:
                 log_audio(f"Error en emergency_unmute_all durante excepthook: {exc}", "ERROR", exc_info=True)
 
-        timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         formatted = "".join(traceback.format_exception(exc_type, exc_value, exc_tb))
         log_audio(f"Excepción fatal no controlada: {exc_value}\n{formatted}", "CRITICAL")
+        _append_crash_record("EXCEPCION_PRINCIPAL", formatted)
+        if sys.stderr is not None:
+            try:
+                sys.__excepthook__(exc_type, exc_value, exc_tb)
+            except Exception:
+                pass
 
-        try:
-            existing = ""
-            if crash_log_path.exists() and crash_log_path.stat().st_size <= 262144:
-                existing = crash_log_path.read_text(encoding="utf-8", errors="replace")
-            crash_log_path.write_text(
-                f"{existing}\n[{timestamp}] ERROR NO CONTROLADO:\n{formatted}\n",
-                encoding="utf-8",
-                newline="\n",
-            )
-        except OSError as exc:
-            sys.stderr.write(f"[OpenSpeakerEQ] No se pudo escribir openspeaker_eq.log: {exc}\n")
-        sys.__excepthook__(exc_type, exc_value, exc_tb)
+    def _thread_excepthook(args: threading.ExceptHookArgs) -> None:
+        thr_name = getattr(getattr(args, "thread", None), "name", "Thread")
+        formatted = "".join(traceback.format_exception(args.exc_type, args.exc_value, args.exc_traceback))
+        log_audio(f"Excepción no controlada en hilo '{thr_name}': {args.exc_value}\n{formatted}", "CRITICAL")
+        _append_crash_record(f"EXCEPCION_HILO ({thr_name})", formatted)
 
     sys.excepthook = _excepthook
+    threading.excepthook = _thread_excepthook
 
 
 def _install_signal_handlers() -> None:
@@ -120,7 +165,11 @@ def _release_mutex(handle) -> None:
         try:
             ctypes.windll.kernel32.CloseHandle(handle)
         except OSError as exc:
-            sys.stderr.write(f"[OpenSpeakerEQ] Error liberando mutex: {exc}\n")
+            if sys.stderr is not None:
+                try:
+                    sys.stderr.write(f"[OpenSpeakerEQ] Error liberando mutex: {exc}\n")
+                except OSError:
+                    pass
 
 
 def _ensure_cli_console_streams() -> None:

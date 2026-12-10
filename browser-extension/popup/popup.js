@@ -232,7 +232,7 @@
       console.error('[OpenSpeaker EQ][popup] EqCalc.ISO_BANDS_HZ no está disponible.');
       return;
     }
-    dom.popupEqGrid.innerHTML = '';
+    dom.popupEqGrid.replaceChildren();
     bandSliders.length = 0;
     bandLabels.length = 0;
 
@@ -334,15 +334,47 @@
     const desiredType = isHp ? 'headphone' : 'speaker';
     if (dom.presetRow.dataset.renderedClass !== desiredType) {
       dom.presetRow.dataset.renderedClass = desiredType;
-      dom.presetRow.innerHTML = '';
+      dom.presetRow.replaceChildren();
       list.forEach((item) => {
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.className = 'scene-card';
         btn.setAttribute('data-preset', item.id);
-        btn.innerHTML = `<svg class="scene-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">${item.icon}</svg><span class="scene-title"></span><span class="scene-sub"></span>`;
-        btn.querySelector('.scene-title').textContent = item.title;
-        btn.querySelector('.scene-sub').textContent = item.sub;
+
+        const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        svg.setAttribute('class', 'scene-icon');
+        svg.setAttribute('viewBox', '0 0 24 24');
+        svg.setAttribute('fill', 'none');
+        svg.setAttribute('stroke', 'currentColor');
+        svg.setAttribute('stroke-width', '2');
+        svg.setAttribute('aria-hidden', 'true');
+
+        const iconHtml = item.icon || '';
+        const regex = /<([a-z]+)\s+([^>]+)(?:\/\s*>|<\/\1\s*>)/gi;
+        let match;
+        while ((match = regex.exec(iconHtml)) !== null) {
+          const tag = match[1];
+          const attrsStr = match[2];
+          const child = document.createElementNS('http://www.w3.org/2000/svg', tag);
+          const attrRegex = /([a-z\-]+)=["\']([^"\']*)["\']/gi;
+          let attrMatch;
+          while ((attrMatch = attrRegex.exec(attrsStr)) !== null) {
+            child.setAttribute(attrMatch[1], attrMatch[2]);
+          }
+          svg.appendChild(child);
+        }
+
+        const titleSpan = document.createElement('span');
+        titleSpan.className = 'scene-title';
+        titleSpan.textContent = item.title;
+
+        const subSpan = document.createElement('span');
+        subSpan.className = 'scene-sub';
+        subSpan.textContent = item.sub;
+
+        btn.appendChild(svg);
+        btn.appendChild(titleSpan);
+        btn.appendChild(subSpan);
         dom.presetRow.appendChild(btn);
       });
     }
@@ -368,7 +400,7 @@
           category: isHp ? state.hpCategoryFilter : 'all'
         })
       : all.slice();
-    dom.speakerSelect.innerHTML = '';
+    dom.speakerSelect.replaceChildren();
 
     if (state.filteredSpeakers.length === 0) {
       const opt = document.createElement('option');
@@ -456,7 +488,7 @@
     const notches = Array.isArray(state.settings.notchFilters) ? state.settings.notchFilters : [];
 
     if (dom.extNotchHintsRow) {
-      dom.extNotchHintsRow.innerHTML = '';
+      dom.extNotchHintsRow.replaceChildren();
       hints.forEach((hz) => {
         const cleanHz = Math.round(Number(hz) || 0);
         if (cleanHz < 40) return;
@@ -473,7 +505,7 @@
     }
 
     if (dom.extNotchList) {
-      dom.extNotchList.innerHTML = '';
+      dom.extNotchList.replaceChildren();
       const activeList = (dsp && Array.isArray(dsp.notchFilters)) ? dsp.notchFilters : notches;
       activeList.forEach((n, idx) => {
         const fc = Math.round(Number(n.fc ?? n.freqHz ?? 250));

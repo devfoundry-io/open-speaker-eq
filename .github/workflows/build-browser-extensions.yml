@@ -105,6 +105,10 @@ jobs:
                           with open(fpath, "r", encoding="utf-8", errors="ignore") as cf:
                               content = cf.read()
                           assert "web-pwa" not in content and "../data/" not in content, f"Ruta externa prohibida en {fpath}"
+                          if fn.endswith(".js"):
+                              assert ".innerHTML" not in content, f"Prohibido usar .innerHTML en {fpath} (aviso AMO)"
+                              assert ".outerHTML" not in content, f"Prohibido usar .outerHTML en {fpath} (aviso AMO)"
+                              assert "insertAdjacentHTML(" not in content, f"Prohibido usar insertAdjacentHTML en {fpath} (aviso AMO)"
           EOF
 
           node -e 'const c = require("./build-ext/firefox/shared/eqCalculator.js"); if (typeof c.calculateDspProfile !== "function" || typeof globalThis.EqCalc?.calculateDspProfile !== "function") { throw new Error("EqCalc.calculateDspProfile no exportado"); } console.log("EXT EQCALC VERIFIED OK");'

@@ -1,7 +1,9 @@
+# Archivo: README.md
+
 <div align="center">
   <img src="web-pwa/icons/icon-192.png" alt="Logo de OpenSpeaker EQ" width="128" height="128" />
   <h1>OpenSpeaker EQ v2.1</h1>
-  <p><strong>Ecosistema abierto de optimización acústica, Salida Dual Sincronizada y protección física/auditiva DSP para bocinas Bluetooth, torres multimedia, audífonos genéricos de todo tipo e iPhone/iPad.</strong></p>
+  <p><strong>Ecosistema abierto multiplataforma de optimización acústica, Salida Dual Sincronizada y protección física/auditiva DSP para bocinas Bluetooth, torres multimedia, audífonos genéricos de todo tipo e iPhone/iPad.</strong></p>
 
   <p>
     <a href="https://github.com/devfoundry-io/open-speaker-eq/actions/workflows/deploy-pages.yml"><img src="https://github.com/devfoundry-io/open-speaker-eq/actions/workflows/deploy-pages.yml/badge.svg" alt="Deploy Pages" /></a>
@@ -15,45 +17,30 @@
     <a href="LICENSE"><img src="https://img.shields.io/badge/C%C3%B3digo-MIT-blue.svg" alt="Licencia de código: MIT" /></a>
     <a href="data/speakers.json"><img src="https://img.shields.io/badge/Datos-CC%20BY%204.0-22C55E.svg" alt="Licencia de datos: CC BY 4.0" /></a>
     <img src="https://img.shields.io/badge/Versi%C3%B3n-2.1.0-38BDF8.svg" alt="Versión 2.1.0" />
-    <img src="https://img.shields.io/badge/Plataformas-Web%20PWA%20%7C%20Windows%20%7C%20Browser%20Extensions%20%7C%20Android%20%7C%20iOS%2FiPadOS-38BDF8.svg" alt="Plataformas soportadas" />
-    <img src="https://img.shields.io/badge/Privacidad-100%25%20Local%20%C2%B7%20%240-0EA5E9.svg" alt="100% local y gratuito" />
+    <img src="https://img.shields.io/badge/Plataformas-Windows%2011%20%7C%20Web%20PWA%20%7C%20Browser%20Extensions%20%7C%20Android%20%7C%20iOS%2FiPadOS-38BDF8.svg" alt="Plataformas soportadas" />
+    <img src="https://img.shields.io/badge/Privacidad-100%25%20Local%20%C2%B7%20%240%20%C2%B7%20<50MB%20RAM-0EA5E9.svg" alt="100% local, gratuito y ligero" />
   </p>
 </div>
 
-**OpenSpeaker EQ v2.1** corrige respuestas de frecuencia desequilibradas, neutraliza resonancias de gabinete o copa y protege tanto transductores compactos como la audición en audífonos mediante procesamiento digital de señales (DSP) basado en física acústica real (potencia **RMS** en `mW`/`W`, impedancia `Ω`, frecuencia mínima útil `fMin` y tipo de recinto/ajuste). Toda la ejecución ocurre **100 % en local**, con presupuesto **$0**, código abierto, **sin cuentas de usuario, sin servidores externos, sin CDNs de fuentes/íconos y sin telemetría**.
+**OpenSpeaker EQ v2.1** es una solución integral de código abierto para corregir respuestas de frecuencia desequilibradas, neutralizar resonancias de gabinete o copa y proteger tanto transductores compactos como la audición humana mediante procesamiento digital de señales (DSP) basado en física acústica real (potencia **RMS** en `mW`/`W`, impedancia `Ω`, frecuencia mínima útil `fMin` y tipo de recinto/ajuste). Toda la ejecución ocurre **100 % en local**, con presupuesto **$0**, **sin cuentas de usuario, sin servidores externos, sin CDNs de fuentes/íconos y sin telemetría**, manteniendo un consumo menor a **50 MB de RAM** (altamente fluido incluso en equipos de 4 GB de RAM).
 
 ---
 
-## Novedades Clave de OpenSpeaker EQ v2.1
+## 1. Tabla Comparativa del Ecosistema (Las 5 Plataformas)
 
-1. **Sección Completa de Audífonos Chinos Genéricos (10 Arquetipos) + Seguridad Auditiva:** Conmutador **Bocinas | Audífonos** y filtro por categorías (**Over-Ear**, **On-Ear / Retro**, **IEM / Chi-Fi DD+BA**, **TWS con gomitas / Semi-In-Ear**, **Gaming**, **Open-Ear / Conducción Ósea** y **USB-C DAC Flat**). Incluye:
-   * **Ajuste y Sello (*Fit & Seal*):** Modos **Sellado** (`0 dB`), **Ajuste Suelto** (`+2.5 dB <115 Hz`), **Tela / Abierto** (`+1.5 dB <105 Hz`, `-1.0 dB @ 6 kHz`) y **Calle / Transporte** (compensación de ruido urbano + **techo de seguridad estricto a `-2.5 dBFS`**).
-   * **Crossfeed Psicoacústico (`< 700 Hz`):** Mezcla suave cruzada L↔R (`LPF 700 Hz`, fuerza `28 %`) para evitar fatiga auditiva en grabaciones con paneo extremo (desactivado automáticamente en modo Mono o Conducción Ósea).
-   * **Guardia Anti-Sibilancia (`4.5 – 10 kHz`, `Q=2.6`):** Filtro *De-Ess* paramétrico ajustable (`-3.5 dB` por defecto, hasta `-8.0 dB`) para domar picos metálicos de drivers IEM/Chi-Fi híbridos.
-   * **6 Presets Acústicos para Audífonos:** *Harman Suave*, *Anti-Fatiga*, *Graves Limpios*, *Voces / Clases*, *Juegos / Pasos* y *Cine Espacial*, además de HPF desde **`18 Hz`** y Safe Bass desde **`45 Hz`**.
-2. **Motor WASAPI Windows Endurecido y Procesamiento Real en Navegadores (Chrome, Edge, Firefox, Brave, Opera):**
-   * Enrutamiento loopback/render sin dependencia de cable virtual externo: selecciona automáticamente el dispositivo predeterminado, aísla el volumen de las sesiones fuente sin dejar navegadores en silencio gracias a `session_isolator` + manejo de procesos multi-sesión, y garantiza que la ecualización sea **100 % audible** tanto en **Bocina A** como en **Salida Dual Sincronizada (Bocina A + B, retardo `0.0–400.0 ms`)**.
-   * Negociación automática de frecuencia (`48000 Hz`/`44100 Hz`) y formato (`float32`/`int16`), salida limpia en `--check-audio-deps` sin falsos avisos de `emergency_unmute_all`, y restauración inmediata al cerrar o pausar.
-3. **Motor DSP *Zero-Allocation*, Analizador RTA FFT + *Peak Hold*, Detector de Resonancias y Filtros *Notch*:** Búferes preasignados en Windows, biquads RBJ de 2.º orden en cascada y hasta 4 filtros *Notch* (`-4.0 dB`, `Q=6.0`) sincronizados entre escritorio, Web PWA, extensión MV3, Android e iOS.
-4. **Comparador `Slot A / Slot B / Original` Igualado en Volumen (`≡dB`), Matriz Estéreo L/R y App Nativa iOS (*AVAudioEngine* + *Safari Web Extension*):** Downmix Mono `-3 dB` (`0.7071`), Balance L/R, Swap L↔R, Polaridad `180°`, **Posición Acústica (*Boundary Gain*)**, **Modo Noche**, **Temporizador de Sueño (`15 / 30 / 60 min`)**, **Reproductor Hi-Fi local en iOS** y **Extensión de Safari para iOS** (`SafariWebExtension`).
-
----
-
-## Ecosistema Multiplataforma (5 Pilares)
-
-| Plataforma | Carpeta | Enfoque principal | Capacidades clave v2.1 |
+| Plataforma | Motor de Audio | Alcance y Aislamiento de Audio | Formato y Instalación |
 | :--- | :--- | :--- | :--- |
-| **App de Escritorio Windows** | [`desktop-windows/`](desktop-windows/) | Audio global en Windows 10/11 **100 % autónomo (sin Equalizer APO ni drivers externos)** | Motor WASAPI Loopback *Zero-Allocation* (`numpy`, `pyaudiowpatch`, `pycaw`) con aislamiento efectivo de navegadores (**Chrome, Edge, Firefox, Brave, Opera**), negociación automática (`48000`/`44100 Hz`, `float32`/`int16`), **Salida Dual Sincronizada (Bocina A + B con retardo `0–400 ms`)**, conmutador **Bocinas \| Audífonos** (Fit & Seal, Crossfeed `<700 Hz`, Anti-Sibilancia, 6 presets), RTA FFT + *Peak Hold*, detector de resonancias, calibración auditiva 3 pasos, Mini-Consola (`Ctrl+Shift+M`), *Sleep Timer*, auto-cambio por salida y restauración segura `emergency_unmute_all`. |
-| **App Web (PWA)** | [`web-pwa/`](web-pwa/) | Uso inmediato en navegador (computadoras y teléfonos, incluso sin conexión) | Reproductor local (`MP3`, `WAV`, `FLAC`, `OGG`, `M4A`, `AAC`, `OPUS`) con cola *gapless* y `Media Session API`, modo **Bocinas \| Audífonos** con filtros por categoría, Fit & Seal, Crossfeed `<700 Hz`, Anti-Sibilancia, graves psicoacústicos (`AudioWorklet`), RTA FFT + *Peak Hold*, comparador `Slot A / Slot B / Original` (`≡dB`), *Notch*, Matriz L/R, importador AutoEQ/REW, *Sleep Timer*, Modo Ligero (`4 GB RAM`) y exportadores (Equalizer APO, EasyEffects, CamillaDSP). |
-| **Extensión Multi-Navegador** | [`browser-extension/`](browser-extension/) | Ecualización directa por pestaña (YouTube, Spotify Web, Twitch, Netflix) | Manifest V3 v2.1 para Chromium (`tabCapture` + *offscreen*) y Firefox/Gecko (`audioHook.js`) con exportación universal `EqCalc`, conmutador **Bocinas \| Audífonos** + 6 filtros de categoría, Fit & Seal, Crossfeed `<700 Hz`, Anti-Sibilancia (`4.5–10 kHz`), curva analítica en vivo, igualación `≡dB`, Posición Acústica, *Notch*, Matriz L/R y *Sleep Timer* global. |
-| **App Nativa Android** | [`android-app/`](android-app/) | Ecualización global del sistema en Android 9 a 17 (API 28–35) | Arquitectura Dual-Stage `DynamicsProcessing` (`PreEQ` 12 bandas desde `18 Hz` + `MBC` 3 bandas + `PostEQ` 10 bandas + Limitador `-1.5`/`-2.5 dBFS`), conmutador **Bocinas \| Audífonos** + 6 categorías + 6 presets de audífono, Fit & Seal, Crossfeed y sintonía Anti-Sibilancia en vivo, Posición Acústica, hasta 4 *Notch*, `≡dB`, historial `↶`/`↷`, *Sleep Timer*, auto-perfil Bluetooth, widgets `1×1` y `4×1` y respaldos `.json` v2.1. |
-| **App Nativa iOS / iPadOS** | [`ios-app/`](ios-app/) | Reproductor Hi-Fi local y Extensión de Safari en iPhone y iPad | Proyecto XcodeGen nativo en Swift 5.9 + SwiftUI, motor DSP con `AVAudioEngine`, `AVAudioUnitEQ` (10 bandas ISO + HPF + Notch + Sibilance Guard), limitador estricto `-0.8 dBFS` (`AVAudioUnitDynamicsProcessor`), reproductor local con controles de pantalla de bloqueo (`MPNowPlayingInfoCenter`), generador de pruebas acústicas (ruido rosa, blanco, senoidal de resonancia) y **Extensión de Safari para iOS** (`SafariWebExtension`) para ecualizar YouTube y web audio en vivo. |
+| **Windows 11** (`desktop-windows/`) | WASAPI Loopback (`pyaudiowpatch`, `numpy`, `pycaw`) | Sistema completo + aislamiento de navegadores (**Opera GX**, Chrome, Edge, Firefox, Brave) + **Salida Dual Sincronizada (Bocina A + B con retardo `0–400 ms`)**. | Instalador autónomo Inno Setup (`OpenSpeaker-EQ-Setup.exe`) o script PowerShell sin Equalizer APO. |
+| **Web PWA** (`web-pwa/`) | Web Audio API / `AudioWorklet` / `Media Session API` | Reproductor local de archivos (`MP3`, `WAV`, `FLAC`, `OGG`, `M4A`, `AAC`, `OPUS`) y transmisión web en pestaña. | Instalación instantánea desde navegador (PWA con *Service Worker* offline) o uso directo web. |
+| **Extensión de Navegador** (`browser-extension/`) | Manifest V3 (`tabCapture` + `offscreen` en Chromium / `audioHook.js` en Firefox) | Ecualización directa por pestaña (YouTube, Spotify Web, Twitch, Netflix, SoundCloud). | Paquetes `.zip` para Chromium y AMO (*Add-ons Mozilla*) para Firefox (0 errores / 0 avisos). |
+| **Android 9 a 17** (`android-app/`) | `DynamicsProcessing` (`PreEQ` 12 bandas + `MBC` 3 bandas + `PostEQ` 10 bandas + Limitador) | Ecualización global del sistema en Android (API 28–35) con auto-perfil por Bluetooth. | APK nativo descargable desde GitHub Actions (`OpenSpeaker-EQ.apk`). |
+| **iOS / iPadOS** (`ios-app/`) | `AVAudioEngine`, `AVAudioUnitEQ`, `Accelerate.vDSP` + Extensión de Safari | Reproductor local Hi-Fi con segundo plano y pantalla de bloqueo + **Extensión de Safari para iOS** (`SafariWebExtension`) para YouTube y web audio. | IPA sin firma (`OpenSpeaker-EQ-iOS-unsigned.ipa`) instalable vía AltStore/SideStore/Sideloadly, o Xcode con Apple ID gratuito. |
 
 ---
 
-## Cadena de Procesamiento DSP y Seguridad Física / Auditiva
+## 2. Núcleo DSP de Seguridad y Catálogo Acústico (`data/speakers.json` v2)
 
-Todas las plataformas comparten exactamente la misma matemática de filtros RBJ de 2.º orden respetando la cadena de seguridad:
+Todas las plataformas ejecutan la misma arquitectura de filtros biquad RBJ de 2.º orden en cascada bajo una cadena de seguridad estricta:
 
 ```text
 [ Señal de Entrada de Audio ]
@@ -79,74 +66,155 @@ Todas las plataformas comparten exactamente la misma matemática de filtros RBJ 
         └──► [ Salida A ] (+ Ring Buffer 0–400 ms -> [ Salida B Dual Sync en Windows ])
 ```
 
-* **Rechazo estricto de cifras comerciales `PMPO`:** Todos los cálculos parten de potencia **RMS** real/estimada (`W` en bocinas, `mW` y `Ω` en audífonos).
-* **Restauración automática de audio en Windows:** Al pausar, cambiar de modo o cerrar inesperadamente (`atexit`), `emergency_unmute_all` restaura las sesiones activas de Windows (y en verificación CI `--check-audio-deps` finaliza limpiamente sin disparar advertencias).
+### Funciones Transversales del Núcleo:
+1. **Downmix Estéreo a Mono Inteligente (`-3 dB`, `0.7071`):** Suma coherente de canales para bocinas de un solo altavoz o audífonos mono sin saturación.
+2. **Compensación de Posición Acústica (*Boundary Gain*):** Modos **Libre/Escritorio**, **Contra Pared**, **En Esquina** y **Exterior**.
+3. **Comparador A/B/C con Igualación de Volumen (*Loudness-Matched Bypass*)**: Alterna entre `Slot A`, `Slot B` y `Original` manteniendo idéntica sonoridad subjetiva.
+4. **Matriz Estéreo Avanzada:** Balance L/R de precisión, Intercambio de Canales (*Swap L↔R*) e Inversión de Polaridad (`180°`).
+5. **Validador Automático:** El script `scripts/validate_speakers.py` audita la integridad del esquema v2.1 y asegura que todos los perfiles cumplan con las reglas de potencia RMS y DSP antes de compilar.
 
 ---
 
-## Catálogo de Perfiles Acústicos v2.1 (`data/speakers.json` — 18 Perfiles)
+## 3. Sección Especial: Catálogo de Bocinas y 10 Arquetipos de Audífonos Chinos Genéricos
 
-### Bocinas y Equipos Multimedia (8 Perfiles)
+OpenSpeaker EQ v2.1 incorpora un conmutador superior **`[ Bocinas | Audífonos ]`** y filtros por categorías (`Over-Ear`, `IEM`, `TWS`, `On-Ear`, `Gaming`, `Open-Ear`), cubriendo 18 perfiles acústicos totales (**8 bocinas multimedia y 10 arquetipos de audífonos chinos genéricos sin marcas comerciales ni cifras PMPO**):
 
-| ID del Perfil | Modelo / Categoría | Rango útil | RMS · Ω | Corte HPF | Posición Rec. | Modo Rec. |
-| :--- | :--- | :---: | :---: | :---: | :---: | :---: |
-| `cat-compact-passive-radiator` | **Bocina portátil compacta con radiadores pasivos** | `100 Hz – 14 kHz` | `6 W · 4 Ω` | `100 Hz` | `Libre` | Estéreo |
-| `cat-tower-subwoofer` | **Torre de sonido económica con subwoofer** | `65 Hz – 16 kHz` | `20 W · 4 Ω` | `62 Hz` | `Pared` | Estéreo |
-| `cat-party-trolley` | **Bocina portátil grande tipo trolley de fiesta** | `55 Hz – 16.5 kHz` | `35 W · 4 Ω` | `50 Hz` | `Exterior` | **Mono `-3 dB`** |
-| `amazon-echo-show-5-2021` | **Amazon Echo Show 5 (2.ª gen, 2021)** | `100 Hz – 15 kHz` | `4 W · 4 Ω` | `100 Hz` | `Pared` | **Mono `-3 dB`** |
-| `generic-hm-805` | **Bocina portátil HM 805 (genérica)** | `90 Hz – 15 kHz` | `5 W · 4 Ω` | `90 Hz` | `Libre` | Estéreo |
-| `compact-tv-soundbar` | **Barra de sonido compacta para TV / escritorio (genérica)** | `85 Hz – 17 kHz` | `24 W · 4 Ω` | `81 Hz` | `Pared` | Estéreo |
-| `desktop-2-0-monitors` | **Monitores de escritorio 2.0 multimedia (genéricos)** | `70 Hz – 19 kHz` | `20 W · 4 Ω` | `67 Hz` | `Libre` | Estéreo |
-| `cylindrical-portable-360` | **Bocina portátil cilíndrica 360° con difusor cónico (genérica)** | `95 Hz – 15 kHz` | `8 W · 4 Ω` | `95 Hz` | `Exterior` | **Mono `-3 dB`** |
-
-### Audífonos Genéricos y Chi-Fi (10 Arquetipos)
-
-| ID del Perfil | Arquetipo / Categoría | Rango útil | RMS · Ω | HPF | Fit Rec. | Protecciones Activas |
+| ID del Perfil | Arquetipo / Categoría | Rango Útil | RMS / Impedancia | HPF | Ajuste / Sello (*Fit*) | Protecciones / Filtros Activos |
 | :--- | :--- | :---: | :---: | :---: | :---: | :--- |
-| `hp-over-ear-closed-generic` | **Over-Ear Cerrados de Diadema (genéricos)** | `24 Hz – 20 kHz` | `50 mW · 32 Ω` | `23 Hz` | `Sellado` | Crossfeed `<700 Hz` |
-| `hp-on-ear-portable-generic` | **On-Ear Portátiles Plegables (genéricos)** | `32 Hz – 18.5 kHz` | `40 mW · 32 Ω` | `30 Hz` | `Suelto` | Crossfeed `<700 Hz` |
-| `hp-iem-wired-generic` | **In-Ear Alámbricos IEM 3.5 mm (genéricos)** | `20 Hz – 20 kHz` | `20 mW · 16 Ω` | `19 Hz` | `Sellado` | Crossfeed + De-Ess `6.8 kHz` |
-| `hp-chifi-hybrid-iem` | **IEM Chi-Fi Híbridos Multi-Driver DD+BA (genéricos)** | `18 Hz – 22 kHz` | `20 mW · 24 Ω` | `18 Hz` | `Sellado` | Crossfeed + De-Ess `7.5 kHz` |
-| `hp-tws-silicone-tips` | **Auriculares TWS con Gomitas de Silicón (genéricos)** | `22 Hz – 20 kHz` | `15 mW · 16 Ω` | `21 Hz` | `Sellado` | Crossfeed + De-Ess `6.6 kHz` |
-| `hp-tws-semi-in-ear` | **Auriculares TWS Semi-In-Ear Tipo Bastón (genéricos)** | `45 Hz – 18.5 kHz` | `15 mW · 32 Ω` | `43 Hz` | `Suelto` | Crossfeed + De-Ess `6.5 kHz` |
-| `hp-gaming-headset-generic` | **Diadema Gamer USB / 3.5 mm (genérica)** | `28 Hz – 20 kHz` | `50 mW · 32 Ω` | `27 Hz` | `Sellado` | Crossfeed `<700 Hz` |
-| `hp-open-ear-bone-conduction` | **Audífonos Open-Ear / Conducción Ósea (genéricos)** | `110 Hz – 16 kHz` | `30 mW · 8 Ω` | `105 Hz` | `Tela/Abierto` | De-Ess `6.4 kHz` (Crossfeed Off) |
-| `hp-retro-mini-headband` | **Mini-Diadema Retro con Almohadillas de Espuma (genérica)** | `50 Hz – 18 kHz` | `30 mW · 32 Ω` | `48 Hz` | `Tela/Abierto` | Crossfeed `<700 Hz` |
-| `hp-usbc-dac-flat-earbud` | **Audífonos USB-C con DAC Integrado / Planos (genéricos)** | `35 Hz – 20 kHz` | `25 mW · 32 Ω` | `33 Hz` | `Sellado` | Crossfeed + De-Ess `7.0 kHz` |
+| `cat-compact-passive-radiator` | **Bocina portátil compacta con radiador pasivo** | `100 Hz – 14 kHz` | `6 W · 4 Ω` | `100 Hz` | Libre | Estéreo (Radiador pasivo optimizado) |
+| `cat-tower-subwoofer` | **Torre de sonido económica con subwoofer** | `65 Hz – 16 kHz` | `20 W · 4 Ω` | `62 Hz` | Pared | Graves profundos controlados |
+| `cat-party-trolley` | **Bocina portátil grande tipo trolley de fiesta** | `55 Hz – 16.5 kHz` | `35 W · 4 Ω` | `50 Hz` | Exterior | **Mono `-3 dB`** + Presencia |
+| `amazon-echo-show-5-2021` | **Asistente inteligente con pantalla (2.ª gen)** | `100 Hz – 15 kHz` | `4 W · 4 Ω` | `100 Hz` | Pared | **Mono `-3 dB`** + Claridad vocal |
+| `generic-hm-805` | **Bocina portátil genérica HM 805** | `90 Hz – 15 kHz` | `5 W · 4 Ω` | `90 Hz` | Libre | Estéreo equilibrado |
+| `compact-tv-soundbar` | **Barra de sonido compacta para TV / escritorio** | `85 Hz – 17 kHz` | `24 W · 4 Ω` | `81 Hz` | Pared | Amplitud espacial ensanchada |
+| `desktop-2-0-monitors` | **Monitores de escritorio 2.0 multimedia** | `70 Hz – 19 kHz` | `20 W · 4 Ω` | `67 Hz` | Libre | Respuesta plana de referencia |
+| `cylindrical-portable-360` | **Bocina portátil cilíndrica 360° con difusor** | `95 Hz – 15 kHz` | `8 W · 4 Ω` | `95 Hz` | Exterior | **Mono `-3 dB`** 360° omnidireccional |
+| `hp-over-ear-closed-generic` | **Over-Ear Cerrados de Diadema (genéricos)** | `24 Hz – 20 kHz` | `50 mW · 32 Ω` | `23 Hz` | Sellado | Crossfeed `<700 Hz` anti-fatiga |
+| `hp-on-ear-portable-generic` | **On-Ear Portátiles Plegables (genéricos)** | `32 Hz – 18.5 kHz` | `40 mW · 32 Ω` | `30 Hz` | Suelto | Crossfeed `<700 Hz` |
+| `hp-iem-wired-generic` | **In-Ear Alámbricos IEM 3.5 mm (genéricos)** | `20 Hz – 20 kHz` | `20 mW · 16 Ω` | `19 Hz` | Sellado | Crossfeed + De-Ess `6.8 kHz` |
+| `hp-chifi-hybrid-iem` | **IEM Chi-Fi Híbridos Multi-Driver DD+BA** | `18 Hz – 22 kHz` | `20 mW · 24 Ω` | `18 Hz` | Sellado | Crossfeed + De-Ess `7.5 kHz` |
+| `hp-tws-silicone-tips` | **Auriculares TWS con Gomitas de Silicón** | `22 Hz – 20 kHz` | `15 mW · 16 Ω` | `21 Hz` | Sellado | Crossfeed + De-Ess `6.6 kHz` |
+| `hp-tws-semi-in-ear` | **Auriculares TWS Semi-In-Ear Tipo Bastón** | `45 Hz – 18.5 kHz` | `15 mW · 32 Ω` | `43 Hz` | Suelto | Crossfeed + De-Ess `6.5 kHz` |
+| `hp-gaming-headset-generic` | **Diadema Gamer USB / 3.5 mm (genérica)** | `28 Hz – 20 kHz` | `50 mW · 32 Ω` | `27 Hz` | Sellado | Crossfeed `<700 Hz` + Posicionamiento |
+| `hp-open-ear-bone-conduction` | **Audífonos Open-Ear / Conducción Ósea** | `110 Hz – 16 kHz` | `30 mW · 8 Ω` | `105 Hz` | Tela/Abierto | De-Ess `6.4 kHz` (Crossfeed Off) |
+| `hp-retro-mini-headband` | **Mini-Diadema Retro con Almohadillas de Espuma** | `50 Hz – 18 kHz` | `30 mW · 32 Ω` | `48 Hz` | Tela/Abierto | Crossfeed `<700 Hz` |
+| `hp-usbc-dac-flat-earbud` | **Audífonos USB-C con DAC Integrado / Planos** | `35 Hz – 20 kHz` | `25 mW · 32 Ω` | `33 Hz` | Sellado | Crossfeed + De-Ess `7.0 kHz` |
+
+### Controles Exclusivos para Audífonos:
+* **Compensación de Sello / Almohadilla (*Fit & Seal*):** Modos **Sellado óptimo** (`0 dB`), **Ajuste Suelto / Lentes** (`+2.5 dB <115 Hz`), **Tela / Abierto** (`+1.5 dB <105 Hz`, `-1.0 dB @ 6 kHz`) y **Transporte / Ruido Urbano** (refuerzo de graves en tránsito).
+* **Crossfeed Psicoacústico (`< 700 Hz`):** Mezcla cruzada natural L↔R (`LPF 700 Hz`, `28 %`) que elimina la fatiga auditiva en grabaciones antiguas o paneadas en exceso.
+* **Guardia Anti-Sibilancia (*De-Esser* `4.5–10 kHz`, `Q=2.6`):** Atenuación ajustable (`-3.5 dB` por defecto) para neutralizar los picos metálicos de drivers económicos.
+* **6 Presets Dedicados para Audífonos:** *Harman Suave*, *Anti-Fatiga*, *Sub-Grave Limpio*, *Voces / Podcast*, *Gaming / Pasos* y *Cine Espacial*.
 
 ---
 
-## Guía Rápida de Instalación y Uso por Plataforma
+## 4. Todas las Funciones por Plataforma
 
-### Opción A — Windows 10/11 (Instalador Autónomo `.exe`, Sin Equalizer APO)
-1. Descarga **`OpenSpeaker-EQ-Setup.exe`** desde **[GitHub Releases](https://github.com/devfoundry-io/open-speaker-eq/releases)** o los artefactos de **[Build Windows Installer](https://github.com/devfoundry-io/open-speaker-eq/actions/workflows/build-windows-installer.yml)**.
-2. Ejecuta el asistente (no requiere permisos de Administrador ni drivers externos).
-3. En **OpenSpeaker EQ**:
-   * Elige **Bocinas** o **Audífonos**, tu perfil y ajuste (**Libre / Pared / Esquina / Exterior** o **Sellado / Suelto / Tela / Transporte**), o ejecuta **Calibración Auditiva (3 Pasos)** y **Ruido Rosa**.
-   * Selecciona **Salida Principal (Bocina/Audífono A)** y, opcionalmente, activa **Salida Dual Sincronizada (Bocina B)** ajustando el retardo (`0.0–400.0 ms`). Todas las pestañas de **Chrome, Edge, Firefox, Brave y Opera** y reproductores del sistema pasan en vivo por el motor DSP.
-   * Usa `Ctrl+Shift+M` para abrir la **Mini-Consola Flotante**, `Ctrl+B` para **Bypass**, `Ctrl+M` para **Mono `-3 dB`**, `Ctrl+1..6` para presets y `F11` para pantalla completa.
+### 🖥️ Windows 11 (`desktop-windows/`)
+* **Motor WASAPI Endurecido (*Zero-Allocation*):** Concurrencia segura mediante `PORTAUDIO_LOCK`, negociación automática de frecuencias (`48000 Hz` / `44100 Hz` cuando el hardware reporta `192000 Hz`), y fallback `float32 -> int16`.
+* **Salida Dual Sincronizada (*Dual Sync*):** Reproduce en **2 bocinas físicas simultáneamente sin eco ni desfase** (`dual_sync.py`): retardo de precisión `0.0–400.0 ms`, compensación de latencia hardware, *Clock Drift Lock* (`±0.15 %`), Pulso de Sincronía, Trim de volumen independiente, EQ independiente por bocina y modo Par Estéreo L/R.
+* **Aislamiento Inteligente de Navegadores:** Inspecciona sesiones de reproducción con `pycaw` (**Opera GX**, Chrome, Edge, Firefox, Brave), evitando conflictos de enrutamiento y prohibiendo el silenciado destructivo (`SetMute(1)` sobre la captura loopback).
+* **Analizador RTA FFT y Detector de Resonancias:** Espectro en tiempo real con *Peak Hold* y `0 %` de consumo de CPU al minimizar a la bandeja del sistema (`pystray`). Generador de tono senoidal continuo (`40–4000 Hz`) con botón instantáneo *"Marcar Resonancia (-4 dB, Q=6)"* y prueba de ruido rosa filtrada.
+* **Comodidades de Interfaz:** Selector de perfiles por dispositivo WASAPI (`device_profiles.json`), asistente de calibración en 3 pasos, Mini-Consola flotante (*Always-on-Top*, `Ctrl+Shift+M`), Historial Deshacer/Rehacer (`Ctrl+Z` / `Ctrl+Y`), imán en `0.0 dB`, tooltips modernos y *Sleep Timer* (`15 / 30 / 60 min` con *fade-out* suave de 5 s).
 
-### Opción B — App Web PWA (Directa en navegador, sin instalar)
-1. Abre **[https://devfoundry-io.github.io/open-speaker-eq/](https://devfoundry-io.github.io/open-speaker-eq/)**.
-2. Selecciona **Bocinas** o **Audífonos**, arrastra archivos o carpetas de audio locales, alterna entre **Slot A / Slot B / Original** con **Igualار Sonoridad (`≡dB`)** y activa el **Analizador RTA** o los controles de **Posición / Fit & Seal / Crossfeed / Anti-Sibilancia / Notch / Matriz L/R**.
-3. Instala la PWA desde la cabecera para uso 100 % sin conexión (*Service Worker* `openspeaker-eq-v11`).
+### 🌐 App Web PWA (`web-pwa/`)
+* **Ejecución Local Inmediata:** Funciona en cualquier navegador moderno e incluye instalación offline completa (*Service Worker* Network-First, caché `openspeaker-eq-v11`).
+* **Reproductor Local Hi-Fi:** Soporte para arrastrar y soltar archivos (`MP3`, `WAV`, `FLAC`, `OGG`, `M4A`, `AAC`, `OPUS`) con lista de reproducción *gapless* y controles de la `Media Session API`.
+* **Exportadores Universales y Código QR:** Exporta perfiles a **Equalizer APO (`.txt`)**, **EasyEffects (`.json`)** y **Wavelet/AutoEQ (`.txt`)**, comparte enlaces `#profile=...` y genera un **Código QR 100 % local en Canvas** para transferir ajustes al instante a PC o móvil.
+* **Pruebas Acústicas Avanzadas:** Ruido rosa, blanco, marrón, barrido logarítmico de barrido completo (`20 Hz–20 kHz`), prueba de fase estéreo y Solo/Mute por banda.
 
-### Opción C — Extensión Multi-Navegador (YouTube, Spotify Web, Twitch, Netflix)
-1. Descarga **`OpenSpeaker-EQ-Chromium.zip`** o **`OpenSpeaker-EQ-Firefox.zip`** desde **[Build Browser Extensions](https://github.com/devfoundry-io/open-speaker-eq/actions/workflows/build-browser-extensions.yml)**.
-2. Carga la extensión siguiendo **[`browser-extension/INSTALACION.md`](browser-extension/INSTALACION.md)**.
+### 🧩 Extensión Multi-Navegador (`browser-extension/`, Chromium + Firefox)
+* **Manifest V3 Optimizado:** Validación estricta con **0 errores y 0 avisos** en AMO (*Add-ons Mozilla*). Construcción de nodos DOM seguros sin `innerHTML` (`replaceChildren`, `createElementNS`).
+* **Ecualización por Pestaña:** Activación independiente en `youtube.com`, `open.spotify.com`, `twitch.tv`, `netflix.com` y `soundcloud.com` mediante `tabCapture` (*offscreen*) en Chromium y `audioHook.js` en Firefox.
+* **Controles Rápidos en Popup:** Selector de 6 categorías de audífonos y bocinas, control deslizante de volumen de pestaña hasta `150%`, limitador `-1.0 dBFS` y mono switch.
 
-### Opción D — Android 9 a 17 (`.apk` nativo)
-1. Descarga **`open-speaker-eq-debug-apk`** desde **[Build Android APK](https://github.com/devfoundry-io/open-speaker-eq/actions/workflows/build-android-apk.yml)**.
-2. Instala el `.apk`, activa el **Servicio Global** y selecciona **Bocinas | Audífonos**, categorías de audífono, Fit & Seal, Crossfeed, Anti-Sibilancia, Posición Acústica, filtros Notch, `≡dB` y *Sleep Timer* o añade los **widgets `1×1` / `4×1`**.
+### 🤖 App Nativa Android (`android-app/`)
+* **Arquitectura Dual-Stage Material 3 OLED:** Implementación nativa en Kotlin con `DynamicsProcessing` (`PreEQ` de 12 bandas desde `18 Hz` + `MBC` de 3 bandas + `PostEQ` de 10 bandas + Limitador `-1.5` / `-2.5 dBFS`).
+* **Optimización Móvil:** Auto-cambio de perfil por dispositivo Bluetooth A2DP / USB-C / Aux conectado, *Dynamic Safe Bass* (atenuación automática de graves por encima del `80 %` de volumen del sistema para proteger transductores portátiles), notificaciones multimedia y widgets de escritorio `1×1` y `4×1`.
 
-### Opción E — iPhone y iPad (App Nativa iOS + Extensión de Safari)
-1. Descarga **`OpenSpeaker-EQ-iOS-unsigned.ipa`** desde **[Build iOS App](https://github.com/devfoundry-io/open-speaker-eq/actions/workflows/build-ios.yml)** e instálala mediante **AltStore / SideStore / Sideloadly**, o abre la carpeta `ios-app/` en Xcode con un Apple ID gratuito y pulsa Play.
-2. Abre **Ajustes de iOS > Safari > Extensiones** y activa **OpenSpeaker EQ** para ecualizar YouTube y audio web en Safari en vivo.
-3. Usa la app nativa para reproducir música local Hi-Fi con ecualización en segundo plano y controles de pantalla de bloqueo.
+### 🍎 App Nativa iOS / iPadOS + Extensión de Safari (`ios-app/`)
+* **Stack Nativo Swift 5.9 + SwiftUI:** Motor DSP ejecutado con `AVAudioEngine`, `AVAudioUnitEQ` y `Accelerate.vDSP` (analizador RTA con pausa automática en segundo plano para ahorrar batería).
+* **Dos Vías Reales en iOS:**
+  1. **Reproductor Local Hi-Fi:** Importación segura desde la app *Archivos* (`.mp3`, `.wav`, `.m4a`, `.flac`, `.aac`) con reproducción en segundo plano y controles en la pantalla de bloqueo (`MPNowPlayingInfoCenter` / `MPRemoteCommandCenter`).
+  2. **Extensión de Safari (`SafariWebExtension`):** Ecualiza en vivo YouTube, SoundCloud y cualquier sitio web con audio en Safari para iOS y iPadOS usando `EqCalc`.
 
 ---
 
-## Estructura del Repositorio y Automatización (CI/CD)
+## 5. Guía Práctica: Salida Dual Sincronizada (2 Bocinas sin Eco ni Desfase en Windows)
+
+Para conectar dos bocinas distintas (por ejemplo, una conectada por cable auxiliar y otra por Bluetooth) y lograr un sonido sincronizado perfecto:
+1. Abre **OpenSpeaker EQ** en Windows.
+2. Selecciona tu **Salida Principal (Bocina A)** en el selector superior.
+3. Activa la casilla de **Salida Dual Sincronizada (Bocina B)** y elige el segundo dispositivo físico en el desplegable.
+4. Pulsa el botón **"Emitir Pulso de Sincronía"**: escucharás un chasquido corto en ambas bocinas.
+5. Ajusta el deslizador de retardo en milisegundos (`0.0–400.0 ms`) hasta que el eco desaparezca por completo y percibas un único chasquido unificado.
+6. Habilita el **Clock Drift Lock** para corregir automáticamente pequeñas desviaciones de reloj entre tarjetas de sonido, y elige entre **Dual Estéreo**, **Dual Mono** o **Par Estéreo L/R**.
+
+---
+
+## 6. Guía Práctica: Enrutar Opera GX / Chrome / Edge / Firefox en Windows (y uso de VB-Cable)
+
+* **Evitar el estado `EN ESPERA`:** OpenSpeaker EQ requiere que el dispositivo de origen (captura loopback) y la salida física no sean exactamente el mismo hardware simultáneamente para evitar bucles de realimentación.
+* **Asignar Navegadores con el Mezclador de Windows:**
+  1. Abre **Opera GX** (o tu navegador preferido) y reproduce música o un video.
+  2. En Windows, ve a `Configuración > Sistema > Sonido > Mezclador de volumen`.
+  3. Selecciona el dispositivo de entrada virtual o secundario como origen en OpenSpeaker EQ, o utiliza el botón **"Sincronizar Origen con Navegador"**.
+* **Uso de VB-Cable (Opcional para 1 sola salida física):** Si tu ordenador solo cuenta con una tarjeta Realtek integrada y ningún otro dispositivo físico, instala **VB-Audio Virtual Cable** (gratuito). Configura *CABLE Input* como la salida predeterminada de tus navegadores y selecciona *CABLE Output [Loopback]* como origen en OpenSpeaker EQ.
+
+---
+
+## 7. Tabla Completa de Atajos de Teclado (Windows 11)
+
+| Atajos / Gesto | Acción Ejecutada |
+| :--- | :--- |
+| `Ctrl + B` | Alterna entre **Bypass (A/B)** y **EQ Activo**. |
+| `Ctrl + M` | Activa / Desactiva el **Downmix Mono `-3 dB`**. |
+| `Ctrl + Shift + M` | Abre o cierra la **Mini-Consola Flotante** (*Always-on-Top*). |
+| `Ctrl + 1` a `6` | Carga rápida de los 6 presets principales. |
+| `Ctrl + Z` / `Ctrl + Y` | Historial de **Deshacer / Rehacer** cambios de ecualización. |
+| `F11` | Alterna el modo de **Pantalla Completa**. |
+| **Doble clic en slider** | Restablece instantáneamente la banda o parámetro a `0.0 dB` (o valor neutro). |
+| **Rueda del ratón en slider** | Ajusta con precisión de `±0.5 dB` o `±1.0 %` sobre cualquier control deslizante. |
+
+---
+
+## 8. Instalación y Compilación por Plataforma
+
+### 🪟 Windows 11 (`desktop-windows/`)
+* **Instalador Autónomo:** Descarga **`OpenSpeaker-EQ-Setup.exe`** desde [GitHub Releases](https://github.com/devfoundry-io/open-speaker-eq/releases) o los artefactos de [Build Windows Installer](https://github.com/devfoundry-io/open-speaker-eq/actions/workflows/build-windows-installer.yml).
+* **Desarrollo Local:**
+  ```powershell
+  cd desktop-windows
+  pip install -r requirements.txt
+  python src/main.py --check-audio-deps
+  ```
+
+### 🌐 Web PWA (`web-pwa/`)
+* Abre **[https://devfoundry-io.github.io/open-speaker-eq/](https://devfoundry-io.github.io/open-speaker-eq/)** o levanta un servidor local estático:
+  ```bash
+  npx http-server web-pwa -p 3000
+  ```
+
+### 🧩 Extensión de Navegador (`browser-extension/`)
+* **Chromium (Chrome, Edge, Brave, Opera GX):** Abre `chrome://extensions`, activa el *Modo de desarrollador*, pulsa *Cargar descomprimida* y selecciona la carpeta `browser-extension/`.
+* **Firefox:** Abre `about:debugging#/runtime`, pulsa *Cargar complemento temporal* y selecciona el archivo `manifest.json`.
+
+### 🤖 Android (`android-app/`)
+* Abre la carpeta `android-app/` en **Android Studio Arctic Fox o superior**, sincroniza Gradle y compila o instala el APK generado por [Build Android APK](https://github.com/devfoundry-io/open-speaker-eq/actions/workflows/build-android-apk.yml).
+
+### 🍎 iOS / iPadOS (`ios-app/`)
+1. Descarga **`OpenSpeaker-EQ-iOS-unsigned.ipa`** desde [Build iOS App](https://github.com/devfoundry-io/open-speaker-eq/actions/workflows/build-ios.yml) e instálala con **AltStore, SideStore o Sideloadly**.
+2. **Desarrollo con XcodeGen:**
+   ```bash
+   cd ios-app
+   xcodegen generate
+   # Abre OpenSpeakerEQ.xcodeproj en Xcode y despliega en tu dispositivo con un Apple ID gratuito.
+   ```
+3. Activa la extensión en **Ajustes de iOS > Safari > Extensiones > OpenSpeaker EQ**.
+
+---
+
+## 9. Estructura del Repositorio (`tree`)
 
 ```text
 open-speaker-eq/
@@ -174,15 +242,36 @@ open-speaker-eq/
 └── .github/workflows/                         # validate-data, deploy-pages, build-windows-installer, build-browser-extensions, build-android-apk, build-ios
 ```
 
-### Scripts y Pruebas de Verificación Local
-* **Catálogo y copias sincronizadas:** `python scripts/validate_speakers.py`
-* **Suite Python (Core DSP, Audio Zero-Alloc/Dual-Sync/Navegadores, UI Windows):** `python -m unittest discover -s tests -p "test_*.py" -v`
-* **Suite JS / Node.js (Paridad Python↔JS 18 perfiles, Extensión `EqCalc`, AutoEQ, Exportadores):** `node --check browser-extension/shared/eqCalculator.js` y matriz de paridad Node `node:test`.
+---
+
+## 10. Pruebas Automáticas y CI/CD (GitHub Actions)
+
+* **Validación de Datos y Perfiles Acústicos:**
+  ```bash
+  python3 scripts/validate_speakers.py
+  ```
+* **Suite de Pruebas Unitarias Python (Core DSP, WASAPI, Navegadores, Dual Sync):**
+  ```bash
+  python3 -m unittest discover -s tests -p "test_*.py" -v
+  ```
+* **Pruebas JS / Node.js (Paridad Python↔JS 18 perfiles, Extensión `EqCalc`, AutoEQ):**
+  ```bash
+  node --check browser-extension/shared/eqCalculator.js
+  ```
+* **Workflows Activos en GitHub Actions:**
+  * `validate-data.yml`: Audita esquemas y paridad de perfiles.
+  * `deploy-pages.yml`: Publica automáticamente la Web PWA.
+  * `build-windows-installer.yml`: Compila el binario autónomo `.exe` y el instalador Inno Setup.
+  * `build-browser-extensions.yml`: Valida MV3, ejecuta `addons-linter` (0 avisos `innerHTML`) y genera `.zip` para Chromium y Firefox.
+  * `build-android-apk.yml`: Compila el APK oficial con Gradle.
+  * `build-ios.yml`: Genera el proyecto con XcodeGen, ejecuta pruebas unitarias en Simulador iOS y compila el IPA unsigned para iPhone/iPad.
 
 ---
 
-## Contribución, Seguridad, Licencias y Aviso Legal
+## 11. Licencias y Contribuciones
 
-* **Licencias duales:** Código fuente bajo **MIT** ([`LICENSE`](LICENSE)) y catálogo acústico `data/speakers.json` bajo **CC BY 4.0**.
-* **Privacidad y seguridad:** Consulta [`SECURITY.md`](SECURITY.md) y [`CONTRIBUTING.md`](CONTRIBUTING.md).
-* **Aviso de independencia comercial:** **OpenSpeaker EQ** es un proyecto abierto independiente sin afiliación ni patrocinio de fabricantes de hardware o plataformas. Cualquier denominación comercial citada cumple un rol estrictamente referencial de compatibilidad acústica.
+* **Licencia Dual:**
+  * **Código Fuente:** Bajo la licencia permisiva **MIT** ([`LICENSE`](LICENSE)).
+  * **Catálogo Acústico (`data/speakers.json`):** Bajo la licencia **CC BY 4.0**.
+* **Normas de Contribución:** Al añadir nuevos perfiles de bocinas o audífonos, asegúrate de mantener **cero marcas comerciales en modelos genéricos**, usar exclusivamente potencia **RMS** (`W` o `mW`/`Ω`), cumplir con el esquema JSON v2.1 y superar el validador `python3 scripts/validate_speakers.py`.
+* **Aviso Legal:** OpenSpeaker EQ es un proyecto independiente de código abierto sin afiliación ni patrocinio de fabricantes de hardware o plataformas. Las referencias a marcas o denominaciones comerciales cumplen un propósito estrictamente técnico de compatibilidad acústica.

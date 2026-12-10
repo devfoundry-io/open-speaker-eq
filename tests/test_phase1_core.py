@@ -46,12 +46,25 @@ class Phase1CoreTests(unittest.TestCase):
 
     def test_01_speakers_catalog_v2_and_sync(self) -> None:
         speakers = self.speakers_json["speakers"]
-        self.assertEqual(len(speakers), 8)
+        self.assertEqual(len(speakers), 18)
         ids = {s["id"] for s in speakers}
         self.assertIn("compact-tv-soundbar", ids)
         self.assertIn("desktop-2-0-monitors", ids)
         self.assertIn("cylindrical-portable-360", ids)
-        self.assertEqual(len(EMBEDDED_SPEAKERS), 8)
+        for hp_id in (
+            "hp-over-ear-closed-generic",
+            "hp-on-ear-portable-generic",
+            "hp-iem-wired-generic",
+            "hp-chifi-hybrid-iem",
+            "hp-tws-silicone-tips",
+            "hp-tws-semi-in-ear",
+            "hp-gaming-headset-generic",
+            "hp-open-ear-bone-conduction",
+            "hp-retro-mini-headband",
+            "hp-usbc-dac-flat-earbud",
+        ):
+            self.assertIn(hp_id, ids)
+        self.assertEqual(len(EMBEDDED_SPEAKERS), 18)
         self.assertEqual([s["id"] for s in EMBEDDED_SPEAKERS], [s["id"] for s in speakers])
 
         errors = validate_speakers.validate_speaker_database(self.speakers_json, self.schema_json)
@@ -150,20 +163,51 @@ class Phase1CoreTests(unittest.TestCase):
     def test_07_repository_sanitizes_v2_settings(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             repo = SpeakerRepository(app_dir=Path(tmpdir), speakers_path=REPO_ROOT / "data/speakers.json")
-            self.assertEqual(len(repo.get_all_speakers()), 8)
+            self.assertEqual(len(repo.get_all_speakers()), 18)
+            self.assertEqual(len(repo.get_speakers_by_class("speaker")), 8)
+            self.assertEqual(len(repo.get_speakers_by_class("headphone")), 10)
             raw_dirty = {
+                "active_device_class": "headphone",
                 "placement_mode": "invalid_zone",
+                "fit_mode": "invalid_fit",
+                "crossfeed_strength": 5.0,
+                "sibilance_guard_hz": 99999.0,
                 "balance_lr": 99.0,
                 "dual_output": {"delay_ms": 999.0, "spatial_mode": "stereo_pair_lr", "trim_b_db": -50.0},
                 "notch_filters": [{"fc": 250, "gain_db": -4.0, "q": 6.0}],
             }
             clean = repo._sanitize_settings(raw_dirty)
+            self.assertEqual(clean["active_device_class"], "headphone")
             self.assertEqual(clean["placement_mode"], "free")
+            self.assertEqual(clean["fit_mode"], "sealed")
+            self.assertEqual(clean["crossfeed_strength"], 0.45)
+            self.assertEqual(clean["sibilance_guard_hz"], 10000.0)
             self.assertEqual(clean["balance_lr"], 1.0)
             self.assertEqual(clean["dual_output"]["delay_ms"], 400.0)
             self.assertEqual(clean["dual_output"]["spatial_mode"], "stereo_pair_lr")
             self.assertEqual(clean["dual_output"]["trim_b_db"], -12.0)
             self.assertEqual(len(clean["notch_filters"]), 1)
+
+    def test_08_all_10_generic_headphone_archetypes_dsp_and_safety(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo = SpeakerRepository(app_dir=Path(tmpdir), speakers_path=REPO_ROOT / "data/speakers.json")
+            headphones = repo.get_speakers_by_class("headphone")
+            self.assertEqual(len(headphones), 10)
+            for hp in headphones:
+                self.assertEqual(hp["deviceClass"], "headphone")
+                self.assertIsNone(hp.get("claimed_pmpo_label"))
+                dsp = calculate_dsp_profile(
+                    hp,
+                    preset_id="harman_smooth",
+                    fit_mode=hp.get("recommendedFit", "sealed"),
+                )
+                self.assertEqual(dsp["device_class"], "headphone")
+                self.assertLessEqual(dsp["pre_gain_db"], 0.0)
+                self.assertLessEqual(dsp["limiter"]["threshold_db"], -1.5)
+                chain = build_biquad_chain(dsp, fs=48000.0)
+                self.assertEqual(len(chain["biquads"]), FIXED_BIQUAD_SLOT_COUNT)
+                for coeffs in chain["biquads"]:
+                    self.assertTrue(all(math.isfinite(x) for x in coeffs))
 
 
 if __name__ == "__main__":

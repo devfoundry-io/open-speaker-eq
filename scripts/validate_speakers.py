@@ -27,29 +27,58 @@ except ImportError:
 
 ISO_BANDS_HZ = [31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000]
 VALID_CONFIDENCE = {"estimado", "medido_comunidad", "medido_verificado", "oficial"}
-VALID_CATEGORIES = {
+SPEAKER_CATEGORIES = {
     "compact_portable",
     "tower_subwoofer",
     "party_trolley",
     "soundbar",
     "bookshelf",
 }
+HEADPHONE_CATEGORIES = {
+    "over_ear_closed",
+    "on_ear_portable",
+    "iem_wired",
+    "tws_in_ear",
+    "gaming_headset",
+    "open_ear_bone",
+}
+VALID_CATEGORIES = SPEAKER_CATEGORIES | HEADPHONE_CATEGORIES
+VALID_DEVICE_CLASSES = {"speaker", "headphone"}
 VALID_PLACEMENTS = {"free", "wall", "corner", "outdoor"}
+VALID_FITS = {"sealed", "loose", "fabric-open", "commute"}
 ENCLOSURE_HPF_FACTOR = {
     "passive_radiator_compact": 1.00,
     "bass_reflex_plastic": 0.95,
     "bass_reflex_plastic_large": 0.90,
+    "closed_back_plastic": 0.95,
+    "in_ear_sealed": 0.95,
+    "semi_in_ear": 0.95,
+    "open_back_foam": 0.95,
+    "open_ear_acoustic": 0.95,
 }
 
 SLUG_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 RESTRICTED_TRADEMARK_RE = re.compile(
-    r"\b(jbl|sony|bose|harman\s*kardon|marshall|beats|sonos|anker|soundcore|amazon|apple|samsung)\b",
+    r"\b(jbl|sony|bose|harman\s*kardon|marshall|beats|sonos|anker|soundcore|amazon|apple|samsung|"
+    r"airpods|sennheiser|beyerdynamic|audio-technica|hyperx|razer|logitech|shure|kz|moondrop|truthear)\b",
     re.IGNORECASE,
 )
 JBL_RE = re.compile(r"\bjbl\b", re.IGNORECASE)
 FORBIDDEN_PHONE_RE = re.compile(r"\b(redmi|xiaomi|hyperos)\b", re.IGNORECASE)
+PMPO_WORD_RE = re.compile(r"\bpmpo\b", re.IGNORECASE)
 QUALIFIER_RE = re.compile(r"\b(tipo|gen[eé]rica|gen[eé]rico|estilo)\b", re.IGNORECASE)
 DRIVER_MM_RE = re.compile(r"(\d+(?:\.\d+)?)\s*mm\b", re.IGNORECASE)
+
+
+def infer_device_class(speaker: dict[str, Any]) -> str:
+    raw = str(speaker.get("deviceClass") or speaker.get("device_class") or "").strip().lower()
+    if raw in ("headphone", "headphones"):
+        return "headphone"
+    if raw == "speaker":
+        return "speaker"
+    if speaker.get("category") in HEADPHONE_CATEGORIES:
+        return "headphone"
+    return "speaker"
 
 
 def clamp(val: float, low: float, high: float) -> float:
@@ -61,16 +90,24 @@ def round_half_db(val: float) -> float:
 
 
 def compute_dsp_metrics(speaker: dict[str, Any]) -> dict[str, Any]:
-    """Replica el algoritmo DSP base para validar seguridad física."""
+    """Replica el algoritmo DSP base para validar seguridad física en bocinas y audífonos."""
     specs = speaker.get("specs") or {}
-    f_min = clamp(float(specs.get("freq_min_hz", speaker.get("hpf_hz", 100))), 30.0, 300.0)
-    f_max = clamp(float(specs.get("freq_max_hz", 14000)), 8000.0, 24000.0)
-    p_rms = clamp(float(specs.get("power_rms_watts", 6)), 1.0, 500.0)
-    driver_type = specs.get("driver_type", "full_range")
-    enclosure_type = specs.get("enclosure_type", "passive_radiator_compact")
-
-    k_enc = ENCLOSURE_HPF_FACTOR.get(enclosure_type, 1.00)
-    hpf_hz = round(f_min * k_enc)
+    is_headphone = infer_device_class(speaker) == "headphone"
+    if is_headphone:
+        f_min = clamp(float(specs.get("freq_min_hz", speaker.get("hpf_hz", 22))), 18.0, 300.0)
+        f_max = clamp(float(specs.get("freq_max_hz", 20000)), 8000.0, 40000.0)
+        p_rms = clamp(float(specs.get("power_rms_watts", 0.05)), 0.01, 500.0)
+        driver_type = specs.get("driver_type", "dynamic_headphone")
+        enclosure_type = specs.get("enclosure_type", "closed_back_plastic")
+        hpf_hz = max(18, round(f_min * 0.95))
+    else:
+        f_min = clamp(float(specs.get("freq_min_hz", speaker.get("hpf_hz", 100))), 30.0, 300.0)
+        f_max = clamp(float(specs.get("freq_max_hz", 14000)), 8000.0, 24000.0)
+        p_rms = clamp(float(specs.get("power_rms_watts", 6)), 1.0, 500.0)
+        driver_type = specs.get("driver_type", "full_range")
+        enclosure_type = specs.get("enclosure_type", "passive_radiator_compact")
+        k_enc = ENCLOSURE_HPF_FACTOR.get(enclosure_type, 1.00)
+        hpf_hz = round(f_min * k_enc)
 
     if isinstance(speaker.get("bands"), list) and len(speaker["bands"]) == len(ISO_BANDS_HZ):
         base_gains = [float(x) for x in speaker["bands"]]
@@ -176,6 +213,13 @@ def validate_schema_fallback(data: Any) -> list[str]:
 
 def _validate_v2_optional_fields(sid: Any, spk: dict[str, Any]) -> list[str]:
     errors: list[str] = []
+    if "deviceClass" in spk and spk["deviceClass"] is not None:
+        dcls = spk["deviceClass"]
+        if not isinstance(dcls, str) or dcls not in VALID_DEVICE_CLASSES:
+            errors.append(
+                f"[{sid}] 'deviceClass' inválido: '{dcls}'. Permitidos: {sorted(VALID_DEVICE_CLASSES)}"
+            )
+
     if "recommendedPlacement" in spk and spk["recommendedPlacement"] is not None:
         placement = spk["recommendedPlacement"]
         if not isinstance(placement, str) or placement not in VALID_PLACEMENTS:
@@ -183,9 +227,29 @@ def _validate_v2_optional_fields(sid: Any, spk: dict[str, Any]) -> list[str]:
                 f"[{sid}] 'recommendedPlacement' inválido: '{placement}'. Permitidos: {sorted(VALID_PLACEMENTS)}"
             )
 
+    if "recommendedFit" in spk and spk["recommendedFit"] is not None:
+        fit = spk["recommendedFit"]
+        if not isinstance(fit, str) or fit not in VALID_FITS:
+            errors.append(
+                f"[{sid}] 'recommendedFit' inválido: '{fit}'. Permitidos: {sorted(VALID_FITS)}"
+            )
+
     if "monoRecommended" in spk and spk["monoRecommended"] is not None:
         if not isinstance(spk["monoRecommended"], bool):
             errors.append(f"[{sid}] 'monoRecommended' debe ser booleano (true/false).")
+
+    if "crossfeedDefault" in spk and spk["crossfeedDefault"] is not None:
+        if not isinstance(spk["crossfeedDefault"], bool):
+            errors.append(f"[{sid}] 'crossfeedDefault' debe ser booleano (true/false).")
+
+    if "sibilanceGuardDefault" in spk and spk["sibilanceGuardDefault"] is not None:
+        if not isinstance(spk["sibilanceGuardDefault"], bool):
+            errors.append(f"[{sid}] 'sibilanceGuardDefault' debe ser booleano (true/false).")
+
+    if "sibilanceGuardHz" in spk and spk["sibilanceGuardHz"] is not None:
+        shz = spk["sibilanceGuardHz"]
+        if isinstance(shz, bool) or not isinstance(shz, (int, float)) or not (4500.0 <= float(shz) <= 10000.0):
+            errors.append(f"[{sid}] 'sibilanceGuardHz' fuera de rango [4500, 10000] Hz: {shz!r}")
 
     if "notchHintsHz" in spk and spk["notchHintsHz"] is not None:
         hints = spk["notchHintsHz"]
@@ -286,20 +350,29 @@ def validate_speaker_database(data: dict[str, Any], schema: dict[str, Any] | Non
                 f"[{sid}] Pre-ganancia insegura ({preamp_db:.1f} dB): debe ser <= -{max_peak:.1f} dB para evitar clipping digital."
             )
 
+        is_headphone = infer_device_class(spk) == "headphone"
         diams_mm = extract_driver_diameters_mm(spk)
         has_small_driver = any(d < 60.0 for d in diams_mm)
 
-        if category in ("tower_subwoofer", "party_trolley"):
-            if hpf_hz < 40:
-                errors.append(f"[{sid}] HPF ({hpf_hz} Hz) demasiado bajo para torre/trolley (mínimo seguro: 40 Hz).")
-        elif category in ("soundbar", "bookshelf"):
-            if hpf_hz < 45:
-                errors.append(f"[{sid}] HPF ({hpf_hz} Hz) demasiado bajo para barra/monitor (mínimo seguro: 45 Hz).")
-        elif category == "compact_portable" or has_small_driver:
-            if hpf_hz < 75:
+        if is_headphone:
+            if category == "open_ear_bone" and hpf_hz < 55:
                 errors.append(
-                    f"[{sid}] HPF ({hpf_hz} Hz) inseguro para bocina compacta o driver < 60 mm (mínimo seguro: 75 Hz)."
+                    f"[{sid}] HPF ({hpf_hz} Hz) demasiado bajo para conducción ósea/open-ear (mínimo seguro: 55 Hz)."
                 )
+            elif hpf_hz < 18:
+                errors.append(f"[{sid}] HPF ({hpf_hz} Hz) fuera de rango audible seguro para audífonos (mínimo: 18 Hz).")
+        else:
+            if category in ("tower_subwoofer", "party_trolley"):
+                if hpf_hz < 40:
+                    errors.append(f"[{sid}] HPF ({hpf_hz} Hz) demasiado bajo para torre/trolley (mínimo seguro: 40 Hz).")
+            elif category in ("soundbar", "bookshelf"):
+                if hpf_hz < 45:
+                    errors.append(f"[{sid}] HPF ({hpf_hz} Hz) demasiado bajo para barra/monitor (mínimo seguro: 45 Hz).")
+            elif category == "compact_portable" or has_small_driver:
+                if hpf_hz < 75:
+                    errors.append(
+                        f"[{sid}] HPF ({hpf_hz} Hz) inseguro para bocina compacta o driver < 60 mm (mínimo seguro: 75 Hz)."
+                    )
 
         # 3. Auditoría de marcas registradas y menciones prohibidas
         is_generic = bool(spk.get("is_generic_category_profile", False))
@@ -316,6 +389,11 @@ def validate_speaker_database(data: dict[str, Any], schema: dict[str, Any] | Non
         for text_entry in all_text_fields:
             if FORBIDDEN_PHONE_RE.search(text_entry):
                 errors.append(f"[{sid}] Referencia prohibida a marca/sistema de teléfono en perfil: '{text_entry}'.")
+            if is_headphone and PMPO_WORD_RE.search(text_entry):
+                errors.append(f"[{sid}] Prohibido mencionar PMPO en perfiles de audífonos: '{text_entry}'.")
+
+        if is_headphone and spk.get("claimed_pmpo_label") is not None:
+            errors.append(f"[{sid}] En audífonos 'claimed_pmpo_label' debe ser null.")
 
         if is_clone_or_generic:
             for field_text in fields_to_check:
@@ -323,9 +401,9 @@ def validate_speaker_database(data: dict[str, Any], schema: dict[str, Any] | Non
                     errors.append(
                         f"[{sid}] ERROR LEGAL (CONTRIBUTING.md): Prohibido usar la marca registrada 'JBL' en clones o perfiles genéricos ('{field_text}'). Usa descripción física sin marcas."
                     )
-                elif RESTRICTED_TRADEMARK_RE.search(field_text) and not QUALIFIER_RE.search(field_text):
+                elif RESTRICTED_TRADEMARK_RE.search(field_text) and (is_headphone or not QUALIFIER_RE.search(field_text)):
                     errors.append(
-                        f"[{sid}] ERROR LEGAL (CONTRIBUTING.md): Referencia a marca registrada sin calificador 'tipo'/'genérica' en perfil genérico/clon: '{field_text}'. Nómbrala como 'Bocina tipo [Modelo] (genérica)'."
+                        f"[{sid}] ERROR LEGAL (CONTRIBUTING.md): Referencia a marca registrada en perfil genérico: '{field_text}'. Usa descripción física 100 % libre de marcas."
                     )
 
     return errors

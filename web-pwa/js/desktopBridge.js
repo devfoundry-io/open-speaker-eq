@@ -19,12 +19,17 @@
    */
   function generateEqualizerApoConfig(speaker, dsp, state) {
     const st = state || {};
-    const spkName = (speaker && speaker.model_name) || 'Bocina genérica';
-    const presetId = (dsp && dsp.presetId) || st.presetId || 'flat_target';
+    const isHeadphone = Boolean(
+      (dsp && dsp.deviceClass === 'headphone') ||
+      (speaker && (speaker.deviceClass === 'headphone' || speaker.device_class === 'headphone'))
+    );
+    const classLabel = isHeadphone ? 'Audífono' : 'Bocina';
+    const spkName = (speaker && speaker.model_name) || (isHeadphone ? 'Audífono genérico' : 'Bocina genérica');
+    const presetId = (dsp && dsp.presetId) || st.presetId || (isHeadphone ? 'harman_smooth' : 'flat_target');
     const lines = [
       '# OpenSpeaker EQ - Configuración para Equalizer APO (Windows)',
-      `# Bocina: ${spkName}`,
-      `# Preset: ${presetId} | PMPO ignorado (solo RMS)`,
+      `# ${classLabel}: ${spkName}`,
+      `# Preset: ${presetId} | Estándar: solo RMS real`,
       ''
     ];
 
@@ -83,6 +88,32 @@
       } else {
         lines.push(`Filter: ON PK Fc ${Math.round(placement.freqHz || 120)} Hz Gain ${round1(placement.gainDb)} dB Q ${Number(placement.q || 1.05).toFixed(2)}`);
       }
+    }
+
+    const fit = dsp && dsp.fit;
+    if (isHeadphone && fit && (Math.abs(Number(fit.gainDb) || 0) >= 0.1 || Math.abs(Number(fit.secondaryGainDb) || 0) >= 0.1)) {
+      lines.push('');
+      lines.push(`# Ajuste / Sello de Audífono (${fit.label || fit.id || 'sealed'})`);
+      if (Math.abs(Number(fit.gainDb) || 0) >= 0.1) {
+        lines.push(`Filter: ON LSC Fc ${Math.round(fit.freqHz || 110)} Hz Gain ${round1(fit.gainDb)} dB`);
+      }
+      if (Math.abs(Number(fit.secondaryGainDb) || 0) >= 0.1) {
+        lines.push(`Filter: ON PK Fc ${Math.round(fit.secondaryFreqHz || 6000)} Hz Gain ${round1(fit.secondaryGainDb)} dB Q 1.20`);
+      }
+    }
+
+    const sib = dsp && dsp.sibilanceGuard;
+    if (sib && sib.enabled && Math.abs(Number(sib.gainDb) || 0) >= 0.1) {
+      lines.push('');
+      lines.push('# Guardia Anti-Sibilancia');
+      lines.push(`Filter: ON PK Fc ${Math.round(sib.freqHz || 6800)} Hz Gain ${round1(sib.gainDb)} dB Q ${Number(sib.q || 2.6).toFixed(2)}`);
+    }
+
+    const cf = dsp && dsp.crossfeed;
+    if (cf && cf.enabled) {
+      lines.push('');
+      lines.push(`# Crossfeed Natural activo (< ${Math.round(cf.cutoffHz || 700)} Hz, cruce ${Math.round((cf.strength || 0.28) * 100)}%)`);
+      lines.push(`# Nota: Equalizer APO aplica crossfeed en canal matriz o vía app OpenSpeaker EQ Desktop.`);
     }
 
     const notches = (dsp && Array.isArray(dsp.notchFilters)) ? dsp.notchFilters : [];
@@ -229,16 +260,21 @@
    */
   function generateCamillaDspConfig(speaker, dsp, state) {
     const st = state || {};
-    const spkName = (speaker && speaker.model_name) || 'Bocina genérica';
+    const isHeadphone = Boolean(
+      (dsp && dsp.deviceClass === 'headphone') ||
+      (speaker && (speaker.deviceClass === 'headphone' || speaker.device_class === 'headphone'))
+    );
+    const spkName = (speaker && speaker.model_name) || (isHeadphone ? 'Audífono genérico' : 'Bocina genérica');
     const bypassed = Boolean(st.bypassed);
     const hpfEnabled = st.hpfEnabled !== false;
     const bands = (dsp && dsp.bandsHz) || [31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000];
-    const gains = (dsp && (dsp.combinedGains || dsp.finalGains)) || new Array(10).fill(0);
+    const gains = (dsp && (dsp.finalGains || dsp.combinedGains)) || new Array(10).fill(0);
     const preGainDb = bypassed ? 0.0 : Number(dsp ? dsp.preGainDb : -3.0);
     const hpfHz = dsp ? Math.round(dsp.hpfHz) : 100;
+    const fx = (dsp && dsp.effects) || {};
 
     const yaml = [
-      `# OpenSpeaker EQ - CamillaDSP (${spkName})`,
+      `# OpenSpeaker EQ - CamillaDSP (${isHeadphone ? 'Audífono' : 'Bocina'}: ${spkName})`,
       'devices:',
       '  samplerate: 48000',
       '  chunksize: 1024',
@@ -287,6 +323,46 @@
         activeFilterNames.push(name);
       }
 
+      if (fx.safeBassGainDb && Math.abs(fx.safeBassGainDb) >= 0.1) {
+        yaml.push(
+          '  safe_bass:',
+          '    type: Biquad',
+          '    parameters:',
+          '      type: Peaking',
+          `      freq: ${Math.round(fx.safeBassHz || 135)}`,
+          '      q: 1.05',
+          `      gain: ${round1(fx.safeBassGainDb)}`
+        );
+        activeFilterNames.push('safe_bass');
+      }
+
+      if (fx.vocalClarityPct && fx.vocalClarityPct > 0) {
+        if (Math.abs(fx.vocalClarityCutDb || 0) >= 0.1) {
+          yaml.push(
+            '  vocal_cut:',
+            '    type: Biquad',
+            '    parameters:',
+            '      type: Peaking',
+            '      freq: 250',
+            '      q: 1.40',
+            `      gain: ${round1(fx.vocalClarityCutDb)}`
+          );
+          activeFilterNames.push('vocal_cut');
+        }
+        if (Math.abs(fx.vocalClarityBoostDb || 0) >= 0.1) {
+          yaml.push(
+            '  vocal_boost:',
+            '    type: Biquad',
+            '    parameters:',
+            '      type: Peaking',
+            '      freq: 1750',
+            '      q: 0.85',
+            `      gain: ${round1(fx.vocalClarityBoostDb)}`
+          );
+          activeFilterNames.push('vocal_boost');
+        }
+      }
+
       const placement = dsp && dsp.placement;
       if (placement && Math.abs(Number(placement.gainDb) || 0) >= 0.1) {
         const isShelf = placement.kind === 'low_shelf' || placement.filterType === 'lowshelf';
@@ -300,6 +376,46 @@
           `      gain: ${round1(placement.gainDb)}`
         );
         activeFilterNames.push('placement_comp');
+      }
+
+      const fit = dsp && dsp.fit;
+      if (isHeadphone && fit && Math.abs(Number(fit.gainDb) || 0) >= 0.1) {
+        yaml.push(
+          '  fit_low:',
+          '    type: Biquad',
+          '    parameters:',
+          '      type: Lowshelf',
+          `      freq: ${Math.round(fit.freqHz || 110)}`,
+          '      q: 0.707',
+          `      gain: ${round1(fit.gainDb)}`
+        );
+        activeFilterNames.push('fit_low');
+      }
+      if (isHeadphone && fit && Math.abs(Number(fit.secondaryGainDb) || 0) >= 0.1) {
+        yaml.push(
+          '  fit_midhigh:',
+          '    type: Biquad',
+          '    parameters:',
+          '      type: Peaking',
+          `      freq: ${Math.round(fit.secondaryFreqHz || 6000)}`,
+          '      q: 1.20',
+          `      gain: ${round1(fit.secondaryGainDb)}`
+        );
+        activeFilterNames.push('fit_midhigh');
+      }
+
+      const sib = dsp && dsp.sibilanceGuard;
+      if (sib && sib.enabled && Math.abs(Number(sib.gainDb) || 0) >= 0.1) {
+        yaml.push(
+          '  sibilance_guard:',
+          '    type: Biquad',
+          '    parameters:',
+          '      type: Peaking',
+          `      freq: ${Math.round(sib.freqHz || 6800)}`,
+          `      q: ${Number(sib.q || 2.6).toFixed(2)}`,
+          `      gain: ${round1(sib.gainDb)}`
+        );
+        activeFilterNames.push('sibilance_guard');
       }
 
       const notches = (dsp && Array.isArray(dsp.notchFilters)) ? dsp.notchFilters : [];
@@ -316,6 +432,10 @@
         );
         activeFilterNames.push(name);
       });
+
+      if (dsp && dsp.crossfeed && dsp.crossfeed.enabled) {
+        yaml.push(`# Crossfeed Natural activo (< ${Math.round(dsp.crossfeed.cutoffHz || 700)} Hz, fuerza ${Math.round((dsp.crossfeed.strength || 0.28) * 100)}%)`);
+      }
     }
 
     yaml.push('', 'pipeline:');

@@ -169,6 +169,43 @@ class Phase3UITests(unittest.TestCase):
                             f"Fallo silencioso prohibido encontrado en {node.name}",
                         )
 
+    def test_07_phase3_headphone_ui_and_browser_diagnostics_hooks(self) -> None:
+        mw_path = DESKTOP_SRC / "ui" / "main_window.py"
+        mw_src = mw_path.read_text(encoding="utf-8")
+        for expected in (
+            "HEADPHONE_PRESET_ORDER",
+            "FIT_ORDER",
+            "HEADPHONE_ARCHETYPE_FILTERS",
+            "device_class_seg",
+            "fit_seg",
+            "crossfeed_toggle",
+            "sibilance_toggle",
+            "metric_delta_badge",
+            "browser_diag_badge",
+            "sync_capture_to_browser_endpoint",
+            "open_windows_app_volume_settings",
+            "is_likely_headphone_device",
+        ):
+            self.assertIn(expected, mw_src)
+
+        line_delta = mini_window.format_mini_status_line(
+            {"sample_rate": 48000, "eq_delta_db": 4.2, "eq_processing_verified": True},
+            {"bypassed": False},
+        )
+        self.assertIn("Δ 4.2dB", line_delta)
+
+        hp_tip = tray_icon.format_tray_tooltip(
+            False,
+            "harman_smooth",
+            "Audífonos Over-Ear Cerrados",
+        )
+        self.assertIn("Harman Suave", hp_tip)
+
+        hp_hints = calibration_wizard.suggest_wizard_frequencies(
+            {"deviceClass": "headphone", "notchHintsHz": [250, 4200, 7600]}
+        )
+        self.assertEqual(hp_hints, [250.0, 4200.0, 7600.0])
+
 
 if __name__ == "__main__":
     unittest.main()

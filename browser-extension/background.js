@@ -57,6 +57,11 @@
     limiterEnabled: true,
     bypassed: false,
     placementMode: 'free',
+    fitMode: 'sealed',
+    crossfeedEnabled: null,
+    sibilanceGuardEnabled: null,
+    sibilanceGuardHz: null,
+    sibilanceCutDb: -3.5,
     notchFilters: [],
     monoMode: false,
     balanceLr: 0,
@@ -90,10 +95,21 @@
     const saved = raw && typeof raw === 'object' ? raw : {};
     const validPlacements = new Set(['free', 'wall', 'corner', 'outdoor']);
     const placementMode = validPlacements.has(saved.placementMode) ? saved.placementMode : 'free';
+    const validFits = new Set(['sealed', 'loose', 'fabric-open', 'commute']);
+    const fitMode = validFits.has(saved.fitMode) ? saved.fitMode : 'sealed';
     const eqCalc = EqCalc || resolveEqCalc();
     const notches = eqCalc && typeof eqCalc.normalizeNotchFilters === 'function'
       ? eqCalc.normalizeNotchFilters(saved.notchFilters)
       : [];
+
+    const rawSibHz = saved.sibilanceGuardHz;
+    const sibilanceGuardHz = (rawSibHz === null || rawSibHz === undefined || rawSibHz === '')
+      ? null
+      : Math.max(4500, Math.min(10000, Number(rawSibHz) || 6800));
+    const rawSibCut = saved.sibilanceCutDb;
+    const sibilanceCutDb = (rawSibCut === null || rawSibCut === undefined || Number.isNaN(Number(rawSibCut)))
+      ? -3.5
+      : Math.max(-8, Math.min(0, Number(rawSibCut)));
 
     return {
       ...DEFAULT_SETTINGS,
@@ -107,6 +123,15 @@
         Math.min(150, Number(saved.tabVolumePct !== undefined ? saved.tabVolumePct : 100))
       ),
       placementMode,
+      fitMode,
+      crossfeedEnabled: saved.crossfeedEnabled === null || saved.crossfeedEnabled === undefined
+        ? null
+        : Boolean(saved.crossfeedEnabled),
+      sibilanceGuardEnabled: saved.sibilanceGuardEnabled === null || saved.sibilanceGuardEnabled === undefined
+        ? null
+        : Boolean(saved.sibilanceGuardEnabled),
+      sibilanceGuardHz,
+      sibilanceCutDb,
       notchFilters: notches.map((n) => ({ fc: n.fc, gainDb: n.gainDb, q: n.q })),
       monoMode: Boolean(saved.monoMode),
       balanceLr: Math.max(-100, Math.min(100, Number(saved.balanceLr) || 0)),
@@ -163,6 +188,11 @@
       hpfEnabled: settings.hpfEnabled !== false,
       limiterEnabled: settings.limiterEnabled !== false,
       placementMode: settings.placementMode || 'free',
+      fitMode: settings.fitMode || 'sealed',
+      crossfeedEnabled: settings.crossfeedEnabled ?? null,
+      sibilanceGuardEnabled: settings.sibilanceGuardEnabled ?? null,
+      sibilanceGuardHz: settings.sibilanceGuardHz ?? null,
+      sibilanceCutDb: settings.sibilanceCutDb ?? -3.5,
       notchFilters: Array.isArray(settings.notchFilters) ? settings.notchFilters.slice(0, 4) : [],
       monoMode: Boolean(settings.monoMode),
       balanceLr: Number(settings.balanceLr) || 0,
@@ -247,13 +277,23 @@
       throw new Error('Motor matemático EqCalc no cargado en background.');
     }
 
+    const deviceClass = typeof eqCalc.inferDeviceClass === 'function'
+      ? eqCalc.inferDeviceClass(activeSpeaker)
+      : (activeSpeaker && activeSpeaker.deviceClass === 'headphone' ? 'headphone' : 'speaker');
+
     const dsp = eqCalc.calculateDspProfile(activeSpeaker, {
+      deviceClass,
       presetId: settings.presetId,
       userOffsetsDb: settings.userOffsetsDb,
       bassBoostPct: settings.bassBoostPct,
       vocalClarityPct: settings.vocalClarityPct,
       safeLoudnessPct: settings.safeLoudnessPct,
       placementMode: settings.placementMode,
+      fitMode: settings.fitMode,
+      crossfeedEnabled: settings.crossfeedEnabled,
+      sibilanceGuardEnabled: settings.sibilanceGuardEnabled,
+      sibilanceGuardHz: settings.sibilanceGuardHz,
+      sibilanceCutDb: settings.sibilanceCutDb,
       notchFilters: settings.notchFilters,
       monoMode: settings.monoMode,
       balanceLr: (Number(settings.balanceLr) || 0) / 100,

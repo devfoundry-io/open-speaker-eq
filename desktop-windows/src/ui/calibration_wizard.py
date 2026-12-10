@@ -85,14 +85,16 @@ def merge_notch_filters(
 
 def suggest_wizard_frequencies(speaker: dict[str, Any] | None) -> list[float]:
     """Sugiere frecuencias sospechosas de resonancia a partir de notchHintsHz del perfil."""
-    hints = []
+    hints: list[float] = []
+    is_hp = isinstance(speaker, dict) and str(speaker.get("deviceClass") or "") == "headphone"
+    max_hint_hz = 8500.0 if is_hp else 6000.0
     if isinstance(speaker, dict):
         for raw in speaker.get("notchHintsHz") or []:
             val = safe_float(raw, 0.0)
-            if 40.0 <= val <= 6000.0 and val not in hints:
+            if 40.0 <= val <= max_hint_hz and val not in hints:
                 hints.append(round(val, 1))
     if not hints:
-        hints = [180.0, 250.0, 2400.0]
+        hints = [250.0, 4200.0, 6800.0] if is_hp else [180.0, 250.0, 2400.0]
     return hints[:4]
 
 
@@ -256,12 +258,14 @@ class CalibrationWizardDialog:
             anchor="w",
         ).pack(fill="x", pady=(0, 8))
 
+        is_hp = str(self.speaker.get("deviceClass") or "") == "headphone"
+        dev_label = "Audífono activo" if is_hp else "Bocina activa"
         tk.Label(
             body,
             text=(
-                f"Bocina activa: {self.speaker.get('model_name', 'Bocina')}\n"
-                f"El Filtro Paso Alto protege el cono cortando debajo de {self.hpf_hz} Hz (24 dB/oct).\n"
-                "Reproduce 3 segundos de Ruido Rosa y verifica que no exista golpeteo mecánico ni distorsión."
+                f"{dev_label}: {self.speaker.get('model_name', 'Equipo')}\n"
+                f"El Filtro Paso Alto protege el transductor cortando debajo de {self.hpf_hz} Hz (24 dB/oct).\n"
+                "Reproduce 3 segundos de Ruido Rosa a volumen moderado y verifica balance sin distorsión."
             ),
             bg=COLORS["bg_card"],
             fg=COLORS["text_secondary"],
@@ -365,11 +369,12 @@ class CalibrationWizardDialog:
         self.freq_val_lbl = tk.Label(freq_hdr, text=f"{int(round(self._freq_hz))} Hz", bg=COLORS["bg_card"], fg=COLORS["accent_cyan"], font=FONTS["mono_val"])
         self.freq_val_lbl.pack(side="right")
 
+        is_hp = str(self.speaker.get("deviceClass") or "") == "headphone"
         self.freq_slider = ModernSlider(
             body,
             orient="horizontal",
             min_val=40.0,
-            max_val=4000.0,
+            max_val=9000.0 if is_hp else 4000.0,
             step=5.0,
             wheel_step=5.0,
             value=self._freq_hz,

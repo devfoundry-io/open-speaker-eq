@@ -234,15 +234,25 @@ class AudioGlobalService : Service() {
     private fun applyPresetFromWidget(presetId: String) {
         val prefs = getSharedPreferences(OpenSpeakerWidgetProvider.WIDGET_PREFS, Context.MODE_PRIVATE)
         val speakerId = prefs.getString(OpenSpeakerWidgetProvider.KEY_SPEAKER_ID, null)
-        val speakers = try {
+        val builtIn = try {
             EqCalculator.loadSpeakersFromAssets(this)
         } catch (_: Exception) {
             emptyList()
         }
+        val custom = try {
+            com.openspeakereq.data.BackupManager.loadCustomSpeakers(this)
+        } catch (_: Exception) {
+            emptyList()
+        }
+        val speakers = (builtIn + custom).distinctBy { it.id }
         val speaker = speakers.firstOrNull { it.id == speakerId } ?: speakers.firstOrNull() ?: return
-        val preset = EqCalculator.UsePreset.entries.firstOrNull { it.id == presetId }
-            ?: EqCalculator.UsePreset.FLAT_TARGET
-        val dsp = EqCalculator.calculateDspProfile(speaker = speaker, preset = preset)
+        val effectivePresetId = EqCalculator.resolvePreset(presetId).id
+        val dsp = EqCalculator.calculateDspProfile(
+            speaker = speaker,
+            presetId = effectivePresetId,
+            placementMode = EqCalculator.PlacementMode.fromId(speaker.recommendedPlacement),
+            fitMode = EqCalculator.FitMode.fromId(speaker.recommendedFit)
+        )
         activeSpeakerName = speaker.modelName
         lastProfile = dsp
         sessionManager.updateProfile(dsp)

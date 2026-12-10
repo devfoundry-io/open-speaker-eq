@@ -2,7 +2,7 @@
   "id": "./",
   "name": "OpenSpeaker EQ",
   "short_name": "SpeakerEQ",
-  "description": "Ecualizador DSP de 10 bandas y protección acústica para bocinas Bluetooth genéricas.",
+  "description": "Ecualizador DSP de 10 bandas y protección acústica para bocinas Bluetooth y audífonos genéricos.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

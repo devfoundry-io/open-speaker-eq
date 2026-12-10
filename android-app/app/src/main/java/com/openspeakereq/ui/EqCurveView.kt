@@ -74,6 +74,13 @@ class EqCurveView @JvmOverloads constructor(
         pathEffect = DashPathEffect(floatArrayOf(dp(3f), dp(3f)), 0f)
     }
 
+    private val sibilanceMarkerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#C084FC")
+        strokeWidth = dp(1.3f)
+        style = Paint.Style.STROKE
+        pathEffect = DashPathEffect(floatArrayOf(dp(4f), dp(3f)), 0f)
+    }
+
     private val curvePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#38BDF8")
         strokeWidth = dp(2.4f)
@@ -164,6 +171,11 @@ class EqCurveView @JvmOverloads constructor(
         for (nf in active.notchFilters) {
             val xNotch = freqToX(nf.fc.coerceIn(minHz, maxHz))
             canvas.drawLine(xNotch, padTop, xNotch, padTop + plotH, notchMarkerPaint)
+        }
+
+        if (active.sibilanceGuard.enabled && kotlin.math.abs(active.sibilanceGuard.gainDb) >= 0.05) {
+            val xSib = freqToX(active.sibilanceGuard.freqHz.coerceIn(minHz, maxHz))
+            canvas.drawLine(xSib, padTop, xSib, padTop + plotH, sibilanceMarkerPaint)
         }
 
         val yPre = dbToY(active.preGainDb)

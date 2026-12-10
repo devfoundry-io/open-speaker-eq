@@ -6,15 +6,15 @@ Arquitectura Zero-Allocation y de baja latencia sin Equalizer APO ni SetMute(1):
     no bloqueante conectado a queue.Queue(maxsize=6) y búferes preasignados.
   - Negociación automática de frecuencia y formato (192000 -> 48000/44100 Hz,
     paFloat32 -> paInt16) y remuestreo limpio si in_sr != out_sr.
-  - Cadena DSP fija de 23 etapas Biquad (C-BLAS float64 + buffers reutilizados):
-      Pre-Gain -> HPF 24 dB/oct -> 10 Bandas ISO + Notch + Boundary ->
-      Enrutamiento L/R (Mono -3 dB / Balance / Swap / Polaridad) ->
+  - Cadena DSP fija de 26 etapas Biquad (C-BLAS float64 + buffers reutilizados):
+      Pre-Gain -> HPF 24 dB/oct -> 10 Bandas ISO + Notch + Boundary + Fit + Sibilancia ->
+      Crossfeed <700 Hz -> Enrutamiento L/R (Mono -3 dB / Balance / Swap / Polaridad) ->
       Compresor -> Sleep/Loudness Trim -> Limitador Anti-Clipping.
   - Salida Dual Sincronizada (Bocina A + Bocina B) con RingBufferDelayLine,
     DriftLockController (±0.15 %), recuperación tolerante ante desconexión de B y
     Pulso de Sincronía Rápida de 10 s.
-  - Analizador RTA FFT (rfft + Hann + Peak Hold) con 0 % CPU cuando la ventana
-    está minimizada/oculta, Ruido Rosa 3 s y Generador de Tono de Resonancia.
+  - Verificación real de delta DSP en tiempo real (eq_delta_db), diagnóstico en vivo de
+    sesiones de navegadores web (pycaw) y analizador RTA FFT bajo demanda (0 % CPU oculto).
 """
 
 from __future__ import annotations
@@ -34,7 +34,10 @@ from audio.device_manager import (
     are_same_physical_endpoint,
     com_thread_scope,
     configure_audio_logger,
+    find_loopback_for_endpoint_name,
     get_audio_engine_log_path,
+    list_input_devices,
+    list_output_devices,
     log_audio,
     resolve_capture_device,
     resolve_output_device,
@@ -51,9 +54,10 @@ from audio.dual_sync import (
     estimate_initial_dual_delay_ms,
     generate_sync_pulse_stereo,
 )
-from audio.session_isolator import SessionIsolator
+from audio.session_isolator import SessionIsolator, diagnose_browser_routing
 from core.eq_calculator import (
     DEFAULT_SAMPLE_RATE_HZ,
+    IDENTITY_BIQUAD,
     MONO_SUM_GAIN,
     build_biquad_chain,
     clamp,
@@ -115,14 +119,20 @@ __all__ = [
 
 
 def _bytes_to_stereo_float32(raw_bytes: bytes, channels: int, is_float32: bool) -> Any:
-    """Convierte audio PCM (float32 o int16) de N canales a matriz estéreo (N, 2) float32."""
+    """Convierte audio PCM (float32 o int16) de N canales a matriz estéreo contigua (N, 2) float32."""
     if np is None or not raw_bytes:
         return None
     ch = max(1, int(channels))
+    sample_width = 4 if is_float32 else 2
+    frame_bytes = ch * sample_width
+    usable_len = (len(raw_bytes) // frame_bytes) * frame_bytes
+    if usable_len <= 0:
+        return np.zeros((0, 2), dtype=np.float32)
+
     if is_float32:
-        raw = np.frombuffer(raw_bytes, dtype=np.float32)
+        raw = np.frombuffer(raw_bytes, dtype=np.float32, count=usable_len // 4)
     else:
-        raw = np.frombuffer(raw_bytes, dtype=np.int16).astype(np.float32) / 32768.0
+        raw = (np.frombuffer(raw_bytes, dtype=np.int16, count=usable_len // 2).astype(np.float32) / 32768.0)
 
     n_frames = len(raw) // ch
     if n_frames <= 0:
@@ -131,48 +141,53 @@ def _bytes_to_stereo_float32(raw_bytes: bytes, channels: int, is_float32: bool) 
     frames = raw[: n_frames * ch].reshape(n_frames, ch)
     if ch == 1:
         mono = frames[:, 0]
-        return np.column_stack((mono, mono)).astype(np.float32, copy=False)
-    if ch == 2:
-        return frames.astype(np.float32, copy=False)
-
-    # Downmix multicanal limpio a estéreo (4.0, 5.1, 7.1 u otros)
-    if ch >= 6:
+        stereo = np.column_stack((mono, mono)).astype(np.float32, copy=False)
+    elif ch == 2:
+        stereo = np.ascontiguousarray(frames, dtype=np.float32)
+    elif ch >= 6:
+        # Downmix multicanal limpio a estéreo (5.1, 7.1 u otros)
         left = frames[:, 0] + 0.7071 * frames[:, 2] + 0.7071 * frames[:, 4]
         right = frames[:, 1] + 0.7071 * frames[:, 2] + 0.7071 * frames[:, 5]
         if ch >= 8:
             left = left + 0.5 * frames[:, 6]
             right = right + 0.5 * frames[:, 7]
-        stereo = np.column_stack((left * 0.7071, right * 0.7071))
-        return np.clip(stereo, -1.0, 1.0).astype(np.float32, copy=False)
-    if ch == 4:
+        stereo = np.column_stack((left * 0.7071, right * 0.7071)).astype(np.float32, copy=False)
+    elif ch == 4:
         left = 0.7071 * (frames[:, 0] + frames[:, 2])
         right = 0.7071 * (frames[:, 1] + frames[:, 3])
-        return np.clip(np.column_stack((left, right)), -1.0, 1.0).astype(np.float32, copy=False)
+        stereo = np.column_stack((left, right)).astype(np.float32, copy=False)
+    else:
+        left = frames[:, 0] + (0.7071 * frames[:, 2] if ch > 2 else 0.0)
+        right = frames[:, 1] + (0.7071 * frames[:, 2] if ch > 2 else 0.0)
+        stereo = np.column_stack((left * 0.85, right * 0.85)).astype(np.float32, copy=False)
 
-    left = frames[:, 0] + (0.7071 * frames[:, 2] if ch > 2 else 0.0)
-    right = frames[:, 1] + (0.7071 * frames[:, 2] if ch > 2 else 0.0)
-    return np.clip(np.column_stack((left * 0.85, right * 0.85)), -1.0, 1.0).astype(np.float32, copy=False)
+    if not np.all(np.isfinite(stereo)):
+        stereo = np.nan_to_num(stereo, nan=0.0, posinf=1.0, neginf=-1.0)
+    return np.ascontiguousarray(np.clip(stereo, -1.0, 1.0), dtype=np.float32)
 
 
 def _stereo_float32_to_output_bytes(stereo: Any, out_channels: int, is_float32: bool) -> bytes:
     """Adapta matriz estéreo (M, 2) float32 al conteo exacto de canales y formato de salida."""
     if np is None or stereo is None or stereo.shape[0] == 0:
         return b""
+    clean_stereo = stereo
+    if not np.all(np.isfinite(clean_stereo)):
+        clean_stereo = np.nan_to_num(clean_stereo, nan=0.0, posinf=1.0, neginf=-1.0)
     ch = max(1, int(out_channels))
-    n_frames = stereo.shape[0]
+    n_frames = clean_stereo.shape[0]
     if ch == 1:
-        out_arr = np.mean(stereo, axis=1, keepdims=True)
+        out_arr = np.mean(clean_stereo, axis=1, keepdims=True)
     elif ch == 2:
-        out_arr = stereo
+        out_arr = clean_stereo
     else:
         out_arr = np.zeros((n_frames, ch), dtype=np.float32)
-        out_arr[:, 0] = stereo[:, 0]
-        out_arr[:, 1] = stereo[:, 1]
+        out_arr[:, 0] = clean_stereo[:, 0]
+        out_arr[:, 1] = clean_stereo[:, 1]
 
     if is_float32:
-        return out_arr.astype(np.float32, copy=False).tobytes()
+        return np.ascontiguousarray(np.clip(out_arr, -1.0, 1.0), dtype=np.float32).tobytes()
     scaled = np.clip(out_arr * 32767.0, -32768.0, 32767.0).astype(np.int16)
-    return scaled.tobytes()
+    return np.ascontiguousarray(scaled).tobytes()
 
 
 def _resample_stereo(stereo: Any, in_sr: int, out_sr: int, scratch: Any = None) -> Any:
@@ -386,6 +401,10 @@ class _ProcessorSnapshot:
     swap_lr: bool
     left_scale: float
     right_scale: float
+    crossfeed_enabled: bool
+    crossfeed_stage: _PreparedStage
+    crossfeed_direct_gain: float
+    crossfeed_cross_gain: float
     loudness_trim_linear: float
     sleep_gain_linear: float
     bypassed: bool
@@ -453,7 +472,8 @@ def _compile_stage(coeffs: tuple[float, float, float, float, float]) -> _Prepare
 class BiquadBlockProcessor:
     """
     Procesador de cadena Biquad en tiempo real Zero-Allocation con intercambio
-    Lock-Free de snapshot, preservación de estados z1/z2 y enrutamiento L/R.
+    Lock-Free de snapshot, preservación de estados z1/z2, Crossfeed <700 Hz,
+    verificación real de delta DSP y enrutamiento L/R.
     """
 
     def __init__(self, sample_rate_hz: float = DEFAULT_SAMPLE_RATE_HZ, max_block_frames: int = 4096) -> None:
@@ -461,10 +481,15 @@ class BiquadBlockProcessor:
         self.sample_rate_hz = float(sample_rate_hz)
         self._stages: list[_PreparedStage] = []
         self._z_states: list[Any] = []
+        self._cf_z_state: Any = np.zeros((2, 2), dtype=np.float64) if np is not None else [[0.0, 0.0], [0.0, 0.0]]
         self._comp_env: float = 0.0
         self._last_headroom_db: float = 24.0
         self._last_limiter_reduction_db: float = 0.0
+        self._last_eq_delta_db: float = 0.0
+        self._last_eq_rms_delta_db: float = 0.0
+        self._eq_processing_verified: bool = False
 
+        ident_stage = _compile_stage(IDENTITY_BIQUAD)
         self._snapshot = _ProcessorSnapshot(
             stages=(),
             z_states=(),
@@ -480,6 +505,10 @@ class BiquadBlockProcessor:
             swap_lr=False,
             left_scale=1.0,
             right_scale=1.0,
+            crossfeed_enabled=False,
+            crossfeed_stage=ident_stage,
+            crossfeed_direct_gain=1.0,
+            crossfeed_cross_gain=0.0,
             loudness_trim_linear=1.0,
             sleep_gain_linear=1.0,
             bypassed=False,
@@ -489,6 +518,9 @@ class BiquadBlockProcessor:
         self._buf_cap = max(2048, int(max_block_frames))
         if np is not None:
             self._work_buf = np.zeros((self._buf_cap, 2), dtype=np.float64)
+            self._cf_work_buf = np.zeros((self._buf_cap, 2), dtype=np.float64)
+            self._diff_buf = np.zeros((self._buf_cap, 2), dtype=np.float32)
+            self._in_san_buf = np.zeros((self._buf_cap, 2), dtype=np.float32)
             self._sub_y_buf = np.zeros((SUBBLOCK_SIZE, 2), dtype=np.float64)
             self._sub_z_buf = np.zeros((SUBBLOCK_SIZE, 2), dtype=np.float64)
             self._z_next_buf = np.zeros((2, 2), dtype=np.float64)
@@ -497,6 +529,9 @@ class BiquadBlockProcessor:
             self._mono_tmp = np.zeros(self._buf_cap, dtype=np.float64)
         else:
             self._work_buf = None
+            self._cf_work_buf = None
+            self._diff_buf = None
+            self._in_san_buf = None
             self._sub_y_buf = None
             self._sub_z_buf = None
             self._z_next_buf = None
@@ -509,6 +544,9 @@ class BiquadBlockProcessor:
             return
         self._buf_cap = max(frames, self._buf_cap * 2)
         self._work_buf = np.zeros((self._buf_cap, 2), dtype=np.float64)
+        self._cf_work_buf = np.zeros((self._buf_cap, 2), dtype=np.float64)
+        self._diff_buf = np.zeros((self._buf_cap, 2), dtype=np.float32)
+        self._in_san_buf = np.zeros((self._buf_cap, 2), dtype=np.float32)
         self._out_f32_buf = np.zeros((self._buf_cap, 2), dtype=np.float32)
         self._mono_tmp = np.zeros(self._buf_cap, dtype=np.float64)
 
@@ -529,6 +567,10 @@ class BiquadBlockProcessor:
             "swap_lr": cur.swap_lr,
             "left_scale": cur.left_scale,
             "right_scale": cur.right_scale,
+            "crossfeed_enabled": cur.crossfeed_enabled,
+            "crossfeed_stage": cur.crossfeed_stage,
+            "crossfeed_direct_gain": cur.crossfeed_direct_gain,
+            "crossfeed_cross_gain": cur.crossfeed_cross_gain,
             "loudness_trim_linear": cur.loudness_trim_linear,
             "sleep_gain_linear": cur.sleep_gain_linear,
             "bypassed": cur.bypassed,
@@ -539,6 +581,10 @@ class BiquadBlockProcessor:
     def set_bypassed(self, bypassed: bool) -> None:
         with self._lock:
             self._replace_snapshot(bypassed=bool(bypassed))
+            if bypassed:
+                self._last_eq_delta_db = 0.0
+                self._last_eq_rms_delta_db = 0.0
+                self._eq_processing_verified = False
 
     def set_loudness_trim_linear(self, trim_linear: float) -> None:
         safe_trim = clamp(float(trim_linear), 0.05, 1.0)
@@ -560,11 +606,24 @@ class BiquadBlockProcessor:
                     z[0][1] = 0.0
                     z[1][0] = 0.0
                     z[1][1] = 0.0
+            if np is not None:
+                self._cf_z_state.fill(0.0)
+            else:
+                self._cf_z_state[0][0] = 0.0
+                self._cf_z_state[0][1] = 0.0
+                self._cf_z_state[1][0] = 0.0
+                self._cf_z_state[1][1] = 0.0
             self._comp_env = 0.0
             self._last_limiter_reduction_db = 0.0
+            self._last_eq_delta_db = 0.0
+            self._last_eq_rms_delta_db = 0.0
+            self._eq_processing_verified = False
 
     def get_headroom_metrics(self) -> tuple[float, float]:
         return self._last_headroom_db, self._last_limiter_reduction_db
+
+    def get_eq_verification_metrics(self) -> tuple[float, float, bool]:
+        return self._last_eq_delta_db, self._last_eq_rms_delta_db, self._eq_processing_verified
 
     def update_chain(self, chain_data: dict[str, Any], bypassed: bool = False) -> None:
         raw_biquads = chain_data.get("biquads")
@@ -611,6 +670,17 @@ class BiquadBlockProcessor:
         pol_left = float(routing.get("polarity_left", 1.0))
         pol_right = float(routing.get("polarity_right", 1.0))
 
+        cf_cfg = chain_data.get("crossfeed") or {}
+        cf_enabled = bool(cf_cfg.get("enabled", False)) and not mono_mode
+        cf_coeffs_raw = cf_cfg.get("lpf_coeffs") or IDENTITY_BIQUAD
+        cf_stage = _compile_stage(tuple(float(v) for v in cf_coeffs_raw))
+        cf_direct_gain = float(cf_cfg.get("direct_gain", 1.0))
+        cf_cross_gain = float(cf_cfg.get("cross_gain", 0.0)) if cf_enabled else 0.0
+        if cf_cross_gain <= 1e-5:
+            cf_enabled = False
+            cf_direct_gain = 1.0
+            cf_cross_gain = 0.0
+
         compiled_list: list[_PreparedStage] = []
         for item in stages_raw:
             cf = item.get("coeffs") if isinstance(item, dict) else item
@@ -641,8 +711,75 @@ class BiquadBlockProcessor:
                 swap_lr=swap_lr,
                 left_scale=left_gain * pol_left,
                 right_scale=right_gain * pol_right,
+                crossfeed_enabled=cf_enabled,
+                crossfeed_stage=cf_stage,
+                crossfeed_direct_gain=cf_direct_gain,
+                crossfeed_cross_gain=cf_cross_gain,
                 bypassed=bool(bypassed),
             )
+
+    def _run_prepared_stage_numpy(
+        self,
+        st: _PreparedStage,
+        z: Any,
+        target_buf: Any,
+        total_frames: int,
+    ) -> None:
+        if st.is_identity:
+            return
+        bsz = SUBBLOCK_SIZE
+        num_sub = total_frames // bsz
+        rem = total_frames % bsz
+        sub_y = self._sub_y_buf
+        sub_z = self._sub_z_buf
+        z_next = self._z_next_buf
+        z_rhs = self._z_rhs_buf
+
+        h_mat = st.h_mat
+        z_out_mat = st.z_out_mat
+        s_x_mat = st.s_x_mat
+        s_z_mat = st.s_z_mat
+
+        if h_mat is not None and num_sub > 0:
+            for s in range(num_sub):
+                start = s * bsz
+                end = start + bsz
+                x_sub = target_buf[start:end]
+                np.matmul(h_mat, x_sub, out=sub_y)
+                np.matmul(z_out_mat, z, out=sub_z)
+                sub_y += sub_z
+                np.matmul(s_x_mat, x_sub, out=z_next)
+                np.matmul(s_z_mat, z, out=z_rhs)
+                z_next += z_rhs
+                np.copyto(z, z_next)
+                np.copyto(x_sub, sub_y)
+
+        if rem > 0:
+            start = num_sub * bsz
+            rem_slice = target_buf[start:total_frames]
+            b0, b1, b2, a1, a2 = st.coeffs
+            z0_0 = float(z[0, 0])
+            z0_1 = float(z[0, 1])
+            z1_0 = float(z[1, 0])
+            z1_1 = float(z[1, 1])
+            for n in range(rem_slice.shape[0]):
+                x0 = float(rem_slice[n, 0])
+                y0 = b0 * x0 + z0_0
+                nz0_0 = b1 * x0 - a1 * y0 + z1_0
+                z1_0 = b2 * x0 - a2 * y0
+                z0_0 = nz0_0
+                rem_slice[n, 0] = y0
+
+                x1 = float(rem_slice[n, 1])
+                y1 = b0 * x1 + z0_1
+                nz0_1 = b1 * x1 - a1 * y1 + z1_1
+                z1_1 = b2 * x1 - a2 * y1
+                z0_1 = nz0_1
+                rem_slice[n, 1] = y1
+            z[0, 0] = z0_0
+            z[0, 1] = z0_1
+            z[1, 0] = z1_0
+            z[1, 1] = z1_1
 
     def process_block_numpy(self, frames_stereo: Any) -> tuple[Any, float, float, bool]:
         """Procesamiento Lock-Free & Zero-Allocation por sub-bloques vectorizados C-BLAS."""
@@ -659,19 +796,28 @@ class BiquadBlockProcessor:
         out_view = self._out_f32_buf[:total_frames]
         extra_gain = snap.loudness_trim_linear * snap.sleep_gain_linear
 
+        in_safe = frames_stereo
+        if not np.all(np.isfinite(in_safe)):
+            in_safe = self._in_san_buf[:total_frames]
+            np.copyto(in_safe, frames_stereo)
+            np.nan_to_num(in_safe, nan=0.0, posinf=1.0, neginf=-1.0, copy=False)
+
         if snap.bypassed or not snap.stages:
-            np.copyto(out_view, frames_stereo)
+            np.copyto(out_view, in_safe)
             if abs(extra_gain - 1.0) > 1e-4:
                 out_view *= extra_gain
             peak = float(np.max(np.abs(out_view)))
             rms = float(np.sqrt(np.mean(out_view * out_view)))
             self._last_headroom_db = round(max(0.0, -20.0 * math.log10(max(1e-5, peak))), 1)
             self._last_limiter_reduction_db = 0.0
+            self._last_eq_delta_db = 0.0
+            self._last_eq_rms_delta_db = 0.0
+            self._eq_processing_verified = False
             return out_view, peak, rms, False
 
         work = self._work_buf[:total_frames]
-        np.multiply(frames_stereo, snap.pre_gain_linear, out=work)
-        return self._process_numpy_core(frames_stereo, snap, z_states, work, out_view, total_frames)
+        np.multiply(in_safe, snap.pre_gain_linear, out=work)
+        return self._process_numpy_core(in_safe, snap, z_states, work, out_view, total_frames)
 
     def _process_numpy_core(
         self,
@@ -682,70 +828,30 @@ class BiquadBlockProcessor:
         out_view: Any,
         total_frames: int,
     ) -> tuple[Any, float, float, bool]:
-        bsz = SUBBLOCK_SIZE
-        num_sub = total_frames // bsz
-        rem = total_frames % bsz
-        sub_y = self._sub_y_buf
-        sub_z = self._sub_z_buf
-        z_next = self._z_next_buf
-        z_rhs = self._z_rhs_buf
-
         for st_idx, st in enumerate(snap.stages):
             if st.is_identity or st_idx >= len(z_states):
                 continue
-            z = z_states[st_idx]
-            h_mat = st.h_mat
-            z_out_mat = st.z_out_mat
-            s_x_mat = st.s_x_mat
-            s_z_mat = st.s_z_mat
+            self._run_prepared_stage_numpy(st, z_states[st_idx], work, total_frames)
 
-            if h_mat is not None and num_sub > 0:
-                for s in range(num_sub):
-                    start = s * bsz
-                    end = start + bsz
-                    x_sub = work[start:end]
-                    np.matmul(h_mat, x_sub, out=sub_y)
-                    np.matmul(z_out_mat, z, out=sub_z)
-                    sub_y += sub_z
-                    np.matmul(s_x_mat, x_sub, out=z_next)
-                    np.matmul(s_z_mat, z, out=z_rhs)
-                    z_next += z_rhs
-                    np.copyto(z, z_next)
-                    np.copyto(x_sub, sub_y)
-
-            if rem > 0:
-                start = num_sub * bsz
-                rem_slice = work[start:total_frames]
-                b0, b1, b2, a1, a2 = st.coeffs
-                z0_0 = float(z[0, 0])
-                z0_1 = float(z[0, 1])
-                z1_0 = float(z[1, 0])
-                z1_1 = float(z[1, 1])
-                for n in range(rem_slice.shape[0]):
-                    x0 = float(rem_slice[n, 0])
-                    y0 = b0 * x0 + z0_0
-                    nz0_0 = b1 * x0 - a1 * y0 + z1_0
-                    z1_0 = b2 * x0 - a2 * y0
-                    z0_0 = nz0_0
-                    rem_slice[n, 0] = y0
-
-                    x1 = float(rem_slice[n, 1])
-                    y1 = b0 * x1 + z0_1
-                    nz0_1 = b1 * x1 - a1 * y1 + z1_1
-                    z1_1 = b2 * x1 - a2 * y1
-                    z0_1 = nz0_1
-                    rem_slice[n, 1] = y1
-                z[0, 0] = z0_0
-                z[0, 1] = z0_1
-                z[1, 0] = z1_0
-                z[1, 1] = z1_1
-
-        # Enrutamiento por canal: Swap L/R -> Mono (-3 dB) -> Balance y Polaridad 180°
+        # Enrutamiento por canal: Swap L/R -> Crossfeed Natural (<700 Hz) -> Mono (-3 dB) -> Balance y Polaridad 180°
         if snap.swap_lr:
             mono_tmp = self._mono_tmp[:total_frames]
             np.copyto(mono_tmp, work[:, 0])
             work[:, 0] = work[:, 1]
             work[:, 1] = mono_tmp
+
+        if snap.crossfeed_enabled and not snap.mono_mode and snap.crossfeed_cross_gain > 1e-4:
+            cf_work = self._cf_work_buf[:total_frames]
+            np.copyto(cf_work, work)
+            if not snap.crossfeed_stage.is_identity:
+                self._run_prepared_stage_numpy(snap.crossfeed_stage, self._cf_z_state, cf_work, total_frames)
+            mono_tmp = self._mono_tmp[:total_frames]
+            d_gain = snap.crossfeed_direct_gain
+            c_gain = snap.crossfeed_cross_gain
+            np.multiply(work[:, 0], d_gain, out=mono_tmp)
+            mono_tmp += cf_work[:, 1] * c_gain
+            work[:, 1] = work[:, 1] * d_gain + cf_work[:, 0] * c_gain
+            work[:, 0] = mono_tmp
 
         if snap.mono_mode:
             mono_tmp = self._mono_tmp[:total_frames]
@@ -791,30 +897,54 @@ class BiquadBlockProcessor:
             if abs_max > 1e-6 and post_max < abs_max:
                 reduction_db = max(0.0, 20.0 * math.log10(abs_max / max(1e-6, post_max)))
 
+        if not np.all(np.isfinite(work)):
+            np.nan_to_num(work, nan=0.0, posinf=0.999, neginf=-0.999, copy=False)
+            self.reset_states()
+
         np.clip(work, -0.999, 0.999, out=work)
         np.copyto(out_view, work)
         peak = float(np.max(np.abs(out_view)))
         rms = float(np.sqrt(np.mean(out_view * out_view)))
         self._last_headroom_db = round(max(0.0, -20.0 * math.log10(max(1e-5, peak))), 1)
         self._last_limiter_reduction_db = round(reduction_db, 2)
+
+        in_rms = float(np.sqrt(np.mean(frames_stereo * frames_stereo)))
+        if in_rms > 1e-5:
+            diff_view = self._diff_buf[:total_frames]
+            np.subtract(out_view, frames_stereo, out=diff_view, casting="unsafe")
+            diff_rms = float(np.sqrt(np.mean(diff_view * diff_view)))
+            waveform_delta_db = round(20.0 * math.log10(1.0 + diff_rms / in_rms), 2)
+            rms_delta_db = round(abs(20.0 * math.log10(max(1e-6, rms) / in_rms)), 2)
+            self._last_eq_delta_db = max(waveform_delta_db, rms_delta_db)
+            self._last_eq_rms_delta_db = rms_delta_db
+            self._eq_processing_verified = self._last_eq_delta_db >= 0.05
         return out_view, peak, rms, limiter_hit
 
     def process_block_python(self, frames_stereo: Sequence[tuple[float, float]]) -> list[tuple[float, float]]:
-        """Respaldo puro en Python con paridad completa (23 Biquads + Mono/Balance/Polaridad + Limitador)."""
+        """Respaldo puro en Python con paridad completa (26 Biquads + Crossfeed + Mono/Balance/Polaridad + Limitador)."""
         snap = self._snapshot
         z_states = snap.z_states
         extra_gain = snap.loudness_trim_linear * snap.sleep_gain_linear
 
+        clean_in: list[tuple[float, float]] = []
+        for l_raw, r_raw in frames_stereo:
+            lf = float(l_raw)
+            rf = float(r_raw)
+            clean_in.append((lf if math.isfinite(lf) else 0.0, rf if math.isfinite(rf) else 0.0))
+
         if snap.bypassed or not snap.stages:
+            self._last_eq_delta_db = 0.0
+            self._last_eq_rms_delta_db = 0.0
+            self._eq_processing_verified = False
             return [
                 (
-                    max(-1.0, min(1.0, float(l) * extra_gain)),
-                    max(-1.0, min(1.0, float(r) * extra_gain)),
+                    max(-1.0, min(1.0, l * extra_gain)),
+                    max(-1.0, min(1.0, r * extra_gain)),
                 )
-                for l, r in frames_stereo
+                for l, r in clean_in
             ]
 
-        work = [[float(l) * snap.pre_gain_linear, float(r) * snap.pre_gain_linear] for l, r in frames_stereo]
+        work = [[l * snap.pre_gain_linear, r * snap.pre_gain_linear] for l, r in clean_in]
         for st, z in zip(snap.stages, z_states):
             if st.is_identity:
                 continue
@@ -831,6 +961,33 @@ class BiquadBlockProcessor:
                 z[0][ch] = z1
                 z[1][ch] = z2
 
+        if snap.swap_lr:
+            for row in work:
+                row[0], row[1] = row[1], row[0]
+
+        if snap.crossfeed_enabled and not snap.mono_mode and snap.crossfeed_cross_gain > 1e-4:
+            cf_work = [[row[0], row[1]] for row in work]
+            cf_st = snap.crossfeed_stage
+            if not cf_st.is_identity:
+                b0, b1, b2, a1, a2 = cf_st.coeffs
+                for ch in (0, 1):
+                    z1 = float(self._cf_z_state[0][ch])
+                    z2 = float(self._cf_z_state[1][ch])
+                    for row in cf_work:
+                        xn = row[ch]
+                        yn = b0 * xn + z1
+                        z1 = b1 * xn - a1 * yn + z2
+                        z2 = b2 * xn - a2 * yn
+                        row[ch] = yn
+                    self._cf_z_state[0][ch] = z1
+                    self._cf_z_state[1][ch] = z2
+            d_gain = snap.crossfeed_direct_gain
+            c_gain = snap.crossfeed_cross_gain
+            for idx, row in enumerate(work):
+                l_ori, r_ori = row[0], row[1]
+                row[0] = l_ori * d_gain + cf_work[idx][1] * c_gain
+                row[1] = r_ori * d_gain + cf_work[idx][0] * c_gain
+
         lim_ceil = snap.limiter_ceiling if snap.limiter_enabled else 0.944
         knee = lim_ceil * 0.85
         head = max(1e-6, lim_ceil - knee)
@@ -840,8 +997,6 @@ class BiquadBlockProcessor:
 
         for row in work:
             lv, rv = row[0], row[1]
-            if snap.swap_lr:
-                lv, rv = rv, lv
             if snap.mono_mode:
                 m = (lv + rv) * snap.mono_sum_gain
                 lv, rv = m, m
@@ -866,6 +1021,22 @@ class BiquadBlockProcessor:
             self._last_limiter_reduction_db = round(max(0.0, 20.0 * math.log10(max_pre_lim / max_out)), 2)
         else:
             self._last_limiter_reduction_db = 0.0
+
+        if clean_in:
+            in_sq = sum(l * l + r * r for l, r in clean_in) / (2.0 * len(clean_in))
+            out_sq = sum(l * l + r * r for l, r in out) / (2.0 * len(out))
+            diff_sq = sum((ol - il) ** 2 + (or_ - ir) ** 2 for (il, ir), (ol, or_) in zip(clean_in, out)) / (
+                2.0 * len(out)
+            )
+            in_rms = math.sqrt(in_sq)
+            out_rms = math.sqrt(out_sq)
+            diff_rms = math.sqrt(diff_sq)
+            if in_rms > 1e-5:
+                wf_delta = round(20.0 * math.log10(1.0 + diff_rms / in_rms), 2)
+                rms_delta = round(abs(20.0 * math.log10(max(1e-6, out_rms) / in_rms)), 2)
+                self._last_eq_delta_db = max(wf_delta, rms_delta)
+                self._last_eq_rms_delta_db = rms_delta
+                self._eq_processing_verified = self._last_eq_delta_db >= 0.05
         return out
 
 
@@ -898,18 +1069,26 @@ class NativeDspEngine:
         self._stop_event = threading.Event()
         self._test_stop_event = threading.Event()
         self._tone_stop_event = threading.Event()
+        self._browser_stop_event = threading.Event()
         self._thread: threading.Thread | None = None
+        self._browser_thread: threading.Thread | None = None
 
         self._audio_mode: str = "smart_global"
         self._output_device_name: str = ""
         self._input_device_name: str = ""
         self._bypassed: bool = False
 
+        self._dsp_revision: int = 0
         self._last_dsp: dict[str, Any] | None = None
         self._last_hpf_enabled: bool = True
         self._last_limiter_enabled: bool = True
         self._last_bass_db: float = 0.0
         self._last_treble_db: float = 0.0
+        self._last_fit_mode: str | None = None
+        self._last_crossfeed_enabled: bool | None = None
+        self._last_crossfeed_strength: float | None = None
+        self._last_sibilance_guard_enabled: bool | None = None
+        self._last_sibilance_guard_hz: float | None = None
 
         self._last_dsp_b: dict[str, Any] | None = None
         self._last_hpf_b_enabled: bool = True
@@ -993,7 +1172,7 @@ class NativeDspEngine:
         self._sleep_completed_pending: Callable[[], None] | None = None
         self._sleep_stopped_by_timer: bool = False
 
-        # Telemetría en tiempo real
+        # Telemetría en tiempo real y diagnóstico de navegadores
         self._state: str = "stopped"
         self._status_message: str = "Listo para iniciar motor WASAPI"
         self._active_output_label: str = ""
@@ -1009,6 +1188,8 @@ class NativeDspEngine:
         self._last_error_details: str = ""
         self._same_endpoint_conflict: bool = False
         self._is_testing_speaker: bool = False
+        self._startup_probe_delta_db: float = 0.0
+        self._browser_diagnostics: dict[str, Any] = diagnose_browser_routing("", "", sessions=[])
 
     # ------------------------------------------------------------------
     # Configuración de DSP, Rutas, Dual Sync, RTA y Sleep Timer
@@ -1031,6 +1212,11 @@ class NativeDspEngine:
         limiter_enabled: bool = True,
         bass_db: float = 0.0,
         treble_db: float = 0.0,
+        fit_mode: str | None = None,
+        crossfeed_enabled: bool | None = None,
+        crossfeed_strength: float | None = None,
+        sibilance_guard_enabled: bool | None = None,
+        sibilance_guard_hz: float | None = None,
     ) -> None:
         was_bypassed = self._bypassed
         self._last_dsp = dsp
@@ -1039,6 +1225,12 @@ class NativeDspEngine:
         self._last_limiter_enabled = bool(limiter_enabled)
         self._last_bass_db = float(bass_db)
         self._last_treble_db = float(treble_db)
+        self._last_fit_mode = fit_mode
+        self._last_crossfeed_enabled = crossfeed_enabled
+        self._last_crossfeed_strength = crossfeed_strength
+        self._last_sibilance_guard_enabled = sibilance_guard_enabled
+        self._last_sibilance_guard_hz = sibilance_guard_hz
+        self._dsp_revision += 1
 
         active_fs = float(self._in_sr or DEFAULT_SAMPLE_RATE_HZ)
         self.processor.sample_rate_hz = active_fs
@@ -1049,6 +1241,11 @@ class NativeDspEngine:
             limiter_enabled=self._last_limiter_enabled,
             bass_db=self._last_bass_db,
             treble_db=self._last_treble_db,
+            fit_mode=fit_mode,
+            crossfeed_enabled=crossfeed_enabled,
+            crossfeed_strength=crossfeed_strength,
+            sibilance_guard_enabled=sibilance_guard_enabled,
+            sibilance_guard_hz=sibilance_guard_hz,
         )
         self.processor.update_chain(chain, bypassed=self._bypassed)
 
@@ -1376,23 +1573,35 @@ class NativeDspEngine:
 
             self._clear_queues_and_counters()
             self._stop_event.clear()
+            self._browser_stop_event.clear()
             self._thread = threading.Thread(
                 target=self._stream_worker,
                 name="OpenSpeakerDSPStream",
                 daemon=True,
             )
             self._thread.start()
+            self._browser_thread = threading.Thread(
+                target=self._browser_monitor_loop,
+                name="OpenSpeakerBrowserMonitor",
+                daemon=True,
+            )
+            self._browser_thread.start()
             return True
 
     def stop(self) -> None:
         self.stop_resonance_tone()
         with self._ctrl_lock:
             self._stop_event.set()
+            self._browser_stop_event.set()
             self._test_stop_event.set()
             thr = self._thread
+            b_thr = self._browser_thread
             self._thread = None
+            self._browser_thread = None
         if thr is not None and thr.is_alive() and thr is not threading.current_thread():
             thr.join(timeout=2.5)
+        if b_thr is not None and b_thr.is_alive() and b_thr is not threading.current_thread():
+            b_thr.join(timeout=1.5)
         try:
             self.isolator.restore_all(unmute_all_fallback=True)
         finally:
@@ -1403,6 +1612,58 @@ class NativeDspEngine:
     def restart(self) -> bool:
         self.stop()
         return self.start()
+
+    def refresh_browser_diagnostics(self) -> dict[str, Any]:
+        """Inspecciona sesiones de navegadores web en Windows (COM seguro) y actualiza telemetría."""
+        with self._telemetry_lock:
+            cap_name = self._active_capture_label or self._input_device_name
+            out_name = self._active_output_label or self._output_device_name
+            same_ep = self._same_endpoint_conflict
+        inputs = list_input_devices(include_loopbacks=True)
+        outputs = list_output_devices()
+        diag = self.isolator.get_browser_diagnostics(
+            cap_name,
+            out_name,
+            same_endpoint_conflict=same_ep,
+            available_inputs=inputs,
+            available_outputs=outputs,
+        )
+        with self._telemetry_lock:
+            self._browser_diagnostics = diag
+        return diag
+
+    def sync_capture_to_browser_endpoint(self) -> tuple[bool, str]:
+        """
+        Sincroniza el dispositivo Origen WASAPI con el endpoint donde reproduce el navegador activo
+        (solo cuando ese endpoint es distinto a la salida física final).
+        """
+        diag = self.refresh_browser_diagnostics()
+        rec_cap = str(diag.get("recommended_capture_name") or "").strip()
+        if not diag.get("can_sync_capture") or not rec_cap:
+            return False, str(
+                diag.get("detail")
+                or "No hay otro origen loopback disponible para sincronizar el navegador."
+            )
+        inputs = list_input_devices(include_loopbacks=True)
+        matched = find_loopback_for_endpoint_name(rec_cap, inputs=inputs)
+        target_name = matched.name if matched is not None else rec_cap
+        self.configure_routing(
+            audio_mode="device_bridge",
+            output_device_name=self._output_device_name,
+            input_device_name=target_name,
+            restart_if_running=True,
+        )
+        return True, f"Origen sincronizado con navegador: {target_name}"
+
+    def _browser_monitor_loop(self) -> None:
+        with com_thread_scope():
+            while not self._browser_stop_event.wait(2.0):
+                if self._stop_event.is_set():
+                    break
+                try:
+                    self.refresh_browser_diagnostics()
+                except Exception as exc:
+                    log_audio(f"Advertencia en monitor de sesiones de navegador: {exc}", "DEBUG")
 
     def _clear_queues_and_counters(self) -> None:
         for q_obj in (self._audio_queue, self._audio_b_queue):
@@ -1434,6 +1695,7 @@ class NativeDspEngine:
     def get_telemetry(self) -> dict[str, Any]:
         now = time.monotonic()
         headroom_db, lim_red_db = self.processor.get_headroom_metrics()
+        eq_delta_db, eq_rms_delta_db, eq_verified = self.processor.get_eq_verification_metrics()
         with self._telemetry_lock:
             has_signal = (now - self._last_audio_ts) < 0.75 and self._last_rms_linear > 1e-5
             sleep_rem = max(0.0, self._sleep_end_ts - now) if self._sleep_end_ts > 0.0 else 0.0
@@ -1454,6 +1716,12 @@ class NativeDspEngine:
                 "headroom_db": headroom_db if has_signal else 24.0,
                 "limiter_reduction_db": lim_red_db if has_signal else 0.0,
                 "limiter_engaged": self._limiter_engaged and has_signal,
+                "eq_delta_db": eq_delta_db if has_signal else 0.0,
+                "eq_rms_delta_db": eq_rms_delta_db if has_signal else 0.0,
+                "eq_processing_verified": bool(eq_verified and has_signal and not self._bypassed),
+                "startup_probe_delta_db": self._startup_probe_delta_db,
+                "dsp_revision": self._dsp_revision,
+                "browser_diagnostics": dict(self._browser_diagnostics),
                 "frames_captured": self._frames_captured,
                 "frames_played": self._frames_played,
                 "isolated_sessions": 0,
@@ -1880,10 +2148,42 @@ class NativeDspEngine:
                         limiter_enabled=self._last_limiter_enabled,
                         bass_db=self._last_bass_db,
                         treble_db=self._last_treble_db,
+                        fit_mode=self._last_fit_mode,
+                        crossfeed_enabled=self._last_crossfeed_enabled,
+                        crossfeed_strength=self._last_crossfeed_strength,
+                        sibilance_guard_enabled=self._last_sibilance_guard_enabled,
+                        sibilance_guard_hz=self._last_sibilance_guard_hz,
                     )
                     self.processor.update_chain(chain, bypassed=self._bypassed)
                     if not self._dual_independent_eq:
                         self.processor_b.update_chain(chain, bypassed=self._bypassed)
+
+                    # Prueba determinista de arranque: confirma en audio_engine.log que la cadena Biquad altera la señal
+                    if np is not None:
+                        probe_proc = BiquadBlockProcessor(sample_rate_hz=float(actual_in_sr), max_block_frames=1024)
+                        probe_proc.update_chain(chain, bypassed=False)
+                        t_arr = np.arange(1024, dtype=np.float32) / float(actual_in_sr)
+                        probe_sig = (
+                            0.22 * np.sin(2.0 * math.pi * 80.0 * t_arr)
+                            + 0.22 * np.sin(2.0 * math.pi * 2400.0 * t_arr)
+                        ).astype(np.float32)
+                        probe_stereo = np.column_stack((probe_sig, probe_sig * 0.85)).astype(np.float32)
+                        probe_proc.process_block_numpy(probe_stereo)
+                        p_delta, p_rms_delta, p_ok = probe_proc.get_eq_verification_metrics()
+                        active_slots = sum(
+                            1 for st in probe_proc._snapshot.stages if not st.is_identity
+                        )
+                        with self._telemetry_lock:
+                            self._startup_probe_delta_db = p_delta
+                        log_audio(
+                            f"Verificación DSP Biquad al iniciar ({actual_in_sr} Hz): "
+                            f"{active_slots}/{len(probe_proc._snapshot.stages)} etapas activas | "
+                            f"pre_gain={chain.get('pre_gain_db', 0.0):.1f} dB | "
+                            f"crossfeed={bool((chain.get('crossfeed') or {}).get('enabled', False))} | "
+                            f"delta={p_delta:.2f} dB (rms_delta={p_rms_delta:.2f} dB, verified={p_ok})",
+                            "INFO",
+                        )
+
                 if self._dual_independent_eq and self._last_dsp_b is not None:
                     self.update_dual_b_dsp_settings(
                         self._last_dsp_b,
@@ -2196,12 +2496,18 @@ class NativeDspEngine:
                     test_proc = BiquadBlockProcessor(sample_rate_hz=float(actual_out_sr))
 
                     def _sync_test_chain() -> tuple[Any, ...]:
+                        rev_val = self._dsp_revision
                         dsp_ref = self._last_dsp
                         bypassed_val = self._bypassed
                         hpf_val = self._last_hpf_enabled
                         lim_val = self._last_limiter_enabled
                         bass_val = self._last_bass_db
                         treble_val = self._last_treble_db
+                        fit_val = self._last_fit_mode
+                        cf_en_val = self._last_crossfeed_enabled
+                        cf_str_val = self._last_crossfeed_strength
+                        sib_en_val = self._last_sibilance_guard_enabled
+                        sib_hz_val = self._last_sibilance_guard_hz
                         if dsp_ref is not None:
                             chain = build_biquad_chain(
                                 dsp=dsp_ref,
@@ -2210,11 +2516,28 @@ class NativeDspEngine:
                                 limiter_enabled=lim_val,
                                 bass_db=bass_val,
                                 treble_db=treble_val,
+                                fit_mode=fit_val,
+                                crossfeed_enabled=cf_en_val,
+                                crossfeed_strength=cf_str_val,
+                                sibilance_guard_enabled=sib_en_val,
+                                sibilance_guard_hz=sib_hz_val,
                             )
                             test_proc.update_chain(chain, bypassed=bypassed_val)
                         else:
                             test_proc.set_bypassed(bypassed_val)
-                        return (id(dsp_ref), bypassed_val, hpf_val, lim_val, bass_val, treble_val)
+                        return (
+                            rev_val,
+                            bypassed_val,
+                            hpf_val,
+                            lim_val,
+                            bass_val,
+                            treble_val,
+                            fit_val,
+                            cf_en_val,
+                            cf_str_val,
+                            sib_en_val,
+                            sib_hz_val,
+                        )
 
                     last_cfg_sig = _sync_test_chain()
                     test_proc.reset_states()
@@ -2229,12 +2552,17 @@ class NativeDspEngine:
                     idx = 0
                     while idx < total_frames and not self._closing_or_stopped():
                         current_sig = (
-                            id(self._last_dsp),
+                            self._dsp_revision,
                             self._bypassed,
                             self._last_hpf_enabled,
                             self._last_limiter_enabled,
                             self._last_bass_db,
                             self._last_treble_db,
+                            self._last_fit_mode,
+                            self._last_crossfeed_enabled,
+                            self._last_crossfeed_strength,
+                            self._last_sibilance_guard_enabled,
+                            self._last_sibilance_guard_hz,
                         )
                         if current_sig != last_cfg_sig:
                             last_cfg_sig = _sync_test_chain()

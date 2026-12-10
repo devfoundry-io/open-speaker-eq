@@ -3,10 +3,10 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-  <title>Open Speaker EQ</title>
-  <meta name="description" content="Ecualizador DSP de 10 bandas, filtro pasa-altos protector y limitador para bocinas Bluetooth genéricas.">
-  <meta property="og:title" content="Open Speaker EQ">
-  <meta property="og:description" content="Ecualizador DSP de 10 bandas, filtro pasa-altos protector y limitador para bocinas Bluetooth genéricas.">
+  <title>OpenSpeaker EQ — Bocinas y Audífonos</title>
+  <meta name="description" content="Ecualizador DSP de 10 bandas, filtro pasa-altos protector, Crossfeed y guardia anti-sibilancia para bocinas Bluetooth y audífonos genéricos.">
+  <meta property="og:title" content="OpenSpeaker EQ — Bocinas y Audífonos">
+  <meta property="og:description" content="Ecualizador DSP de 10 bandas, filtro pasa-altos protector, Crossfeed y guardia anti-sibilancia para bocinas Bluetooth y audífonos genéricos.">
   <meta property="og:type" content="website">
   <meta property="og:image" content="./icons/icon-512.png">
   <meta name="twitter:card" content="summary_large_image">
@@ -100,14 +100,29 @@
 
           <article class="card">
             <div class="card-header-row">
-              <h2 class="section-title">Elegir Bocina</h2>
+              <h2 id="devicePickerTitle" class="section-title">Elegir Bocina o Audífono</h2>
               <button id="toggleManualBtn" type="button" class="btn-ghost btn-compact" aria-expanded="false" aria-controls="manualSpeakerPanel">
                 Ingreso manual
               </button>
             </div>
 
+            <div id="deviceClassSwitcher" class="device-class-switcher" role="group" aria-label="Tipo de dispositivo">
+              <button type="button" class="segment-btn is-selected" data-device-class="speaker" aria-pressed="true">Bocinas</button>
+              <button type="button" class="segment-btn" data-device-class="headphone" aria-pressed="false">Audífonos</button>
+            </div>
+
+            <div id="hpCategoryRow" class="hp-category-row" role="group" aria-label="Categoría de audífono" hidden>
+              <button type="button" class="cat-filter-btn is-selected" data-hp-cat="all" aria-pressed="true">Todos</button>
+              <button type="button" class="cat-filter-btn" data-hp-cat="over_ear_closed" aria-pressed="false">Over-Ear</button>
+              <button type="button" class="cat-filter-btn" data-hp-cat="on_ear_portable" aria-pressed="false">On-Ear</button>
+              <button type="button" class="cat-filter-btn" data-hp-cat="iem_wired" aria-pressed="false">IEM / Chi-Fi</button>
+              <button type="button" class="cat-filter-btn" data-hp-cat="tws_in_ear" aria-pressed="false">TWS</button>
+              <button type="button" class="cat-filter-btn" data-hp-cat="gaming_headset" aria-pressed="false">Gaming</button>
+              <button type="button" class="cat-filter-btn" data-hp-cat="open_ear_bone" aria-pressed="false">Open-Ear</button>
+            </div>
+
             <div class="field-group">
-              <label for="speakerSearchInput" class="field-label">Buscar modelo o alias (Charge 3, Kimiso, GTS, trolley...)</label>
+              <label id="speakerSearchLabel" for="speakerSearchInput" class="field-label">Buscar modelo o alias (Charge 3, Kimiso, GTS, trolley...)</label>
               <input
                 id="speakerSearchInput"
                 type="search"
@@ -118,7 +133,7 @@
             </div>
 
             <div class="field-group">
-              <label for="speakerSelect" class="field-label">Perfiles disponibles (<span id="speakerCount" class="tabular">3</span>)</label>
+              <label for="speakerSelect" class="field-label">Perfiles disponibles (<span id="speakerCount" class="tabular">8</span>)</label>
               <select id="speakerSelect" class="select-input"></select>
             </div>
 
@@ -128,8 +143,16 @@
             <form id="manualSpeakerPanel" class="manual-form" hidden novalidate>
               <h3 class="subsection-title">Ingresar especificaciones físicas</h3>
               <p class="help-text">
-                Usa potencia RMS real o estimada (nunca PMPO). En réplicas usa nombres descriptivos sin marcas registradas.
+                Usa potencia RMS real o estimada (W o mW; nunca PMPO). Usa nombres descriptivos sin marcas registradas.
               </p>
+
+              <div class="field-group">
+                <label for="manualDeviceClass" class="field-label">Tipo de dispositivo</label>
+                <select id="manualDeviceClass" class="select-input">
+                  <option value="speaker">Bocina / Parlante Bluetooth</option>
+                  <option value="headphone">Audífono (Over-Ear / IEM / TWS / Gaming)</option>
+                </select>
+              </div>
 
               <div class="form-grid-2">
                 <div class="field-group">
@@ -144,36 +167,36 @@
 
               <div class="form-grid-2">
                 <div class="field-group">
-                  <label for="manualFreqMin" class="field-label">Frec. mínima (Hz, 30–300)</label>
-                  <input id="manualFreqMin" type="number" class="text-input tabular" min="30" max="300" step="5" value="90" required>
+                  <label id="manualFreqMinLabel" for="manualFreqMin" class="field-label">Frec. mínima (Hz, 30–300)</label>
+                  <input id="manualFreqMin" type="number" class="text-input tabular" min="30" max="300" step="1" value="90" required>
                 </div>
                 <div class="field-group">
-                  <label for="manualFreqMax" class="field-label">Frec. máxima (Hz, 8k–24k)</label>
+                  <label id="manualFreqMaxLabel" for="manualFreqMax" class="field-label">Frec. máxima (Hz, 8k–24k)</label>
                   <input id="manualFreqMax" type="number" class="text-input tabular" min="8000" max="24000" step="500" value="15000" required>
                 </div>
               </div>
 
               <div class="form-grid-2">
                 <div class="field-group">
-                  <label for="manualPowerRms" class="field-label">Potencia RMS real (W, 1–500)</label>
-                  <input id="manualPowerRms" type="number" class="text-input tabular" min="1" max="500" step="1" value="10" required>
+                  <label id="manualPowerRmsLabel" for="manualPowerRms" class="field-label">Potencia RMS real (W, 1–500)</label>
+                  <input id="manualPowerRms" type="number" class="text-input tabular" min="1" max="500" step="0.01" value="10" required>
                 </div>
                 <div class="field-group">
-                  <label for="manualImpedance" class="field-label">Impedancia (Ohmios, 2–16)</label>
+                  <label id="manualImpedanceLabel" for="manualImpedance" class="field-label">Impedancia (Ohmios, 2–16)</label>
                   <input id="manualImpedance" type="number" class="text-input tabular" min="2" max="16" step="1" value="4" required>
                 </div>
               </div>
 
               <div class="form-grid-2">
                 <div class="field-group">
-                  <label for="manualDriverType" class="field-label">Tipo de altavoz</label>
+                  <label id="manualDriverLabel" for="manualDriverType" class="field-label">Tipo de transductor</label>
                   <select id="manualDriverType" class="select-input">
                     <option value="full_range">Rango completo (1 vía)</option>
                     <option value="2_way_woofer_tweeter">2 vías (Woofer + Tweeter)</option>
                   </select>
                 </div>
                 <div class="field-group">
-                  <label for="manualEnclosureType" class="field-label">Gabinete / Caja</label>
+                  <label id="manualEnclosureLabel" for="manualEnclosureType" class="field-label">Gabinete / Acústica</label>
                   <select id="manualEnclosureType" class="select-input">
                     <option value="passive_radiator_compact">Compacto con radiador pasivo</option>
                     <option value="bass_reflex_plastic">Torre Bass-Reflex plástica</option>
@@ -182,7 +205,7 @@
                 </div>
               </div>
 
-              <div class="field-group">
+              <div id="manualPmpoGroup" class="field-group">
                 <label for="manualPmpoLabel" class="field-label">Etiqueta PMPO de caja (opcional, solo visual)</label>
                 <input id="manualPmpoLabel" type="text" class="text-input" placeholder="Ej. Caja dice 2500W PMPO (ignorado en DSP)">
               </div>
@@ -190,7 +213,7 @@
               <div id="manualErrors" class="error-box" role="alert" hidden></div>
 
               <div class="form-actions">
-                <button type="submit" class="btn-primary">Aplicar bocina manual</button>
+                <button id="manualSubmitBtn" type="submit" class="btn-primary">Aplicar dispositivo manual</button>
               </div>
             </form>
           </article>
@@ -200,7 +223,7 @@
         <div class="stack-col">
           <article class="card">
             <h2 class="section-title">Presets Rápidos</h2>
-            <p class="help-text">Ajusta el carácter acústico manteniendo la protección de cono.</p>
+            <p id="presetSectionHelp" class="help-text">Ajusta el carácter acústico manteniendo la protección física.</p>
             <div id="presetButtonsRow" class="preset-chips-row" role="group" aria-label="Presets acústicos">
               <button type="button" class="preset-btn is-selected" data-preset="flat_target">Corrección Base</button>
               <button type="button" class="preset-btn" data-preset="music">Música Balanceada</button>
@@ -212,17 +235,52 @@
 
             <div class="divider"></div>
 
-            <div class="card-header-row" style="margin-bottom:6px;">
-              <div>
-                <h3 class="subsection-title" style="margin-bottom:2px;">Posición Acústica (Boundary Gain)</h3>
-                <p id="placementMetaLabel" class="help-text" style="margin-top:0;">Modo Libre / Escritorio (0.0 dB)</p>
+            <div id="speakerPlacementSection">
+              <div class="card-header-row" style="margin-bottom:6px;">
+                <div>
+                  <h3 class="subsection-title" style="margin-bottom:2px;">Posición Acústica (Boundary Gain)</h3>
+                  <p id="placementMetaLabel" class="help-text" style="margin-top:0;">Modo Libre / Escritorio (0.0 dB)</p>
+                </div>
+              </div>
+              <div id="placementButtonsRow" class="placement-chips-row" role="group" aria-label="Posición acústica de la bocina">
+                <button type="button" class="preset-btn is-selected" data-placement="free">Libre / Mesa</button>
+                <button type="button" class="preset-btn" data-placement="wall">Contra Pared</button>
+                <button type="button" class="preset-btn" data-placement="corner">En Esquina</button>
+                <button type="button" class="preset-btn" data-placement="outdoor">Exterior</button>
               </div>
             </div>
-            <div id="placementButtonsRow" class="placement-chips-row" role="group" aria-label="Posición acústica de la bocina">
-              <button type="button" class="preset-btn is-selected" data-placement="free">Libre / Mesa</button>
-              <button type="button" class="preset-btn" data-placement="wall">Contra Pared</button>
-              <button type="button" class="preset-btn" data-placement="corner">En Esquina</button>
-              <button type="button" class="preset-btn" data-placement="outdoor">Exterior</button>
+
+            <div id="headphoneFitSection" hidden>
+              <div class="card-header-row" style="margin-bottom:6px;">
+                <div>
+                  <h3 class="subsection-title" style="margin-bottom:2px;">Ajuste y Sello de Audífono (Fit &amp; Seal)</h3>
+                  <p id="fitMetaLabel" class="help-text" style="margin-top:0;">Sello firme (gomitas / almohadillas nuevas)</p>
+                </div>
+              </div>
+              <div id="fitButtonsRow" class="placement-chips-row" role="group" aria-label="Ajuste o sello del audífono">
+                <button type="button" class="preset-btn is-selected" data-fit="sealed">Sello Firme</button>
+                <button type="button" class="preset-btn" data-fit="loose">Suelto / Lentes</button>
+                <button type="button" class="preset-btn" data-fit="fabric-open">Tela / Abierto</button>
+                <button type="button" class="preset-btn" data-fit="commute">Calle / Transporte</button>
+              </div>
+
+              <div class="hp-quick-toggles">
+                <div class="protection-switch-card">
+                  <div>
+                    <label for="crossfeedToggle" class="effect-title">Crossfeed Natural (&lt; 700 Hz)</label>
+                    <p id="crossfeedMetaLabel" class="effect-sub tabular">Reduce fatiga binaural mezclando subgraves suavemente</p>
+                  </div>
+                  <input id="crossfeedToggle" type="checkbox" class="toggle-switch">
+                </div>
+
+                <div class="protection-switch-card">
+                  <div>
+                    <label for="sibilanceGuardToggle" class="effect-title">Guardia Anti-Sibilancia (4.5–10 kHz)</label>
+                    <p id="sibilanceMetaLabel" class="effect-sub tabular">Atenúa picos de «s/sh» y platillos fatigantes</p>
+                  </div>
+                  <input id="sibilanceGuardToggle" type="checkbox" class="toggle-switch">
+                </div>
+              </div>
             </div>
           </article>
 
@@ -637,10 +695,10 @@
 
         <div class="stack-col">
           <article class="card">
-            <span class="eyebrow">Seguridad del Parlante</span>
+            <span id="protectionSectionEyebrow" class="eyebrow">Seguridad del Dispositivo</span>
             <h2 class="section-title">Protección Física Activa</h2>
             <p class="help-text">
-              La cadena mantiene siempre el orden: Pre-Ganancia → HPF 24 dB/oct → EQ 10 Bandas → Efectos → Limitador.
+              La cadena mantiene siempre el orden: Pre-Ganancia → HPF 24 dB/oct → EQ 10 Bandas → Fit/Sibilancia → Efectos → Crossfeed → Limitador.
             </p>
 
             <div class="protection-switch-card">
@@ -657,6 +715,43 @@
                 <p id="limiterProtectionDesc" class="effect-sub tabular">Umbral: -3.0 dBFS · Ratio 20:1 contra picos repentinos</p>
               </div>
               <input id="limiterToggle" type="checkbox" class="toggle-switch" checked>
+            </div>
+          </article>
+
+          <article id="headphoneComfortCard" class="card" hidden>
+            <span class="eyebrow">Salud Auditiva y Escenario Binaural</span>
+            <h2 class="section-title">Controles Específicos de Audífonos</h2>
+
+            <div class="protection-switch-card">
+              <div>
+                <label for="effectsCrossfeedToggle" class="effect-title">Crossfeed Natural (&lt; 700 Hz)</label>
+                <p id="effectsCrossfeedDesc" class="effect-sub tabular">Mezcla cruzada sutil en graves para aliviar fatiga intra-craneal</p>
+              </div>
+              <input id="effectsCrossfeedToggle" type="checkbox" class="toggle-switch">
+            </div>
+
+            <div class="protection-switch-card">
+              <div>
+                <label for="effectsSibilanceToggle" class="effect-title">Guardia Anti-Sibilancia (Q=2.6)</label>
+                <p id="effectsSibilanceDesc" class="effect-sub tabular">Suaviza picos agudos en Chi-Fi e IEMs</p>
+              </div>
+              <input id="effectsSibilanceToggle" type="checkbox" class="toggle-switch">
+            </div>
+
+            <div class="effect-control-card">
+              <div class="shelf-header">
+                <label for="sibilanceFreqSlider" class="field-label">Frecuencia Anti-Sibilancia</label>
+                <span id="sibilanceFreqValue" class="shelf-value tabular">6800 Hz</span>
+              </div>
+              <input id="sibilanceFreqSlider" type="range" class="horizontal-slider" min="4500" max="10000" step="100" value="6800">
+            </div>
+
+            <div class="effect-control-card">
+              <div class="shelf-header">
+                <label for="sibilanceCutSlider" class="field-label">Atenuación Anti-Sibilancia</label>
+                <span id="sibilanceCutValue" class="shelf-value tabular">-3.5 dB</span>
+              </div>
+              <input id="sibilanceCutSlider" type="range" class="horizontal-slider" min="-8" max="0" step="0.5" value="-3.5">
             </div>
           </article>
 
@@ -843,9 +938,9 @@
           <article class="card">
             <h2 class="section-title">Transparencia y Atajos de Teclado</h2>
             <ul class="transparency-list">
-              <li><strong>Procesamiento previo al envío:</strong> Las bocinas Bluetooth genéricas no permiten reprogramar su chip interno; la app optimiza la señal antes de enviarla por Bluetooth, USB o cable AUX.</li>
+              <li><strong>Procesamiento previo al envío:</strong> Las bocinas y audífonos Bluetooth/USB genéricos no permiten reprogramar su chip interno; la app optimiza la señal antes de enviarla por Bluetooth, USB-C o cable AUX.</li>
               <li><strong>Pestañas vs. sistema completo:</strong> En la página web se procesa audio local; para ecualizar pestañas como YouTube o Spotify Web instala la <strong>Extensión Multi-Navegador</strong> (Chromium y Firefox/Safari), y para juegos o apps de escritorio usa el puente <strong>Equalizer APO / EasyEffects / CamillaDSP</strong>.</li>
-              <li><strong>Potencia PMPO ignorada:</strong> Todas las fórmulas de protección y ganancia trabajan únicamente sobre vatios RMS reales o estimados.</li>
+              <li><strong>Sin cifras PMPO infladas:</strong> Todas las fórmulas de protección y ganancia trabajan únicamente sobre potencia RMS real/estimada (W o mW).</li>
             </ul>
             <div class="shortcuts-legend" aria-label="Atajos de teclado disponibles">
               <span class="shortcut-key-item"><kbd>Espacio</kbd> Reproducir/Pausar</span>
@@ -889,7 +984,7 @@
         </button>
       </div>
       <p class="help-text">
-        Copia este JSON y pégalo en un nuevo Issue usando la plantilla <code>agregar-bocina.md</code> junto con 2 fotos reales de tu bocina.
+        Copia este JSON y pégalo en un nuevo Issue comunitario para aportar mediciones de tu bocina o audífono.
       </p>
       <label for="exportJsonTextarea" class="sr-only">Contenido JSON exportado</label>
       <textarea id="exportJsonTextarea" class="json-textarea tabular" readonly rows="10"></textarea>

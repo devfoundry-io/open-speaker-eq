@@ -531,6 +531,31 @@ class FrequencyCurveCanvas(_FrameBase):
                 tags=("eq_layer",),
             )
 
+        # Marcador de Guardia Anti-Sibilancia en audífonos
+        sib = dsp.get("sibilance_guard") or {}
+        if dsp.get("device_class") == "headphone" and sib.get("enabled"):
+            sx = freq_to_x(float(sib.get("freq_hz", 6800.0)), geom)
+            sy = db_to_y(float(sib.get("cut_db", -3.5)), geom)
+            c.create_line(
+                sx,
+                pad_top,
+                sx,
+                pad_top + plot_h,
+                fill=COLORS["accent_purple"],
+                width=1.1,
+                dash=(3, 4),
+                tags=("eq_layer",),
+            )
+            c.create_text(
+                min(width - pad_right - 64, sx + 5),
+                pad_top + 18,
+                text=f"De-Ess {_format_freq_short(float(sib.get('freq_hz', 6800.0)))}",
+                anchor="nw",
+                fill=COLORS["accent_purple_text"],
+                font=FONTS["mono_micro"],
+                tags=("eq_layer",),
+            )
+
         # Puntos interactivos de control (10 bandas ISO)
         dot_fill = "#94A3B8" if bypassed else COLORS["text_primary"]
         dot_ring = "#475569" if bypassed else COLORS["accent_cyan"]

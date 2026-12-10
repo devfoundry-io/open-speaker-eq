@@ -14,6 +14,7 @@ import logging
 from logging.handlers import RotatingFileHandler
 import os
 from pathlib import Path
+import subprocess
 import sys
 import threading
 import traceback
@@ -197,6 +198,46 @@ def is_likely_bluetooth_device(name: str) -> bool:
         "buds",
         "airpods",
         "soundbar bt",
+    )
+    return any(k in low for k in keywords)
+
+
+def is_virtual_audio_cable(name: str) -> bool:
+    """Detecta endpoints virtuales (VB-Cable, Voicemeeter, Virtual Audio) para puente sin eco."""
+    low = str(name or "").lower()
+    keywords = (
+        "vb-audio",
+        "vbcable",
+        "cable input",
+        "cable output",
+        "voicemeeter",
+        "virtual audio",
+        "hi-fi cable",
+        "virtual cable",
+    )
+    return any(k in low for k in keywords)
+
+
+def is_likely_headphone_device(name: str) -> bool:
+    """Heurística ligera para detectar si una salida física WASAPI corresponde a audífonos."""
+    low = str(name or "").lower()
+    keywords = (
+        "headphone",
+        "headphones",
+        "auricular",
+        "audifono",
+        "audífono",
+        "earphone",
+        "earbuds",
+        "buds",
+        "iem",
+        "in-ear",
+        "over-ear",
+        "tws",
+        "airpods",
+        "headset",
+        "2nd output",
+        "usb audio",
     )
     return any(k in low for k in keywords)
 
@@ -616,6 +657,71 @@ def find_loopback_for_output(output_device: AudioDeviceInfo | None = None) -> Au
     return loopbacks[0]
 
 
+def list_virtual_cables() -> dict[str, list[AudioDeviceInfo]]:
+    """Lista entradas y salidas WASAPI pertenecientes a cables virtuales (VB-Cable / Voicemeeter)."""
+    outputs = [dev for dev in list_output_devices() if is_virtual_audio_cable(dev.name)]
+    inputs = [dev for dev in list_input_devices(include_loopbacks=True) if is_virtual_audio_cable(dev.name)]
+    return {"inputs": inputs, "outputs": outputs}
+
+
+def find_loopback_for_endpoint_name(
+    endpoint_name: str,
+    inputs: list[AudioDeviceInfo] | None = None,
+) -> AudioDeviceInfo | None:
+    """
+    Dado el nombre de un endpoint de reproducción (por ejemplo donde suena Chrome/Edge),
+    busca su dispositivo Loopback o Cable Virtual correspondiente.
+    """
+    target = normalize_endpoint_name(endpoint_name)
+    if not target:
+        return None
+    pool = list(inputs) if inputs is not None else list_input_devices(include_loopbacks=True)
+    if not pool:
+        return None
+
+    # 1. Coincidencia exacta de loopback del mismo endpoint
+    for dev in pool:
+        if dev.is_loopback and normalize_endpoint_name(dev.name) == target:
+            return dev
+    # 2. Si el endpoint es CABLE Input, su contraparte de captura es CABLE Output
+    if "cable input" in target:
+        for dev in pool:
+            if not dev.is_loopback and "cable output" in dev.name.lower():
+                return dev
+    # 3. Coincidencia parcial en loopbacks o entradas virtuales
+    for dev in pool:
+        norm = normalize_endpoint_name(dev.name)
+        if norm and (target in norm or norm in target):
+            return dev
+    return None
+
+
+def open_windows_app_volume_settings() -> tuple[bool, str]:
+    """
+    Abre la configuración nativa de Windows 'Preferencias de volumen y dispositivo de aplicaciones'
+    (ms-settings:apps-volume) para que el usuario envíe su navegador a una salida/cable virtual.
+    """
+    if sys.platform != "win32":
+        return False, "La redirección por aplicación solo está disponible en Windows 10/11."
+    try:
+        if hasattr(os, "startfile"):
+            os.startfile("ms-settings:apps-volume")  # type: ignore[attr-defined]
+            log_audio("Abriendo ms-settings:apps-volume en Windows.", "INFO")
+            return True, "Abriendo Configuración de Sonido de Windows (Volumen de aplicaciones)."
+    except OSError as exc:
+        log_audio(f"os.startfile('ms-settings:apps-volume') falló: {exc}; usando explorer.exe", "WARN")
+    try:
+        subprocess.Popen(
+            ["explorer.exe", "ms-settings:apps-volume"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        return True, "Abriendo Configuración de Sonido de Windows (Volumen de aplicaciones)."
+    except Exception as exc:
+        log_audio(f"No se pudo abrir ms-settings:apps-volume: {exc}", "ERROR", exc_info=True)
+        return False, f"No se pudo abrir la configuración de Windows: {exc}"
+
+
 def resolve_capture_device(
     preferred_name: str = "",
     preferred_output: AudioDeviceInfo | None = None,
@@ -808,7 +914,7 @@ class DeviceProfileStore:
                 except Exception as exc:
                     log_audio(f"No se pudo leer device_profiles.json previo al guardar: {exc}", "WARN")
                     current = {}
-            current[key] = {
+            entry: dict[str, Any] = {
                 "device_name": str(device_name).strip(),
                 "speaker_id": str(profile.get("speaker_id") or ""),
                 "preset_id": str(profile.get("preset_id") or "flat_target"),
@@ -817,6 +923,17 @@ class DeviceProfileStore:
                 "user_offsets_db": list(profile.get("user_offsets_db") or [0.0] * 10)[:10],
                 "notch_filters": list(profile.get("notch_filters") or [])[:4],
             }
+            if profile.get("device_class") in ("speaker", "headphone"):
+                entry["device_class"] = str(profile["device_class"])
+            if "fit_mode" in profile and profile["fit_mode"]:
+                entry["fit_mode"] = str(profile["fit_mode"])
+            if "crossfeed_enabled" in profile:
+                entry["crossfeed_enabled"] = bool(profile["crossfeed_enabled"])
+            if "sibilance_guard_enabled" in profile:
+                entry["sibilance_guard_enabled"] = bool(profile["sibilance_guard_enabled"])
+            if "sibilance_guard_hz" in profile and profile["sibilance_guard_hz"] is not None:
+                entry["sibilance_guard_hz"] = float(profile["sibilance_guard_hz"])
+            current[key] = entry
             self._write_all(current)
 
 

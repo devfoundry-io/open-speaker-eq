@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://open-speaker-eq.org/schemas/speakers.schema.json",
   "title": "Open Speaker EQ Database Schema",
-  "description": "Esquema estricto para validar perfiles de bocinas Bluetooth en data/speakers.json",
+  "description": "Esquema estricto para validar perfiles de bocinas y audífonos genéricos en data/speakers.json",
   "type": "object",
   "additionalProperties": false,
   "required": ["schema_version", "license", "updated_at", "speakers"],
@@ -50,6 +50,10 @@
           "minLength": 3,
           "maxLength": 80
         },
+        "deviceClass": {
+          "type": "string",
+          "enum": ["speaker", "headphone"]
+        },
         "model_name": {
           "type": "string",
           "minLength": 3,
@@ -67,7 +71,13 @@
             "tower_subwoofer",
             "party_trolley",
             "soundbar",
-            "bookshelf"
+            "bookshelf",
+            "over_ear_closed",
+            "on_ear_portable",
+            "iem_wired",
+            "tws_in_ear",
+            "gaming_headset",
+            "open_ear_bone"
           ]
         },
         "is_generic_category_profile": {
@@ -116,44 +126,72 @@
           "properties": {
             "freq_min_hz": {
               "type": "number",
-              "minimum": 30,
+              "minimum": 18,
               "maximum": 300
             },
             "freq_max_hz": {
               "type": "number",
               "minimum": 8000,
-              "maximum": 24000
+              "maximum": 40000
             },
             "impedance_ohms": {
               "type": "number",
               "minimum": 2,
-              "maximum": 16
+              "maximum": 600
             },
             "power_rms_watts": {
               "type": "number",
-              "minimum": 1,
+              "minimum": 0.01,
               "maximum": 500
             },
             "power_peak_watts": {
               "type": ["number", "null"],
-              "minimum": 1,
+              "minimum": 0.02,
               "maximum": 1500
             },
             "sensitivity_db": {
               "type": ["number", "null"],
               "minimum": 65,
-              "maximum": 115
+              "maximum": 130
             },
             "driver_type": {
               "type": "string",
-              "enum": ["full_range", "2_way_woofer_tweeter"]
+              "enum": [
+                "full_range",
+                "2_way_woofer_tweeter",
+                "dynamic_headphone",
+                "iem_dynamic",
+                "hybrid_dd_ba",
+                "bone_conduction"
+              ]
             },
             "enclosure_type": {
               "type": "string",
               "enum": [
                 "passive_radiator_compact",
                 "bass_reflex_plastic",
-                "bass_reflex_plastic_large"
+                "bass_reflex_plastic_large",
+                "closed_back_plastic",
+                "in_ear_sealed",
+                "semi_in_ear",
+                "open_back_foam",
+                "open_ear_acoustic"
+              ]
+            },
+            "form_factor": {
+              "type": "string",
+              "enum": [
+                "over_ear",
+                "on_ear",
+                "iem",
+                "iem_hybrid",
+                "tws_in_ear",
+                "tws_semi_in_ear",
+                "gaming_headset",
+                "open_ear",
+                "retro_headband",
+                "usb_c_iem",
+                "headphone"
               ]
             }
           }
@@ -198,8 +236,23 @@
           "type": "string",
           "enum": ["free", "wall", "corner", "outdoor"]
         },
+        "recommendedFit": {
+          "type": "string",
+          "enum": ["sealed", "loose", "fabric-open", "commute"]
+        },
         "monoRecommended": {
           "type": "boolean"
+        },
+        "crossfeedDefault": {
+          "type": "boolean"
+        },
+        "sibilanceGuardDefault": {
+          "type": "boolean"
+        },
+        "sibilanceGuardHz": {
+          "type": "number",
+          "minimum": 4500,
+          "maximum": 10000
         },
         "notchHintsHz": {
           "type": "array",

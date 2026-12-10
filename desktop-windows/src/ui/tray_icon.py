@@ -11,7 +11,13 @@ import threading
 from typing import Any, Callable
 
 from audio.device_manager import log_audio
-from core.eq_calculator import PRESET_ORDER, USE_PRESETS
+from core.eq_calculator import (
+    HEADPHONE_PRESETS,
+    HEADPHONE_PRESET_ORDER,
+    PRESET_ORDER,
+    USE_PRESETS,
+    get_preset_definition,
+)
 from core.speaker_repository import resolve_resource_path
 
 try:
@@ -33,7 +39,7 @@ def format_tray_tooltip(
     extended: dict[str, Any] | None = None,
 ) -> str:
     """Genera el texto del tooltip del icono en bandeja (máx. 120 caracteres en Windows)."""
-    preset_label = USE_PRESETS.get(preset_id, {}).get("label", preset_id)
+    preset_label = get_preset_definition(preset_id).get("label", preset_id)
     mode = "BYPASS" if bypassed else "EQ ON"
     ext = extended or {}
     dual_tag = ""
@@ -129,6 +135,15 @@ class TrayController:
             )
             for pid in PRESET_ORDER
         )
+        hp_preset_items = tuple(
+            pystray.MenuItem(
+                HEADPHONE_PRESETS[pid]["label"],
+                self._make_preset_handler(pid),
+                checked=self._make_preset_checker(pid),
+                radio=True,
+            )
+            for pid in HEADPHONE_PRESET_ORDER
+        )
 
         menu_entries: list[Any] = [
             pystray.MenuItem(
@@ -163,7 +178,8 @@ class TrayController:
         menu_entries.extend(
             [
                 pystray.Menu.SEPARATOR,
-                pystray.MenuItem("Cambiar preset rápido", pystray.Menu(*preset_items)),
+                pystray.MenuItem("Presets Bocinas", pystray.Menu(*preset_items)),
+                pystray.MenuItem("Presets Audífonos", pystray.Menu(*hp_preset_items)),
                 pystray.Menu.SEPARATOR,
                 pystray.MenuItem(
                     "Salir y restaurar audio",

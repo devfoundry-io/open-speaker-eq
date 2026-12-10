@@ -1,9 +1,11 @@
 /**
  * eqCalculator.js
- * Motor matemático DSP puro v2.0 (sin dependencias) para Open Speaker EQ.
- * Paridad exacta con desktop-windows/src/core/eq_calculator.py y browser-extension/shared/eqCalculator.js.
+ * Motor matemático DSP puro v2.1 (sin dependencias) para Open Speaker EQ.
+ * Paridad exacta con desktop-windows/src/core/eq_calculator.py.
  *
- * Incluye los 8 perfiles embebidos del catálogo v2 para funcionamiento offline / file://.
+ * Incluye los 18 perfiles embebidos (8 bocinas + 10 audífonos) del catálogo v2.1
+ * para funcionamiento offline / file://, más compensación de Ajuste/Sello (Fit),
+ * Crossfeed (<700 Hz) y Guardia Anti-Sibilancia.
  */
 
 (function (globalScope) {
@@ -24,6 +26,9 @@
   /** Frecuencia de muestreo estándar de cálculo */
   const DEFAULT_SAMPLE_RATE_HZ = 48000;
 
+  /** Frecuencia de corte del filtro pasa-bajos de Crossfeed para audífonos */
+  const CROSSFEED_CUTOFF_HZ = 700;
+
   /** Constantes de corte HPF según tipo de gabinete */
   const ENCLOSURE_HPF_FACTOR = Object.freeze({
     passive_radiator_compact: 1.00,
@@ -33,7 +38,7 @@
 
   const PLACEMENT_ORDER = Object.freeze(['free', 'wall', 'corner', 'outdoor']);
 
-  /** Modos de compensación por posición acústica (Boundary Gain) */
+  /** Modos de compensación por posición acústica (Boundary Gain para bocinas) */
   const PLACEMENT_MODES = Object.freeze({
     free: {
       id: 'free',
@@ -69,41 +74,153 @@
     }
   });
 
-  /** Presets de uso (desplazamientos en dB sumados a la curva base) */
+  const FIT_ORDER = Object.freeze(['sealed', 'loose', 'fabric-open', 'commute']);
+
+  /** Modos de compensación de Ajuste / Sello físico para audífonos */
+  const FIT_MODES = Object.freeze({
+    sealed: {
+      id: 'sealed',
+      label: 'Sellado / Gomita Firme (0 dB)',
+      shortLabel: 'Sellado',
+      gainDb: 0.0,
+      freqHz: 110.0,
+      secondaryGainDb: 0.0,
+      secondaryFreqHz: 6000.0,
+      limiterCeilingDb: null
+    },
+    loose: {
+      id: 'loose',
+      label: 'Ajuste Suelto (+2.5 dB <115 Hz)',
+      shortLabel: 'Suelto',
+      gainDb: 2.5,
+      freqHz: 115.0,
+      secondaryGainDb: 0.0,
+      secondaryFreqHz: 6000.0,
+      limiterCeilingDb: null
+    },
+    'fabric-open': {
+      id: 'fabric-open',
+      label: 'Tela / Abierto (+1.5 dB graves, -1.0 dB 6 kHz)',
+      shortLabel: 'Tela/Abierto',
+      gainDb: 1.5,
+      freqHz: 105.0,
+      secondaryGainDb: -1.0,
+      secondaryFreqHz: 6000.0,
+      limiterCeilingDb: null
+    },
+    commute: {
+      id: 'commute',
+      label: 'Calle / Transporte (Seguridad -2.5 dBFS)',
+      shortLabel: 'Transporte',
+      gainDb: 2.0,
+      freqHz: 110.0,
+      secondaryGainDb: 2.0,
+      secondaryFreqHz: 2700.0,
+      limiterCeilingDb: -2.5
+    }
+  });
+
+  /** Presets de uso para bocinas (desplazamientos en dB sumados a la curva base) */
   const USE_PRESETS = Object.freeze({
     flat_target: {
       id: 'flat_target',
       label: 'Corrección Base',
+      fullLabel: 'Corrección Base',
       offsets: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
     },
     music: {
       id: 'music',
       label: 'Música Balanceada',
+      fullLabel: 'Música Balanceada',
       offsets: [0, 1.0, 1.5, -0.5, 0, 0, 0.5, 1.0, 1.5, 1.0]
     },
     voice: {
       id: 'voice',
       label: 'Voz / Podcast',
+      fullLabel: 'Voz / Podcast',
       offsets: [-3.0, -3.0, -2.0, -1.0, 1.5, 2.5, 3.0, 1.5, -1.0, -2.0]
     },
     cinema: {
       id: 'cinema',
       label: 'Cine / Diálogos',
+      fullLabel: 'Cine / Diálogos',
       offsets: [-1.0, 1.0, 1.5, -1.5, 1.0, 2.0, 2.5, 1.5, 0.5, 0]
     },
     bass_safe: {
       id: 'bass_safe',
       label: 'Graves Seguros',
+      fullLabel: 'Graves Seguros',
       offsets: [0, 1.5, 3.0, 1.0, -0.5, 0, 0, 0.5, 1.0, 0.5]
     },
     'night-dialogue': {
       id: 'night-dialogue',
       label: 'Modo Noche / Diálogos',
+      fullLabel: 'Modo Noche / Diálogos',
       offsets: [0, -4.0, -2.5, -2.0, 0, 0, 3.0, 2.0, 0, 0]
     }
   });
 
-  /** Perfiles embebidos v2 (8 perfiles sincronizados con data/speakers.json) */
+  const HEADPHONE_PRESET_ORDER = Object.freeze([
+    'harman_smooth',
+    'anti_fatigue',
+    'clean_deep_bass',
+    'hp_voice',
+    'gaming_stage',
+    'spatial_cinema'
+  ]);
+
+  /** Presets especializados para audífonos */
+  const HEADPHONE_PRESETS = Object.freeze({
+    harman_smooth: {
+      id: 'harman_smooth',
+      label: 'Harman Suave',
+      fullLabel: 'Curva Harman Suave (Referencia)',
+      offsets: [1.5, 2.0, 1.0, -1.0, 0.0, 0.0, 1.0, 1.5, -1.0, -0.5]
+    },
+    anti_fatigue: {
+      id: 'anti_fatigue',
+      label: 'Anti-Fatiga',
+      fullLabel: 'Anti-Fatiga / Menos Agudos',
+      offsets: [0.5, 1.0, 0.5, -0.5, 0.0, 0.5, -0.5, -2.5, -3.5, -2.0]
+    },
+    clean_deep_bass: {
+      id: 'clean_deep_bass',
+      label: 'Graves Limpios',
+      fullLabel: 'Graves Limpios y Profundos',
+      offsets: [3.5, 3.0, 1.0, -2.0, -0.5, 0.0, 0.5, 0.5, -0.5, 0.0]
+    },
+    hp_voice: {
+      id: 'hp_voice',
+      label: 'Voces / Clases',
+      fullLabel: 'Voces / Clases / Podcasts',
+      offsets: [-2.5, -2.0, -1.5, -1.0, 1.0, 2.5, 2.5, 1.0, -1.5, -2.0]
+    },
+    gaming_stage: {
+      id: 'gaming_stage',
+      label: 'Juegos / Pasos',
+      fullLabel: 'Juegos / Escenario y Pasos',
+      offsets: [-1.5, -1.0, -1.0, -1.5, 0.5, 1.5, 2.5, 2.0, -0.5, 1.0]
+    },
+    spatial_cinema: {
+      id: 'spatial_cinema',
+      label: 'Cine Espacial',
+      fullLabel: 'Cine Espacial en Audífonos',
+      offsets: [2.0, 2.5, 1.0, -1.5, 0.0, 1.5, 2.0, 1.0, 0.0, 1.0]
+    }
+  });
+
+  const ALL_PRESETS = Object.freeze({
+    ...USE_PRESETS,
+    ...HEADPHONE_PRESETS
+  });
+
+  function getPresetDefinition(presetId) {
+    if (presetId && USE_PRESETS[presetId]) return USE_PRESETS[presetId];
+    if (presetId && HEADPHONE_PRESETS[presetId]) return HEADPHONE_PRESETS[presetId];
+    return USE_PRESETS.flat_target;
+  }
+
+  /** Perfiles embebidos v2.1 (18 perfiles sincronizados con data/speakers.json) */
   const EMBEDDED_SPEAKERS = Object.freeze([
     {
       id: 'cat-compact-passive-radiator',
@@ -359,7 +476,403 @@
       monoRecommended: true,
       notchHintsHz: [280, 2400],
       notes: 'El diseño vertical 360° utiliza comúnmente un único transductor interno (Downmix Mono -3 dB recomendado) y presenta resonancia del tubo plástico entre 250 y 300 Hz más pérdida de agudos por difracción superior.'
+    },
+    {
+      id: 'hp-over-ear-closed-generic',
+      deviceClass: 'headphone',
+      model_name: 'Audífonos Over-Ear Cerrados de Diadema (genéricos)',
+      brand: 'Genérica (Categoría Audífonos)',
+      category: 'over_ear_closed',
+      is_generic_category_profile: true,
+      confidence_level: 'estimado',
+      data_source: 'Estimación acústica comunitaria para diademas cerradas circunmaurales genéricas con transductores dinámicos de 40 mm y copas plásticas.',
+      claimed_pmpo_label: null,
+      model_aliases: [
+        'Diadema Over-Ear cerrada Bluetooth o 3.5 mm (genérica)',
+        'Audífonos de estudio cerrados económicos',
+        'Cascos circumaurales cerrados genéricos'
+      ],
+      specs: {
+        freq_min_hz: 24,
+        freq_max_hz: 20000,
+        impedance_ohms: 32,
+        power_rms_watts: 0.05,
+        power_peak_watts: 0.1,
+        sensitivity_db: 100,
+        driver_type: 'dynamic_headphone',
+        enclosure_type: 'closed_back_plastic',
+        form_factor: 'over_ear'
+      },
+      connections: ['aux', 'bluetooth'],
+      channel_mode: 'stereo',
+      bluetooth_keywords: ['Wireless Headphone', 'Over-Ear', 'BT Headphone'],
+      base_eq_gains: [-1.0, -2.0, -2.5, -1.5, 0.5, 0.5, 1.5, 1.0, -1.5, 0.5],
+      recommendedFit: 'sealed',
+      monoRecommended: false,
+      crossfeedDefault: true,
+      sibilanceGuardDefault: false,
+      sibilanceGuardHz: 6800,
+      notchHintsHz: [220, 6800],
+      notes: 'Las diademas cerradas económicas suelen acumular resonancia en 125–250 Hz por copas plásticas poco amortiguadas y presentar un pico en 6–7 kHz. El Crossfeed suave (<700 Hz) reduce la fatiga auditiva en escucha prolongada.'
+    },
+    {
+      id: 'hp-on-ear-portable-generic',
+      deviceClass: 'headphone',
+      model_name: 'Audífonos On-Ear Portátiles Plegables (genéricos)',
+      brand: 'Genérica (Categoría Audífonos)',
+      category: 'on_ear_portable',
+      is_generic_category_profile: true,
+      confidence_level: 'estimado',
+      data_source: 'Estimación acústica comunitaria para diademas supraaurales plegables sobre la oreja con drivers de 30–40 mm y almohadillas sintéticas.',
+      claimed_pmpo_label: null,
+      model_aliases: [
+        'Audífonos On-Ear plegables Bluetooth/AUX (genéricos)',
+        'Diadema portátil sobre la oreja',
+        'Cascos compactos supraaurales'
+      ],
+      specs: {
+        freq_min_hz: 32,
+        freq_max_hz: 18500,
+        impedance_ohms: 32,
+        power_rms_watts: 0.04,
+        power_peak_watts: 0.08,
+        sensitivity_db: 99,
+        driver_type: 'dynamic_headphone',
+        enclosure_type: 'closed_back_plastic',
+        form_factor: 'on_ear'
+      },
+      connections: ['bluetooth', 'aux'],
+      channel_mode: 'stereo',
+      bluetooth_keywords: ['On-Ear', 'BT-Headset', 'Stereo Headphone'],
+      base_eq_gains: [1.5, 1.0, -1.5, -2.0, 0.5, 1.0, 1.5, 0.5, -1.0, 1.0],
+      recommendedFit: 'loose',
+      monoRecommended: false,
+      crossfeedDefault: true,
+      sibilanceGuardDefault: false,
+      sibilanceGuardHz: 7000,
+      notchHintsHz: [250, 7000],
+      notes: 'Al apoyar sobre el pabellón auditivo sin sellado completo, los On-Ear pierden subgrave bajo 60 Hz y abultan la zona nasal en 250 Hz. Se recomienda usar el modo Ajuste Suelto si se escuchan delgados al aire libre.'
+    },
+    {
+      id: 'hp-iem-wired-generic',
+      deviceClass: 'headphone',
+      model_name: 'Audífonos In-Ear Alámbricos IEM 3.5 mm (genéricos)',
+      brand: 'Genérica (Categoría Audífonos)',
+      category: 'iem_wired',
+      is_generic_category_profile: true,
+      confidence_level: 'estimado',
+      data_source: 'Estimación acústica comunitaria para monitores intrauditivos alámbricos de un driver dinámico de 10 mm con cable de 3.5 mm.',
+      claimed_pmpo_label: null,
+      model_aliases: [
+        'IEM dinámico genérico 3.5 mm',
+        'Chícharos con gomita intrauditivos con cable',
+        'Monitores In-Ear económicos de un driver'
+      ],
+      specs: {
+        freq_min_hz: 20,
+        freq_max_hz: 20000,
+        impedance_ohms: 16,
+        power_rms_watts: 0.02,
+        power_peak_watts: 0.05,
+        sensitivity_db: 106,
+        driver_type: 'iem_dynamic',
+        enclosure_type: 'in_ear_sealed',
+        form_factor: 'iem'
+      },
+      connections: ['aux'],
+      channel_mode: 'stereo',
+      base_eq_gains: [-1.5, -2.0, -1.5, -1.0, 1.0, 1.0, -0.5, -1.5, -2.0, 0.0],
+      recommendedFit: 'sealed',
+      monoRecommended: false,
+      crossfeedDefault: true,
+      sibilanceGuardDefault: true,
+      sibilanceGuardHz: 6800,
+      notchHintsHz: [4500, 6800],
+      notes: 'Los In-Ear genéricos suelen aplicar una curva en V pronunciada (graves inflados en 62–125 Hz y pico sibilante entre 4.5 y 8 kHz dentro del canal auditivo). El protector Anti-Sibilancia y el Crossfeed suavizan la escucha.'
+    },
+    {
+      id: 'hp-chifi-hybrid-iem',
+      deviceClass: 'headphone',
+      model_name: 'IEM Chi-Fi Híbridos Multi-Driver DD+BA (genéricos)',
+      brand: 'Genérica (Categoría Audífonos)',
+      category: 'iem_wired',
+      is_generic_category_profile: true,
+      confidence_level: 'estimado',
+      data_source: 'Estimación acústica comunitaria para monitores intrauditivos híbridos con driver dinámico para graves y armadura balanceada para agudos.',
+      claimed_pmpo_label: null,
+      model_aliases: [
+        'IEM híbrido DD + BA (genérico)',
+        'Monitor Chi-Fi multi-driver con cable desmontable',
+        'In-Ear de armadura balanceada e imán dinámico'
+      ],
+      specs: {
+        freq_min_hz: 18,
+        freq_max_hz: 22000,
+        impedance_ohms: 24,
+        power_rms_watts: 0.02,
+        power_peak_watts: 0.05,
+        sensitivity_db: 108,
+        driver_type: 'hybrid_dd_ba',
+        enclosure_type: 'in_ear_sealed',
+        form_factor: 'iem_hybrid'
+      },
+      connections: ['aux'],
+      channel_mode: 'stereo',
+      base_eq_gains: [0.5, -0.5, -1.0, -1.0, 0.5, 1.0, -1.5, -2.5, -3.5, -1.0],
+      recommendedFit: 'sealed',
+      monoRecommended: false,
+      crossfeedDefault: true,
+      sibilanceGuardDefault: true,
+      sibilanceGuardHz: 7500,
+      notchHintsHz: [4200, 7500],
+      notes: 'Los híbridos DD+BA destacan por gran detalle, pero su transductor de armadura balanceada suele generar picos metálicos en 4–8 kHz. Se doma ese brillo extremo manteniendo subgraves limpios y voces naturales.'
+    },
+    {
+      id: 'hp-tws-silicone-tips',
+      deviceClass: 'headphone',
+      model_name: 'Auriculares TWS con Gomitas de Silicón (genéricos)',
+      brand: 'Genérica (Categoría Audífonos)',
+      category: 'tws_in_ear',
+      is_generic_category_profile: true,
+      confidence_level: 'estimado',
+      data_source: 'Estimación acústica comunitaria para auriculares inalámbricos verdaderos (TWS) con puntas de silicón selladas.',
+      claimed_pmpo_label: null,
+      model_aliases: [
+        'Audífonos TWS Bluetooth con gomitas (genéricos)',
+        'Auriculares inalámbricos intrauditivos con estuche',
+        'Earbuds TWS con sellado de silicón'
+      ],
+      specs: {
+        freq_min_hz: 22,
+        freq_max_hz: 20000,
+        impedance_ohms: 16,
+        power_rms_watts: 0.015,
+        power_peak_watts: 0.03,
+        sensitivity_db: 104,
+        driver_type: 'iem_dynamic',
+        enclosure_type: 'in_ear_sealed',
+        form_factor: 'tws_in_ear'
+      },
+      connections: ['bluetooth'],
+      channel_mode: 'stereo',
+      bluetooth_keywords: ['TWS', 'TWS Earbuds', 'BT5.3', 'Earbuds'],
+      base_eq_gains: [-2.0, -2.5, -2.0, -1.0, 1.0, 1.5, 0.5, -1.0, -1.5, 0.5],
+      recommendedFit: 'sealed',
+      monoRecommended: false,
+      crossfeedDefault: true,
+      sibilanceGuardDefault: true,
+      sibilanceGuardHz: 6600,
+      notchHintsHz: [125, 6600],
+      notes: 'Muchos TWS económicos vienen pre-ecualizados de fábrica con exceso en 60–125 Hz y agudos comprimidos por el códec Bluetooth. Este perfil limpia el retumbo y protege contra fatiga auditiva en traslados.'
+    },
+    {
+      id: 'hp-tws-semi-in-ear',
+      deviceClass: 'headphone',
+      model_name: 'Auriculares TWS Semi-In-Ear Tipo Bastón Sin Gomita (genéricos)',
+      brand: 'Genérica (Categoría Audífonos)',
+      category: 'tws_in_ear',
+      is_generic_category_profile: true,
+      confidence_level: 'estimado',
+      data_source: 'Estimación acústica comunitaria para auriculares TWS de carcasa rígida sin puntas de silicón (diseño abierto tipo bastón).',
+      claimed_pmpo_label: null,
+      model_aliases: [
+        'TWS sin gomita tipo bastón (genéricos)',
+        'Auriculares Bluetooth semi-abiertos de oído',
+        'Earbuds rígidos inalámbricos sin silicón'
+      ],
+      specs: {
+        freq_min_hz: 45,
+        freq_max_hz: 18500,
+        impedance_ohms: 32,
+        power_rms_watts: 0.015,
+        power_peak_watts: 0.03,
+        sensitivity_db: 100,
+        driver_type: 'dynamic_headphone',
+        enclosure_type: 'semi_in_ear',
+        form_factor: 'tws_semi_in_ear'
+      },
+      connections: ['bluetooth'],
+      channel_mode: 'stereo',
+      bluetooth_keywords: ['Semi-In-Ear', 'TWS Pro', 'BT Earphone'],
+      base_eq_gains: [1.5, 3.0, 2.0, -1.5, -0.5, 0.5, -1.0, -1.5, -1.0, 0.5],
+      recommendedFit: 'loose',
+      monoRecommended: false,
+      crossfeedDefault: true,
+      sibilanceGuardDefault: true,
+      sibilanceGuardHz: 6500,
+      notchHintsHz: [250, 3500],
+      notes: 'Al no usar gomita de silicón existe fuga natural de graves por debajo de 125 Hz y resonancia nasal en 250 Hz / 3.5 kHz. El perfil compensa la pérdida de cuerpo sin forzar distorsión sub-sónica.'
+    },
+    {
+      id: 'hp-gaming-headset-generic',
+      deviceClass: 'headphone',
+      model_name: 'Diadema Gaming Genérica USB / 3.5 mm con Micrófono',
+      brand: 'Genérica (Categoría Audífonos)',
+      category: 'gaming_headset',
+      is_generic_category_profile: true,
+      confidence_level: 'estimado',
+      data_source: 'Estimación acústica comunitaria para auriculares de diadema gamer con drivers de 50 mm, micrófono boom y conexión USB o 3.5 mm.',
+      claimed_pmpo_label: null,
+      model_aliases: [
+        'Diadema gamer económica USB/AUX (genérica)',
+        'Headset gaming con micrófono 50 mm',
+        'Cascos para videojuegos PC y consola'
+      ],
+      specs: {
+        freq_min_hz: 28,
+        freq_max_hz: 19000,
+        impedance_ohms: 32,
+        power_rms_watts: 0.05,
+        power_peak_watts: 0.1,
+        sensitivity_db: 102,
+        driver_type: 'dynamic_headphone',
+        enclosure_type: 'closed_back_plastic',
+        form_factor: 'gaming_headset'
+      },
+      connections: ['usb', 'aux'],
+      channel_mode: 'stereo',
+      base_eq_gains: [-1.5, -2.5, -3.0, -2.0, 1.0, 1.5, 2.0, 1.5, -1.0, 1.0],
+      recommendedFit: 'sealed',
+      monoRecommended: false,
+      crossfeedDefault: true,
+      sibilanceGuardDefault: false,
+      sibilanceGuardHz: 7200,
+      notchHintsHz: [160, 7200],
+      notes: 'Las diademas gaming económicas exageran 100–250 Hz para explosiones, tapando pasos y voces de equipo. Limpiar el medio-grave y realzar 1–4 kHz mejora drásticamente la ubicación espacial.'
+    },
+    {
+      id: 'hp-open-ear-bone-conduction',
+      deviceClass: 'headphone',
+      model_name: 'Audífonos Open-Ear / Clip Auricular / Conducción Ósea (genéricos)',
+      brand: 'Genérica (Categoría Audífonos)',
+      category: 'open_ear_bone',
+      is_generic_category_profile: true,
+      confidence_level: 'estimado',
+      data_source: 'Estimación acústica comunitaria para auriculares deportivos abiertos de clip oreja o transductor de conducción ósea Bluetooth.',
+      claimed_pmpo_label: null,
+      model_aliases: [
+        'Audífonos de conducción ósea deportivos (genéricos)',
+        'Auriculares Open-Ear tipo clip OWS',
+        'Diadema deportiva abierta sin tapar oído'
+      ],
+      specs: {
+        freq_min_hz: 85,
+        freq_max_hz: 16000,
+        impedance_ohms: 16,
+        power_rms_watts: 0.03,
+        power_peak_watts: 0.06,
+        sensitivity_db: 88,
+        driver_type: 'bone_conduction',
+        enclosure_type: 'open_ear_acoustic',
+        form_factor: 'open_ear'
+      },
+      connections: ['bluetooth'],
+      channel_mode: 'stereo',
+      bluetooth_keywords: ['OpenEar', 'OWS', 'Bone Conduction'],
+      base_eq_gains: [-4.0, -2.0, 2.5, -1.0, -0.5, 1.0, 1.5, 0.5, -1.5, 1.0],
+      recommendedFit: 'fabric-open',
+      monoRecommended: false,
+      crossfeedDefault: false,
+      sibilanceGuardDefault: true,
+      sibilanceGuardHz: 6400,
+      notchHintsHz: [280, 6400],
+      notes: 'Los transductores abiertos o de conducción ósea vibran molestosamente bajo 80 Hz y pierden calidez vocal. El filtro paso alto protege contra zumbido mecánico y refuerza 125 Hz y 1–2 kHz con claridad segura al aire libre.'
+    },
+    {
+      id: 'hp-retro-mini-headband',
+      deviceClass: 'headphone',
+      model_name: 'Mini-Diadema Retro Ligera con Almohadillas de Esponja (genérica)',
+      brand: 'Genérica (Categoría Audífonos)',
+      category: 'on_ear_portable',
+      is_generic_category_profile: true,
+      confidence_level: 'estimado',
+      data_source: 'Estimación acústica comunitaria para mini-diademas ligeras de aro metálico delgado con espuma abierta y drivers de 30 mm.',
+      claimed_pmpo_label: null,
+      model_aliases: [
+        'Mini-diadema retro con esponja (genérica)',
+        'Audífonos clásicos ligeros estilo ochentero',
+        'Diadema fina de espuma abierta 3.5 mm / BT'
+      ],
+      specs: {
+        freq_min_hz: 50,
+        freq_max_hz: 17500,
+        impedance_ohms: 32,
+        power_rms_watts: 0.03,
+        power_peak_watts: 0.06,
+        sensitivity_db: 98,
+        driver_type: 'dynamic_headphone',
+        enclosure_type: 'open_back_foam',
+        form_factor: 'retro_headband'
+      },
+      connections: ['aux', 'bluetooth'],
+      channel_mode: 'stereo',
+      base_eq_gains: [1.0, 2.5, 1.5, -1.0, 0.0, 0.5, 0.0, -1.5, -0.5, 1.5],
+      recommendedFit: 'fabric-open',
+      monoRecommended: false,
+      crossfeedDefault: true,
+      sibilanceGuardDefault: false,
+      sibilanceGuardHz: 6800,
+      notchHintsHz: [4000, 6800],
+      notes: 'Las esponjas abiertas brindan un sonido aireado y natural, pero pierden cuerpo por debajo de 90 Hz y pueden sonar metálicas cerca de 4 kHz. Ajustar a Tela/Abierto aporta calidez musical sin recargar la presión sonora.'
+    },
+    {
+      id: 'hp-usbc-dac-flat-earbud',
+      deviceClass: 'headphone',
+      model_name: 'Audífonos USB-C con DAC Integrado / Monitoreo Económico (genéricos)',
+      brand: 'Genérica (Categoría Audífonos)',
+      category: 'iem_wired',
+      is_generic_category_profile: true,
+      confidence_level: 'estimado',
+      data_source: 'Estimación acústica comunitaria para auriculares intrauditivos con chip DAC digital USB-C integrado sin ecualización de fábrica.',
+      claimed_pmpo_label: null,
+      model_aliases: [
+        'Audífonos USB-C digitales genéricos',
+        'In-Ear con conector Tipo-C para PC y móvil',
+        'Auriculares de monitoreo plano económico USB-C'
+      ],
+      specs: {
+        freq_min_hz: 24,
+        freq_max_hz: 20000,
+        impedance_ohms: 32,
+        power_rms_watts: 0.02,
+        power_peak_watts: 0.04,
+        sensitivity_db: 103,
+        driver_type: 'iem_dynamic',
+        enclosure_type: 'in_ear_sealed',
+        form_factor: 'usb_c_iem'
+      },
+      connections: ['usb'],
+      channel_mode: 'stereo',
+      base_eq_gains: [1.0, 0.5, -0.5, -1.0, 0.5, 0.5, -0.5, -2.0, -2.5, 0.0],
+      recommendedFit: 'sealed',
+      monoRecommended: false,
+      crossfeedDefault: true,
+      sibilanceGuardDefault: true,
+      sibilanceGuardHz: 7000,
+      notchHintsHz: [4000, 7000],
+      notes: 'Los auriculares USB-C económicos suelen traer un chip DAC sin filtro pasobajos suave en 4–8 kHz, generando dureza digital en voces y platillos. Este perfil suaviza esa zona y recupera equilibrio tonal.'
     }
+  ]);
+
+  const HEADPHONE_FORM_FACTOR_KEYWORDS = [
+    'headphone',
+    'over_ear',
+    'on_ear',
+    'iem',
+    'tws',
+    'open_ear',
+    'headset',
+    'retro_headband',
+    'earbud'
+  ];
+
+  const HEADPHONE_CATEGORIES = new Set([
+    'over_ear_closed',
+    'on_ear_portable',
+    'iem_wired',
+    'tws_in_ear',
+    'gaming_headset',
+    'open_ear_bone'
   ]);
 
   // Rejilla perceptual precalculada (60 Hz - 14 kHz, 32 puntos log)
@@ -394,6 +907,27 @@
   function bellWeight(freqHz, centerHz, sigmaOctaves) {
     const octDist = Math.log2(Math.max(1, freqHz) / Math.max(1, centerHz));
     return Math.exp(-0.5 * Math.pow(octDist / sigmaOctaves, 2));
+  }
+
+  function inferDeviceClass(speaker, explicitClass) {
+    if (explicitClass === 'headphone' || explicitClass === 'speaker') {
+      return explicitClass;
+    }
+    const spk = speaker && typeof speaker === 'object' ? speaker : {};
+    const rawCls = String(spk.deviceClass || spk.device_class || '').trim().toLowerCase();
+    if (rawCls === 'headphone' || rawCls === 'headphones') {
+      return 'headphone';
+    }
+    const category = String(spk.category || '').trim().toLowerCase();
+    if (HEADPHONE_CATEGORIES.has(category)) {
+      return 'headphone';
+    }
+    const specs = spk.specs && typeof spk.specs === 'object' ? spk.specs : {};
+    const form = String(specs.form_factor || '').trim().toLowerCase();
+    if (form && HEADPHONE_FORM_FACTOR_KEYWORDS.some((k) => form.includes(k))) {
+      return 'headphone';
+    }
+    return 'speaker';
   }
 
   function evalBiquadMagnitudeDb(freq, fs, b0, b1, b2, a1, a2) {
@@ -539,36 +1073,54 @@
   }
 
   /**
-   * Calcula la curva DSP completa a partir de las especificaciones físicas de la bocina,
-   * el preset activo, ajustes manuales, calibración, posición acústica, filtros notch y efectos seguros.
+   * Calcula la curva DSP completa a partir de las especificaciones físicas (bocina o audífono),
+   * preset activo, ajustes manuales, calibración, posición/ajuste (Fit), notch, sibilancia y crossfeed.
    */
   function calculateDspProfile(speaker, options) {
     const opts = options || {};
     const spk = speaker && typeof speaker === 'object' ? speaker : EMBEDDED_SPEAKERS[0];
-    const specs = (spk && spk.specs) ? spk.specs : EMBEDDED_SPEAKERS[0].specs;
+    const specs = (spk && spk.specs && typeof spk.specs === 'object')
+      ? spk.specs
+      : EMBEDDED_SPEAKERS[0].specs;
+
+    const resolvedDeviceClass = inferDeviceClass(spk, opts.deviceClass);
+    const isHeadphone = resolvedDeviceClass === 'headphone';
 
     const rawFMin = Number(specs.freq_min_hz);
     const rawFMax = Number(specs.freq_max_hz);
     const rawPRms = Number(specs.power_rms_watts);
-    const fMin = clamp(Number.isFinite(rawFMin) && rawFMin > 0 ? rawFMin : 100, 30, 300);
-    const fMax = clamp(Number.isFinite(rawFMax) && rawFMax > 0 ? rawFMax : 14000, 8000, 24000);
-    const pRms = clamp(Number.isFinite(rawPRms) && rawPRms > 0 ? rawPRms : 6, 1, 500);
-    const driverType = specs.driver_type || 'full_range';
-    const enclosureType = specs.enclosure_type || 'passive_radiator_compact';
 
-    const preset = USE_PRESETS[opts.presetId] || USE_PRESETS.flat_target;
+    const fMin = isHeadphone
+      ? clamp(Number.isFinite(rawFMin) && rawFMin > 0 ? rawFMin : 22, 18, 300)
+      : clamp(Number.isFinite(rawFMin) && rawFMin > 0 ? rawFMin : 100, 30, 300);
+    const fMax = isHeadphone
+      ? clamp(Number.isFinite(rawFMax) && rawFMax > 0 ? rawFMax : 20000, 8000, 40000)
+      : clamp(Number.isFinite(rawFMax) && rawFMax > 0 ? rawFMax : 14000, 8000, 24000);
+    const pRms = isHeadphone
+      ? clamp(Number.isFinite(rawPRms) && rawPRms > 0 ? rawPRms : 0.05, 0.01, 500)
+      : clamp(Number.isFinite(rawPRms) && rawPRms > 0 ? rawPRms : 6, 1, 500);
+
+    const driverType = specs.driver_type || (isHeadphone ? 'dynamic_headphone' : 'full_range');
+    const enclosureType = specs.enclosure_type || (isHeadphone ? 'closed_back_plastic' : 'passive_radiator_compact');
+
+    const preset = getPresetDefinition(opts.presetId);
     const isNightDialogue = preset.id === 'night-dialogue';
+    const isAntiFatigue = preset.id === 'anti_fatigue';
 
-    // 1. Corte pasa-altos (HPF 24 dB/oct = 2 filtros Butterworth Q=0.707 en serie)
+    // 1. Corte pasa-altos protector (HPF 24 dB/oct = 2 filtros Butterworth Q=0.707 en serie)
     const kEnclosure = ENCLOSURE_HPF_FACTOR[enclosureType] ?? 1.00;
-    const baseHpfHz = Math.round(fMin * kEnclosure);
-    const hpfHz = isNightDialogue
-      ? Math.max(110, Math.round(fMin * 1.25))
-      : baseHpfHz;
+    let baseHpfHz = Math.round(fMin * (isHeadphone ? 0.95 : kEnclosure));
+    let hpfHz;
+    if (isHeadphone) {
+      baseHpfHz = Math.max(18, baseHpfHz);
+      hpfHz = isNightDialogue ? Math.max(45, Math.round(fMin * 1.15)) : baseHpfHz;
+    } else {
+      hpfHz = isNightDialogue ? Math.max(110, Math.round(fMin * 1.25)) : baseHpfHz;
+    }
 
     const rawBase = new Array(ISO_BANDS_HZ.length).fill(0);
 
-    // 2. Atenuación progresiva por debajo de fMin para proteger la excursión del cono
+    // 2. Atenuación progresiva por debajo de fMin
     for (let i = 0; i < ISO_BANDS_HZ.length; i += 1) {
       const freq = ISO_BANDS_HZ[i];
       if (freq < fMin) {
@@ -577,54 +1129,72 @@
       }
     }
 
-    // 3. Compensación de punch en la banda >= fMin más cercana a 1.25 * fMin
-    const targetPunchHz = 1.25 * fMin;
-    let punchBandIndex = -1;
-    let smallestDist = Infinity;
-    for (let i = 0; i < ISO_BANDS_HZ.length; i += 1) {
-      const freq = ISO_BANDS_HZ[i];
-      if (freq >= fMin) {
-        const dist = Math.abs(freq - targetPunchHz);
-        if (dist < smallestDist) {
-          smallestDist = dist;
-          punchBandIndex = i;
-        }
-      }
-    }
-    if (punchBandIndex !== -1) {
-      let punchDb = clamp(1.5 + 0.08 * pRms, 0, 3.0);
-      if (pRms < 10) {
-        punchDb = Math.min(punchDb, 2.0);
-      }
-      rawBase[punchBandIndex] += punchDb;
-    }
-
-    // 4. Atenuación de resonancia de caja plástica
     const idx250 = findBandIndex(250);
     const idx500 = findBandIndex(500);
-    if (enclosureType === 'passive_radiator_compact' || enclosureType === 'bass_reflex_plastic') {
-      rawBase[idx250] -= 2.0;
-      rawBase[idx500] -= 1.0;
-    } else if (enclosureType === 'bass_reflex_plastic_large') {
-      rawBase[idx250] -= 1.5;
-    }
-
-    // 5. Control de estridencia en medios-altos
     const idx2k = findBandIndex(2000);
     const idx4k = findBandIndex(4000);
-    if (driverType === 'full_range') {
-      rawBase[idx2k] -= 1.5;
-      rawBase[idx4k] -= 2.0;
-    } else if (driverType === '2_way_woofer_tweeter') {
-      rawBase[idx2k] -= 1.0;
-      rawBase[idx4k] -= 2.5;
-    }
-
-    // 6. Compensación de agudos según extensión superior (fMax)
     const idx8k = findBandIndex(8000);
     const idx16k = findBandIndex(16000);
-    rawBase[idx8k] += (fMax <= 15000) ? 2.0 : 1.0;
-    rawBase[idx16k] += (fMax >= 16000) ? 1.0 : 0.0;
+
+    if (isHeadphone) {
+      // Compensación base heurística para audífonos cuando no declaran base_eq_gains
+      if (enclosureType === 'closed_back_plastic' || enclosureType === 'semi_in_ear') {
+        rawBase[idx250] -= 1.5;
+      }
+      if (driverType === 'hybrid_dd_ba' || driverType === 'iem_dynamic') {
+        rawBase[idx4k] -= 1.5;
+        rawBase[idx8k] -= 2.0;
+      } else {
+        rawBase[idx4k] -= 0.5;
+      }
+      if (fMax <= 17000) {
+        rawBase[idx8k] += 1.0;
+        rawBase[idx16k] += 1.5;
+      }
+    } else {
+      // 3. Compensación de punch en la banda >= fMin más cercana a 1.25 * fMin
+      const targetPunchHz = 1.25 * fMin;
+      let punchBandIndex = -1;
+      let smallestDist = Infinity;
+      for (let i = 0; i < ISO_BANDS_HZ.length; i += 1) {
+        const freq = ISO_BANDS_HZ[i];
+        if (freq >= fMin) {
+          const dist = Math.abs(freq - targetPunchHz);
+          if (dist < smallestDist) {
+            smallestDist = dist;
+            punchBandIndex = i;
+          }
+        }
+      }
+      if (punchBandIndex !== -1) {
+        let punchDb = clamp(1.5 + 0.08 * pRms, 0, 3.0);
+        if (pRms < 10) {
+          punchDb = Math.min(punchDb, 2.0);
+        }
+        rawBase[punchBandIndex] += punchDb;
+      }
+
+      // 4. Atenuación de resonancia de caja plástica
+      if (enclosureType === 'passive_radiator_compact' || enclosureType === 'bass_reflex_plastic') {
+        rawBase[idx250] -= 2.0;
+        rawBase[idx500] -= 1.0;
+      } else if (enclosureType === 'bass_reflex_plastic_large') {
+        rawBase[idx250] -= 1.5;
+      }
+
+      // 5. Control de estridencia en medios-altos
+      if (driverType === 'full_range') {
+        rawBase[idx2k] -= 1.5;
+        rawBase[idx4k] -= 2.0;
+      } else if (driverType === '2_way_woofer_tweeter') {
+        rawBase[idx2k] -= 1.0;
+        rawBase[idx4k] -= 2.5;
+      }
+
+      // 6. Compensación de agudos según extensión superior (fMax)
+      rawBase[idx8k] += (fMax <= 15000) ? 2.0 : 1.0;
+      rawBase[idx16k] += (fMax >= 16000) ? 1.0 : 0.0;
+    }
 
     // 7a. Curva base redondeada a 0.5 dB (usa base_eq_gains validada si el perfil la declara)
     const hasCustomBaseEq = spk && Array.isArray(spk.base_eq_gains) && spk.base_eq_gains.length === ISO_BANDS_HZ.length;
@@ -645,9 +1215,11 @@
       return clamp(roundToHalfDb(combined), -12, 12);
     });
 
-    // 8. Efectos DSP seguros + Compensación de Posición Acústica (Boundary Gain) + Notch
+    // 8. Efectos DSP seguros + Boundary (bocinas) / Ajuste-Sello & Sibilancia (audífonos) + Notch
     const bassBoostPct = clamp(Number(opts.bassBoostPct) || 0, 0, 100);
-    const safeBassHz = Math.round(clamp(1.35 * fMin, 80, 160));
+    const safeBassHz = isHeadphone
+      ? Math.round(clamp(1.45 * fMin, 45, 115))
+      : Math.round(clamp(1.35 * fMin, 80, 160));
     const safeBassGainDb = roundToHalfDb((bassBoostPct / 100) * 6.0);
 
     const vocalClarityPct = clamp(Number(opts.vocalClarityPct) || 0, 0, 100);
@@ -668,19 +1240,43 @@
     const bassShelfDb = clamp(Number(opts.bassDb) || 0, -6, 6);
     const trebleShelfDb = clamp(Number(opts.trebleDb) || 0, -6, 6);
 
-    const placementKey = PLACEMENT_MODES[opts.placementMode] ? opts.placementMode : 'free';
+    const placementKey = (!isHeadphone && PLACEMENT_MODES[opts.placementMode]) ? opts.placementMode : 'free';
     const placementCfg = PLACEMENT_MODES[placementKey];
     const placementGainDb = placementCfg.gainDb;
     const placementFreqHz = placementKey === 'outdoor'
       ? Math.round(clamp(1.45 * fMin, Math.max(85, hpfHz), 240))
       : placementCfg.freqHz;
 
+    const fitKey = (isHeadphone && FIT_MODES[opts.fitMode]) ? opts.fitMode : 'sealed';
+    const fitCfg = FIT_MODES[fitKey];
+    const fitGainDb = fitCfg.gainDb;
+    const fitFreqHz = fitCfg.freqHz;
+    const fitSecGainDb = fitCfg.secondaryGainDb;
+    const fitSecFreqHz = fitCfg.secondaryFreqHz;
+
+    const sibDefault = Boolean(spk && spk.sibilanceGuardDefault) || isAntiFatigue;
+    const sibEnabled = opts.sibilanceGuardEnabled === undefined || opts.sibilanceGuardEnabled === null
+      ? sibDefault
+      : Boolean(opts.sibilanceGuardEnabled);
+    const rawSibHz = opts.sibilanceGuardHz !== undefined && opts.sibilanceGuardHz !== null
+      ? opts.sibilanceGuardHz
+      : (spk && spk.sibilanceGuardHz);
+    const sibHz = clamp(Number.isFinite(Number(rawSibHz)) && Number(rawSibHz) > 0 ? Number(rawSibHz) : 6800, 4500, 10000);
+    const defaultSibCut = sibEnabled ? -3.5 : 0.0;
+    const rawSibCut = opts.sibilanceCutDb !== undefined && opts.sibilanceCutDb !== null
+      ? Number(opts.sibilanceCutDb)
+      : defaultSibCut;
+    let sibCutDb = sibEnabled
+      ? clamp(Number.isFinite(rawSibCut) ? rawSibCut : defaultSibCut, -8.0, 0.0)
+      : 0.0;
+
     const cleanNotches = normalizeNotchFilters(opts.notchFilters, fMax);
 
     // Contribución combinada por banda
+    const minSafeFreq = Math.max(isHeadphone ? 40 : 60, hpfHz * 0.8);
     const effectBandOffsets = ISO_BANDS_HZ.map((freq) => {
       let delta = 0;
-      if (safeBassGainDb > 0 && freq >= Math.max(60, hpfHz * 0.8)) {
+      if (safeBassGainDb > 0 && freq >= minSafeFreq) {
         delta += safeBassGainDb * bellWeight(freq, safeBassHz, 0.55);
       }
       if (vocalClarityPct > 0) {
@@ -691,6 +1287,15 @@
         delta += evalShelfDb(freq, placementFreqHz, 0.7071, placementGainDb, 'low', DEFAULT_SAMPLE_RATE_HZ);
       } else if (placementKey === 'outdoor' && freq >= Math.max(70, hpfHz * 0.85)) {
         delta += placementGainDb * bellWeight(freq, placementFreqHz, 0.60);
+      }
+      if (isHeadphone && Math.abs(fitGainDb) >= 0.01) {
+        delta += evalShelfDb(freq, fitFreqHz, 0.7071, fitGainDb, 'low', DEFAULT_SAMPLE_RATE_HZ);
+      }
+      if (isHeadphone && Math.abs(fitSecGainDb) >= 0.01) {
+        delta += evalPeakingDb(freq, fitSecFreqHz, 1.2, fitSecGainDb, DEFAULT_SAMPLE_RATE_HZ);
+      }
+      if (sibEnabled && Math.abs(sibCutDb) >= 0.01) {
+        delta += evalPeakingDb(freq, sibHz, 2.6, sibCutDb, DEFAULT_SAMPLE_RATE_HZ);
       }
       for (const nf of cleanNotches) {
         delta += evalPeakingDb(freq, nf.fc, nf.q, nf.gainDb, DEFAULT_SAMPLE_RATE_HZ);
@@ -703,13 +1308,17 @@
     // 9. Pre-Ganancia segura anti-clipping
     let maxBandBoost = Math.max(0, ...finalGains);
     const outdoorBoostDb = placementKey === 'outdoor' ? placementGainDb : 0;
+    const fitPosLowDb = isHeadphone ? Math.max(0, fitGainDb) : 0;
+    const fitPosMidDb = isHeadphone ? Math.max(0, fitSecGainDb) : 0;
     if (
       safeBassGainDb > 0 ||
       vocalClarityBoostDb > 0 ||
       psychoBassHeadroomDb > 0 ||
       bassShelfDb > 0 ||
       trebleShelfDb > 0 ||
-      outdoorBoostDb > 0
+      outdoorBoostDb > 0 ||
+      fitPosLowDb > 0 ||
+      fitPosMidDb > 0
     ) {
       let nearestIdx = 0;
       let minBassDist = Infinity;
@@ -732,7 +1341,8 @@
         safeBassGainDb +
         Math.max(0, finalGains[nearestIdx] || 0) +
         Math.max(0, bassShelfDb) +
-        outdoorBoostDb;
+        outdoorBoostDb +
+        fitPosLowDb;
 
       const peakAtOutdoor = outdoorBoostDb > 0
         ? outdoorBoostDb + Math.max(0, finalGains[nearestOutdoorIdx] || 0) + Math.max(0, bassShelfDb)
@@ -741,8 +1351,8 @@
       const peakAtPsychoBass = psychoBassHeadroomDb > 0
         ? psychoBassHeadroomDb + Math.max(0, combinedGains[2] || 0, combinedGains[3] || 0)
         : 0;
-      const peakAtVocal = vocalClarityBoostDb + Math.max(0, finalGains[5] || 0, finalGains[6] || 0);
-      const peakAtShelfLow = Math.max(0, bassShelfDb) + Math.max(0, finalGains[1] || 0, finalGains[2] || 0);
+      const peakAtVocal = vocalClarityBoostDb + fitPosMidDb + Math.max(0, finalGains[5] || 0, finalGains[6] || 0);
+      const peakAtShelfLow = Math.max(0, bassShelfDb) + fitPosLowDb + Math.max(0, finalGains[0] || 0, finalGains[1] || 0, finalGains[2] || 0);
       const peakAtShelfHigh = Math.max(0, trebleShelfDb) + Math.max(0, finalGains[8] || 0, finalGains[9] || 0);
 
       maxBandBoost = Math.max(
@@ -757,18 +1367,30 @@
       );
     }
 
-    const preGainDb = -roundToHalfDb(maxBandBoost + 1.0);
+    const rawPreGain = -roundToHalfDb(maxBandBoost + 1.0);
+    const preGainDb = Math.abs(rawPreGain) < 1e-6 ? 0 : rawPreGain;
     const preGainLinear = Math.pow(10, preGainDb / 20);
 
     // 10. Parámetros del limitador protector y compresor suave
-    let limiterThresholdDb = -1.0;
-    if (pRms <= 10) {
-      limiterThresholdDb = -3.0;
-    } else if (pRms <= 40) {
-      limiterThresholdDb = -2.0;
-    }
-    if (isNightDialogue) {
-      limiterThresholdDb = Math.min(limiterThresholdDb, -3.0);
+    let limiterThresholdDb;
+    if (isHeadphone) {
+      limiterThresholdDb = -1.5;
+      if (fitCfg.limiterCeilingDb !== null && fitCfg.limiterCeilingDb !== undefined) {
+        limiterThresholdDb = Math.min(limiterThresholdDb, Number(fitCfg.limiterCeilingDb));
+      }
+      if (isNightDialogue || isAntiFatigue) {
+        limiterThresholdDb = Math.min(limiterThresholdDb, -2.5);
+      }
+    } else {
+      limiterThresholdDb = -1.0;
+      if (pRms <= 10) {
+        limiterThresholdDb = -3.0;
+      } else if (pRms <= 40) {
+        limiterThresholdDb = -2.0;
+      }
+      if (isNightDialogue) {
+        limiterThresholdDb = Math.min(limiterThresholdDb, -3.0);
+      }
     }
 
     const baseCompRatio = Number((1.0 + (safeLoudnessPct / 100) * 1.8).toFixed(2));
@@ -797,13 +1419,29 @@
       invertPolarity: opts.invertPolarity
     });
 
+    const cfDefault = Boolean(spk && spk.crossfeedDefault);
+    const cfRequested = opts.crossfeedEnabled === undefined || opts.crossfeedEnabled === null
+      ? cfDefault
+      : Boolean(opts.crossfeedEnabled);
+    const rawCfStrength = opts.crossfeedStrength !== undefined && opts.crossfeedStrength !== null
+      ? Number(opts.crossfeedStrength)
+      : 0.28;
+    const cfStrength = clamp(Number.isFinite(rawCfStrength) ? rawCfStrength : 0.28, 0.0, 0.45);
+    const cfEffective = (!routing.monoMode && (isHeadphone || opts.crossfeedEnabled === true))
+      ? Boolean(cfRequested && cfStrength > 0.01)
+      : false;
+    const cfDirectGain = cfEffective ? Number((1.0 / (1.0 + cfStrength)).toFixed(6)) : 1.0;
+    const cfCrossGain = cfEffective ? Number((cfStrength / (1.0 + cfStrength)).toFixed(6)) : 0.0;
+
     return {
+      deviceClass: resolvedDeviceClass,
       bandsHz: ISO_BANDS_HZ,
       qFactor: EQ_FILTER_Q,
       hpfHz,
       hpfQ: 0.707,
       baseGains,
       presetId: preset.id,
+      presetLabel: preset.fullLabel || preset.label,
       presetOffsets: preset.offsets,
       nightMode: isNightDialogue,
       finalGains,
@@ -817,9 +1455,33 @@
         freqHz: placementFreqHz,
         gainDb: placementGainDb
       },
+      fit: {
+        id: fitKey,
+        label: fitCfg.label,
+        shortLabel: fitCfg.shortLabel,
+        freqHz: fitFreqHz,
+        gainDb: isHeadphone ? fitGainDb : 0.0,
+        secondaryFreqHz: fitSecFreqHz,
+        secondaryGainDb: isHeadphone ? fitSecGainDb : 0.0
+      },
+      sibilanceGuard: {
+        enabled: sibEnabled,
+        freqHz: Number(sibHz.toFixed(1)),
+        gainDb: roundToHalfDb(sibCutDb),
+        q: 2.6
+      },
+      crossfeed: {
+        enabled: cfEffective,
+        requested: cfRequested,
+        strength: Number(cfStrength.toFixed(3)),
+        cutoffHz: CROSSFEED_CUTOFF_HZ,
+        directGain: cfDirectGain,
+        crossGain: cfCrossGain
+      },
       notchFilters: cleanNotches,
       monoRecommended,
       recommendedPlacement: String((spk && spk.recommendedPlacement) || 'free'),
+      recommendedFit: String((spk && (spk.recommendedFit || spk.recommended_fit)) || 'sealed'),
       routing,
       effects: {
         bassBoostPct,
@@ -859,6 +1521,10 @@
     const gains = (dsp && dsp.finalGains) || [];
     const fx = (dsp && dsp.effects) || {};
     const placement = (dsp && dsp.placement) || {};
+    const fit = (dsp && dsp.fit) || {};
+    const sib = (dsp && dsp.sibilanceGuard) || {};
+    const isHeadphone = (dsp && dsp.deviceClass) === 'headphone';
+    const minSafeBassFloor = isHeadphone ? 45 : 85;
     const notches = normalizeNotchFilters(dsp && dsp.notchFilters, sampleRate * 0.45);
     const out = [];
 
@@ -880,7 +1546,7 @@
       }
 
       if (fx.safeBassGainDb && Math.abs(fx.safeBassGainDb) > 0.01) {
-        const effectiveBassFc = Math.max(Number(fx.safeBassHz) || 135, 85, hpfOn && dsp ? dsp.hpfHz : 0);
+        const effectiveBassFc = Math.max(Number(fx.safeBassHz) || 135, minSafeBassFloor, hpfOn && dsp ? dsp.hpfHz : 0);
         db += evalPeakingDb(f, effectiveBassFc, 1.05, fx.safeBassGainDb, sampleRate);
       }
       if (fx.vocalClarityCutDb && Math.abs(fx.vocalClarityCutDb) > 0.01) {
@@ -902,6 +1568,16 @@
       } else if (placement.kind === 'safe_boost' && Math.abs(placement.gainDb || 0) >= 0.01) {
         const safeOutFc = Math.max(Number(placement.freqHz) || 180, 85, hpfOn && dsp ? dsp.hpfHz : 0);
         db += evalPeakingDb(f, safeOutFc, 1.05, placement.gainDb, sampleRate);
+      }
+
+      if (fit && Math.abs(Number(fit.gainDb) || 0) >= 0.01) {
+        db += evalShelfDb(f, Number(fit.freqHz) || 110, 0.7071, Number(fit.gainDb), 'low', sampleRate);
+      }
+      if (fit && Math.abs(Number(fit.secondaryGainDb) || 0) >= 0.01) {
+        db += evalPeakingDb(f, Number(fit.secondaryFreqHz) || 6000, 1.2, Number(fit.secondaryGainDb), sampleRate);
+      }
+      if (sib && sib.enabled && Math.abs(Number(sib.gainDb) || 0) >= 0.01) {
+        db += evalPeakingDb(f, Number(sib.freqHz) || 6800, Number(sib.q) || 2.6, Number(sib.gainDb), sampleRate);
       }
 
       for (const nf of notches) {
@@ -986,7 +1662,7 @@
   }
 
   /**
-   * Compara el perfil DSP activo (A) frente a un segundo perfil de bocina (B)
+   * Compara el perfil DSP activo (A) frente a un segundo perfil (B)
    * devolviendo diferencias exactas en HPF (Hz), Pre-Ganancia (dB) y diferencia tonal dominante.
    */
   function compareDspProfiles(activeSpeaker, activeDsp, compareSpeaker, options) {
@@ -996,7 +1672,8 @@
     const opts = options || {};
     const compareDsp = calculateDspProfile(compareSpeaker, {
       presetId: opts.presetId || activeDsp.presetId || 'flat_target',
-      placementMode: opts.placementMode || (activeDsp.placement && activeDsp.placement.id) || 'free'
+      placementMode: opts.placementMode || (activeDsp.placement && activeDsp.placement.id) || 'free',
+      fitMode: opts.fitMode || (activeDsp.fit && activeDsp.fit.id) || 'sealed'
     });
 
     const hpfDiffHz = Math.round(activeDsp.hpfHz - compareDsp.hpfHz);
@@ -1072,18 +1749,36 @@
   }
 
   /**
-   * Busca bocinas por modelo, marca o alias locales.
+   * Busca bocinas o audífonos por clase de dispositivo, categoría, modelo, marca o alias locales.
    */
-  function searchSpeakers(speakers, query) {
+  function searchSpeakers(speakers, query, options) {
+    const opts = options || {};
+    const list = Array.isArray(speakers) ? speakers : [];
+    const deviceClassFilter = opts.deviceClass || '';
+    const categoryFilter = opts.category || '';
     const cleanQuery = (query || '').trim().toLowerCase();
-    if (!cleanQuery) {
-      return speakers.slice();
-    }
-    return speakers.filter((spk) => {
+
+    return list.filter((spk) => {
+      if (deviceClassFilter && deviceClassFilter !== 'all') {
+        if (inferDeviceClass(spk) !== deviceClassFilter) {
+          return false;
+        }
+      }
+      if (categoryFilter && categoryFilter !== 'all') {
+        if (String(spk.category || '') !== categoryFilter) {
+          return false;
+        }
+      }
+      if (!cleanQuery) {
+        return true;
+      }
+      const specs = spk.specs || {};
       const haystack = [
         spk.model_name || '',
         spk.brand || '',
         spk.category || '',
+        specs.form_factor || '',
+        specs.driver_type || '',
         spk.claimed_pmpo_label || '',
         ...(Array.isArray(spk.model_aliases) ? spk.model_aliases : []),
         ...(Array.isArray(spk.bluetooth_keywords) ? spk.bluetooth_keywords : [])
@@ -1093,37 +1788,48 @@
   }
 
   /**
-   * Valida los datos ingresados manualmente antes de construir un perfil.
+   * Valida los datos ingresados manualmente (bocina o audífono) antes de construir un perfil.
    */
   function validateManualSpeakerInput(input) {
     const errors = [];
-    const modelName = (input.model_name || '').trim();
-    const brand = (input.brand || '').trim();
-    const fMin = Number(input.freq_min_hz);
-    const fMax = Number(input.freq_max_hz);
-    const pRms = Number(input.power_rms_watts);
-    const impedance = Number(input.impedance_ohms);
+    const data = input || {};
+    const isHeadphone = inferDeviceClass(data, data.deviceClass || data.device_class) === 'headphone';
+    const modelName = (data.model_name || '').trim();
+    const brand = (data.brand || '').trim();
+    const fMin = Number(data.freq_min_hz);
+    const fMax = Number(data.freq_max_hz);
+    const pRms = Number(data.power_rms_watts);
+    const impedance = Number(data.impedance_ohms);
+
+    const minFMin = isHeadphone ? 18 : 30;
+    const maxFMax = isHeadphone ? 40000 : 24000;
+    const minPower = isHeadphone ? 0.01 : 1;
+    const maxImpedance = isHeadphone ? 600 : 16;
 
     if (modelName.length < 3) {
-      errors.push('El nombre descriptivo de la bocina debe tener al menos 3 caracteres.');
+      errors.push(`El nombre descriptivo ${isHeadphone ? 'del audífono' : 'de la bocina'} debe tener al menos 3 caracteres.`);
     }
     if (brand.length < 2) {
       errors.push('La marca o etiqueta (ej. "Genérica") debe tener al menos 2 caracteres.');
     }
-    if (!Number.isFinite(fMin) || fMin < 30 || fMin > 300) {
-      errors.push('La frecuencia mínima debe estar entre 30 Hz y 300 Hz.');
+    if (!Number.isFinite(fMin) || fMin < minFMin || fMin > 300) {
+      errors.push(`La frecuencia mínima debe estar entre ${minFMin} Hz y 300 Hz.`);
     }
-    if (!Number.isFinite(fMax) || fMax < 8000 || fMax > 24000) {
-      errors.push('La frecuencia máxima debe estar entre 8000 Hz y 24000 Hz.');
+    if (!Number.isFinite(fMax) || fMax < 8000 || fMax > maxFMax) {
+      errors.push(`La frecuencia máxima debe estar entre 8000 Hz y ${maxFMax} Hz.`);
     }
     if (Number.isFinite(fMin) && Number.isFinite(fMax) && fMin >= fMax) {
       errors.push('La frecuencia mínima debe ser menor que la máxima.');
     }
-    if (!Number.isFinite(pRms) || pRms < 1 || pRms > 500) {
-      errors.push('La potencia RMS estimada/real debe estar entre 1 W y 500 W (nunca uses PMPO).');
+    if (!Number.isFinite(pRms) || pRms < minPower || pRms > 500) {
+      errors.push(
+        isHeadphone
+          ? 'La potencia de entrada debe estar entre 0.01 W (10 mW) y 500 W (nunca uses PMPO).'
+          : 'La potencia RMS estimada/real debe estar entre 1 W y 500 W (nunca uses PMPO).'
+      );
     }
-    if (!Number.isFinite(impedance) || impedance < 2 || impedance > 16) {
-      errors.push('La impedancia debe estar entre 2 y 16 ohmios.');
+    if (!Number.isFinite(impedance) || impedance < 2 || impedance > maxImpedance) {
+      errors.push(`La impedancia debe estar entre 2 y ${maxImpedance} ohmios.`);
     }
 
     return {
@@ -1133,48 +1839,67 @@
   }
 
   function toSlug(text) {
-    return (text || 'bocina-personalizada')
+    return (text || 'dispositivo-personalizado')
       .toLowerCase()
       .normalize('NFD')
       .replace(/[\u0300-\u036f]/g, '')
       .replace(/[^a-z0-9]+/g, '-')
       .replace(/^-+|-+$/g, '')
-      .slice(0, 60) || 'bocina-personalizada';
+      .slice(0, 60) || 'dispositivo-personalizado';
   }
 
   function buildSpeakerExportJson(speaker, dspMeta) {
-    const id = speaker.id && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(speaker.id)
-      ? speaker.id
-      : toSlug(speaker.model_name);
+    const spk = speaker || {};
+    const specs = spk.specs || {};
+    const devClass = inferDeviceClass(spk, spk.deviceClass);
+    const isHeadphone = devClass === 'headphone';
+    const id = spk.id && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(spk.id)
+      ? spk.id
+      : toSlug(spk.model_name);
 
     const payload = {
       id,
-      model_name: speaker.model_name,
-      brand: speaker.brand || 'Genérica',
-      category: speaker.category || 'compact_portable',
-      is_generic_category_profile: Boolean(speaker.is_generic_category_profile),
-      confidence_level: speaker.confidence_level || 'estimado',
-      data_source: speaker.data_source || 'Reporte comunitario desde Open Speaker EQ PWA',
-      claimed_pmpo_label: speaker.claimed_pmpo_label || null,
-      model_aliases: Array.isArray(speaker.model_aliases) ? speaker.model_aliases : [],
+      deviceClass: devClass,
+      model_name: spk.model_name,
+      brand: spk.brand || 'Genérica',
+      category: spk.category || (isHeadphone ? 'over_ear_closed' : 'compact_portable'),
+      is_generic_category_profile: Boolean(spk.is_generic_category_profile),
+      confidence_level: spk.confidence_level || 'estimado',
+      data_source: spk.data_source || 'Reporte comunitario desde Open Speaker EQ',
+      claimed_pmpo_label: isHeadphone ? null : (spk.claimed_pmpo_label || null),
+      model_aliases: Array.isArray(spk.model_aliases) ? spk.model_aliases : [],
       specs: {
-        freq_min_hz: Number(speaker.specs.freq_min_hz),
-        freq_max_hz: Number(speaker.specs.freq_max_hz),
-        impedance_ohms: Number(speaker.specs.impedance_ohms || 4),
-        power_rms_watts: Number(speaker.specs.power_rms_watts),
-        power_peak_watts: speaker.specs.power_peak_watts ? Number(speaker.specs.power_peak_watts) : null,
-        sensitivity_db: speaker.specs.sensitivity_db ? Number(speaker.specs.sensitivity_db) : null,
-        driver_type: speaker.specs.driver_type || 'full_range',
-        enclosure_type: speaker.specs.enclosure_type || 'passive_radiator_compact'
+        freq_min_hz: Number(specs.freq_min_hz),
+        freq_max_hz: Number(specs.freq_max_hz),
+        impedance_ohms: Number(specs.impedance_ohms || (isHeadphone ? 32 : 4)),
+        power_rms_watts: Number(specs.power_rms_watts),
+        power_peak_watts: specs.power_peak_watts ? Number(specs.power_peak_watts) : null,
+        sensitivity_db: specs.sensitivity_db ? Number(specs.sensitivity_db) : null,
+        driver_type: specs.driver_type || (isHeadphone ? 'dynamic_headphone' : 'full_range'),
+        enclosure_type: specs.enclosure_type || (isHeadphone ? 'closed_back_plastic' : 'passive_radiator_compact')
       },
-      connections: Array.isArray(speaker.connections) && speaker.connections.length > 0
-        ? speaker.connections
-        : ['bluetooth'],
-      recommendedPlacement: speaker.recommendedPlacement || 'free',
-      monoRecommended: Boolean(speaker.monoRecommended),
-      notchHintsHz: Array.isArray(speaker.notchHintsHz) ? speaker.notchHintsHz : [],
-      notes: speaker.notes || ''
+      connections: Array.isArray(spk.connections) && spk.connections.length > 0
+        ? spk.connections
+        : [isHeadphone ? 'aux' : 'bluetooth'],
+      monoRecommended: Boolean(spk.monoRecommended),
+      notchHintsHz: Array.isArray(spk.notchHintsHz) ? spk.notchHintsHz : [],
+      notes: spk.notes || ''
     };
+
+    if (specs.form_factor) {
+      payload.specs.form_factor = specs.form_factor;
+    }
+
+    if (isHeadphone) {
+      payload.recommendedFit = spk.recommendedFit || 'sealed';
+      payload.crossfeedDefault = spk.crossfeedDefault !== undefined ? Boolean(spk.crossfeedDefault) : true;
+      payload.sibilanceGuardDefault = Boolean(spk.sibilanceGuardDefault);
+      if (spk.sibilanceGuardHz) {
+        payload.sibilanceGuardHz = Number(spk.sibilanceGuardHz);
+      }
+    } else {
+      payload.recommendedPlacement = spk.recommendedPlacement || 'free';
+    }
 
     if (dspMeta) {
       payload.notes = [
@@ -1192,13 +1917,21 @@
     MONO_SUM_GAIN,
     MAX_NOTCH_FILTERS,
     DEFAULT_SAMPLE_RATE_HZ,
+    CROSSFEED_CUTOFF_HZ,
     ENCLOSURE_HPF_FACTOR,
     PLACEMENT_ORDER,
     PLACEMENT_MODES,
+    FIT_ORDER,
+    FIT_MODES,
     USE_PRESETS,
+    HEADPHONE_PRESET_ORDER,
+    HEADPHONE_PRESETS,
+    ALL_PRESETS,
     EMBEDDED_SPEAKERS,
     clamp,
     roundToHalfDb,
+    inferDeviceClass,
+    getPresetDefinition,
     normalizeNotchFilters,
     downmixStereoToMonoSample,
     computeChannelRouting,

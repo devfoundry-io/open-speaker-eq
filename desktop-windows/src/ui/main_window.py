@@ -46,9 +46,11 @@ from audio.device_manager import (
     com_thread_scope,
     compute_device_signature,
     is_autostart_enabled,
+    is_likely_headphone_device,
     list_input_devices,
     list_output_devices,
     log_audio,
+    open_windows_app_volume_settings,
     resolve_output_device,
     resolve_secondary_output_device,
     set_autostart_with_windows,
@@ -58,6 +60,11 @@ from audio.dsp_engine import NativeDspEngine, get_audio_engine_log_path
 from audio.dual_sync import DualSyncProfileStore
 from audio.session_isolator import emergency_unmute_all
 from core.eq_calculator import (
+    ALL_PRESETS,
+    FIT_MODES,
+    FIT_ORDER,
+    HEADPHONE_PRESETS,
+    HEADPHONE_PRESET_ORDER,
     ISO_BANDS_HZ,
     MAX_NOTCH_FILTERS,
     PLACEMENT_MODES,
@@ -68,6 +75,7 @@ from core.eq_calculator import (
     compare_dsp_profiles,
     compute_loudness_matched_linear,
     format_db,
+    get_preset_definition,
     normalize_notch_filters,
     parse_autoeq_and_project,
     round_to_half_db,
@@ -104,12 +112,32 @@ CATEGORY_LABELS = {
     "party_trolley": "Cabina de Fiesta",
     "soundbar": "Barra de Sonido",
     "bookshelf": "Monitor / Estantería",
+    "over_ear_closed": "Over-Ear Cerrado",
+    "on_ear_portable": "On-Ear Portátil",
+    "iem_wired": "In-Ear (IEM)",
+    "tws_in_ear": "TWS Inalámbrico",
+    "gaming_headset": "Diadema Gaming",
+    "open_ear_bone": "Open-Ear / Óseo",
 }
 
 DRIVER_LABELS = {
     "full_range": "Rango completo",
     "2_way_woofer_tweeter": "2 vías (Woofer + Tweeter)",
+    "dynamic_headphone": "Dinámico de audífono",
+    "iem_dynamic": "Dinámico IEM",
+    "hybrid_dd_ba": "Híbrido DD + BA",
+    "bone_conduction": "Conducción ósea",
 }
+
+HEADPHONE_ARCHETYPE_FILTERS: tuple[tuple[str, str], ...] = (
+    ("all", "Todos"),
+    ("over_ear_closed", "Over-Ear"),
+    ("on_ear_portable", "On-Ear"),
+    ("iem_wired", "IEM / Chi-Fi"),
+    ("tws_in_ear", "TWS"),
+    ("gaming_headset", "Gaming"),
+    ("open_ear_bone", "Open-Ear"),
+)
 
 
 def _format_freq_compact(hz: int) -> str:
@@ -136,12 +164,22 @@ class OpenSpeakerDesktopApp:
         self.device_profile_store = DeviceProfileStore(self.repo.app_dir)
         self.dual_sync_store = DualSyncProfileStore(self.repo.app_dir)
         self.settings: dict[str, Any] = self.repo.load_settings()
+        if str(self.settings.get("active_device_class") or "speaker") == "headphone":
+            init_id = str(self.settings.get("headphone_id") or "hp-over-ear-closed-generic")
+        else:
+            init_id = str(self.settings.get("speaker_id") or "")
+        self.settings.setdefault(
+            "speaker_preset_id",
+            str(self.settings.get("preset_id") if self.settings.get("preset_id") in USE_PRESETS else "flat_target"),
+        )
 
         self.filtered_speakers: list[dict[str, Any]] = []
         self.active_speaker: dict[str, Any] = self.repo.find_speaker_by_id(
-            self.settings.get("speaker_id", ""),
+            init_id,
             self.settings.get("custom_speakers"),
         )
+        self.settings["active_device_class"] = self.repo.get_device_class(self.active_speaker)
+        self._hp_category_filter: str = "all"
         self.current_dsp: dict[str, Any] | None = None
 
         self._output_devices: list[AudioDeviceInfo] = []
@@ -173,7 +211,9 @@ class OpenSpeakerDesktopApp:
 
         self.band_sliders: list[ModernSlider] = []
         self.band_db_labels: list[Any] = []
+        self.preset_slots: list[RoundedButton] = []
         self.preset_buttons: dict[str, RoundedButton] = {}
+        self.hp_filter_buttons: dict[str, RoundedButton] = {}
         self._left_tabs: dict[str, Any] = {}
 
         self._build_layout()
@@ -181,6 +221,7 @@ class OpenSpeakerDesktopApp:
         self._bind_visibility_lifecycle()
 
         self._populate_speaker_list()
+        self._sync_preset_grid_for_class()
         self._populate_compare_combo()
         self._populate_saved_profiles()
         self._populate_dual_b_selectors()
@@ -483,13 +524,14 @@ class OpenSpeakerDesktopApp:
 
         hdr = tk.Frame(body, bg=COLORS["bg_card"])
         hdr.pack(fill="x", pady=(0, 8))
-        tk.Label(
+        self.device_card_title_lbl = tk.Label(
             hdr,
             text="Selección de Bocina",
             bg=COLORS["bg_card"],
             fg=COLORS["text_primary"],
             font=FONTS["h2"],
-        ).pack(side="left")
+        )
+        self.device_card_title_lbl.pack(side="left")
 
         RoundedButton(
             hdr,
@@ -518,6 +560,45 @@ class OpenSpeakerDesktopApp:
             parent_bg=COLORS["bg_card"],
         )
         self.conf_badge.pack(side="right")
+
+        self.device_class_seg = SegmentedControl(
+            body,
+            options=[("speaker", "Bocinas"), ("headphone", "Audífonos")],
+            selected_key=str(self.settings.get("active_device_class") or "speaker"),
+            command=self._on_device_class_changed,
+            height=28,
+            radius=9,
+            active_bg=COLORS["accent_cyan"],
+            parent_bg=COLORS["bg_card"],
+        )
+        self.device_class_seg.pack(fill="x", pady=(0, 7))
+
+        self.hp_filter_frame = tk.Frame(body, bg=COLORS["bg_card"])
+        hp_r1 = tk.Frame(self.hp_filter_frame, bg=COLORS["bg_card"])
+        hp_r1.pack(fill="x", pady=(0, 3))
+        hp_r2 = tk.Frame(self.hp_filter_frame, bg=COLORS["bg_card"])
+        hp_r2.pack(fill="x")
+        for idx, (fkey, flabel) in enumerate(HEADPHONE_ARCHETYPE_FILTERS):
+            row_target = hp_r1 if idx < 4 else hp_r2
+            btn = RoundedButton(
+                row_target,
+                text=flabel,
+                command=lambda k=fkey: self._on_hp_filter_changed(k),
+                radius=7,
+                height=22,
+                width=68,
+                font=FONTS["micro_bold"],
+                bg_normal=COLORS["bg_control"],
+                bg_hover=COLORS["bg_control_hover"],
+                bg_active=COLORS["accent_cyan"],
+                fg_normal=COLORS["text_secondary"],
+                fg_active=COLORS["bg_app"],
+                border_color=COLORS["border_subtle"],
+                parent_bg=COLORS["bg_card"],
+            )
+            btn.pack(side="left", fill="x", expand=True, padx=(0 if idx in (0, 4) else 3, 0))
+            btn.set_selected(fkey == self._hp_category_filter)
+            self.hp_filter_buttons[fkey] = btn
 
         self.search_box = RoundedEntryBox(
             body,
@@ -638,8 +719,9 @@ class OpenSpeakerDesktopApp:
 
         info_box.body.bind("<Configure>", _sync_info_wrap)
 
-        # Posición Acústica (Boundary Gain)
-        pl_hdr = tk.Frame(body, bg=COLORS["bg_card"])
+        # Posición Acústica (Boundary Gain para Bocinas)
+        self.placement_box = tk.Frame(body, bg=COLORS["bg_card"])
+        pl_hdr = tk.Frame(self.placement_box, bg=COLORS["bg_card"])
         pl_hdr.pack(fill="x", pady=(0, 4))
         tk.Label(
             pl_hdr,
@@ -658,7 +740,7 @@ class OpenSpeakerDesktopApp:
         self.placement_hint_lbl.pack(side="right")
 
         self.placement_seg = SegmentedControl(
-            body,
+            self.placement_box,
             options=[(pid, PLACEMENT_MODES[pid]["short_label"]) for pid in PLACEMENT_ORDER],
             selected_key=str(self.settings.get("placement_mode", "free")),
             command=self._on_placement_changed,
@@ -667,6 +749,76 @@ class OpenSpeakerDesktopApp:
             parent_bg=COLORS["bg_card"],
         )
         self.placement_seg.pack(fill="x")
+
+        # Controles específicos para Audífonos (Ajuste/Sello + Crossfeed + Anti-Sibilancia)
+        self.headphone_ctrl_box = tk.Frame(body, bg=COLORS["bg_card"])
+        fit_hdr = tk.Frame(self.headphone_ctrl_box, bg=COLORS["bg_card"])
+        fit_hdr.pack(fill="x", pady=(0, 4))
+        tk.Label(
+            fit_hdr,
+            text="Ajuste / Sello:",
+            bg=COLORS["bg_card"],
+            fg=COLORS["text_secondary"],
+            font=get_font("small_bold"),
+        ).pack(side="left")
+        self.fit_hint_lbl = tk.Label(
+            fit_hdr,
+            text="",
+            bg=COLORS["bg_card"],
+            fg=COLORS["accent_cyan"],
+            font=FONTS["mono_micro"],
+        )
+        self.fit_hint_lbl.pack(side="right")
+
+        self.fit_seg = SegmentedControl(
+            self.headphone_ctrl_box,
+            options=[(fid, FIT_MODES[fid]["short_label"]) for fid in FIT_ORDER],
+            selected_key=str(self.settings.get("fit_mode", "sealed")),
+            command=self._on_fit_changed,
+            height=29,
+            radius=9,
+            parent_bg=COLORS["bg_card"],
+        )
+        self.fit_seg.pack(fill="x", pady=(0, 6))
+
+        cf_row = tk.Frame(self.headphone_ctrl_box, bg=COLORS["bg_card"])
+        cf_row.pack(fill="x", pady=(0, 4))
+        self.crossfeed_toggle = RoundedToggle(
+            cf_row,
+            value=bool(self.settings.get("crossfeed_enabled", True)),
+            on_color=COLORS["accent_cyan"],
+            command=self._on_crossfeed_toggled,
+            parent_bg=COLORS["bg_card"],
+        )
+        self.crossfeed_toggle.pack(side="left")
+        tk.Label(
+            cf_row,
+            text="Crossfeed Natural (<700 Hz, anti-fatiga)",
+            bg=COLORS["bg_card"],
+            fg=COLORS["text_secondary"],
+            font=FONTS["small"],
+        ).pack(side="left", padx=(6, 0))
+
+        sib_row = tk.Frame(self.headphone_ctrl_box, bg=COLORS["bg_card"])
+        sib_row.pack(fill="x")
+        self.sibilance_toggle = RoundedToggle(
+            sib_row,
+            value=bool(self.settings.get("sibilance_guard_enabled", False)),
+            on_color=COLORS["accent_purple"],
+            command=self._on_sibilance_toggled,
+            parent_bg=COLORS["bg_card"],
+        )
+        self.sibilance_toggle.pack(side="left")
+        self.sibilance_lbl = tk.Label(
+            sib_row,
+            text="Guardia Anti-Sibilancia (6.5–8 kHz)",
+            bg=COLORS["bg_card"],
+            fg=COLORS["text_secondary"],
+            font=FONTS["small"],
+        )
+        self.sibilance_lbl.pack(side="left", padx=(6, 0))
+
+        self._sync_device_class_containers()
 
     # ------------------------------------------------------------------
     # Columna Izquierda: Tarjeta 2 (Presets + Comparador A/B/C Igualado en Volumen)
@@ -725,6 +877,7 @@ class OpenSpeakerDesktopApp:
                 parent_bg=COLORS["bg_card"],
             )
             btn.grid(row=idx // 3, column=idx % 3, sticky="ew", padx=3, pady=3)
+            self.preset_slots.append(btn)
             self.preset_buttons[pid] = btn
 
         # Comparador A/B/C con igualación RMS perceptual
@@ -1022,6 +1175,84 @@ class OpenSpeakerDesktopApp:
             font=FONTS["small"],
             parent_bg=COLORS["bg_card"],
         ).grid(row=1, column=1, sticky="ew", padx=(3, 0))
+
+        browser_card = RoundedCard(
+            body,
+            radius=11,
+            fill=COLORS["bg_control"],
+            border_color=COLORS["border_subtle"],
+            parent_bg=COLORS["bg_card"],
+            padding=(9, 7),
+            auto_height=True,
+        )
+        browser_card.pack(fill="x", pady=(7, 0))
+        b_hdr = tk.Frame(browser_card.body, bg=COLORS["bg_control"])
+        b_hdr.pack(fill="x", pady=(0, 3))
+        tk.Label(
+            b_hdr,
+            text="Navegadores y Audio Web:",
+            bg=COLORS["bg_control"],
+            fg=COLORS["text_primary"],
+            font=get_font("small_bold"),
+        ).pack(side="left")
+        self.browser_diag_badge = RoundedPillBadge(
+            b_hdr,
+            text="SIN NAVEGADOR",
+            bg_pill=COLORS["bg_input"],
+            fg_pill=COLORS["text_muted"],
+            border_color=COLORS["border_subtle"],
+            radius=9,
+            height=20,
+            min_width=98,
+            font=FONTS["mono_micro"],
+            parent_bg=COLORS["bg_control"],
+        )
+        self.browser_diag_badge.pack(side="right")
+
+        self.browser_diag_lbl = tk.Label(
+            browser_card.body,
+            text="Detectando sesiones de Chrome, Edge, Firefox, Brave u Opera...",
+            bg=COLORS["bg_control"],
+            fg=COLORS["text_muted"],
+            font=FONTS["small"],
+            anchor="w",
+            justify="left",
+            wraplength=300,
+        )
+        self.browser_diag_lbl.pack(fill="x", pady=(0, 5))
+        browser_card.body.bind(
+            "<Configure>",
+            lambda ev: self.browser_diag_lbl.configure(wraplength=max(210, int(ev.width) - 8)),
+        )
+
+        b_btns = tk.Frame(browser_card.body, bg=COLORS["bg_control"])
+        b_btns.pack(fill="x")
+        b_btns.columnconfigure(0, weight=1, uniform="br_btns")
+        b_btns.columnconfigure(1, weight=1, uniform="br_btns")
+        RoundedButton(
+            b_btns,
+            text="Sincronizar Navegador",
+            command=self._sync_browser_audio_endpoint,
+            radius=8,
+            height=24,
+            font=FONTS["micro_bold"],
+            bg_normal=COLORS["accent_cyan_bg"],
+            fg_normal=COLORS["accent_cyan"],
+            border_color="#1A4463",
+            parent_bg=COLORS["bg_control"],
+        ).grid(row=0, column=0, sticky="ew", padx=(0, 3))
+        RoundedButton(
+            b_btns,
+            text="Volumen por App (Win)",
+            command=self._open_win_app_volume,
+            radius=8,
+            height=24,
+            font=FONTS["micro_bold"],
+            bg_normal=COLORS["bg_input"],
+            fg_normal=COLORS["text_secondary"],
+            border_color=COLORS["border_subtle"],
+            parent_bg=COLORS["bg_control"],
+        ).grid(row=0, column=1, sticky="ew", padx=(3, 0))
 
         prefs = tk.Frame(body, bg=COLORS["bg_card"])
         prefs.pack(fill="x", pady=(7, 0))
@@ -1577,6 +1808,19 @@ class OpenSpeakerDesktopApp:
         metrics = tk.Frame(hdr, bg=COLORS["bg_card"])
         metrics.pack(side="right")
 
+        self.metric_delta_badge = RoundedPillBadge(
+            metrics,
+            text="EQ Δ: en espera",
+            bg_pill=COLORS["bg_control"],
+            fg_pill=COLORS["text_muted"],
+            border_color=COLORS["border_subtle"],
+            radius=11,
+            height=26,
+            min_width=126,
+            parent_bg=COLORS["bg_card"],
+        )
+        self.metric_delta_badge.pack(side="right", padx=(6, 0))
+
         self.metric_peak_badge = RoundedPillBadge(
             metrics,
             text="Pico Máx: +0.0 dB",
@@ -2062,6 +2306,14 @@ class OpenSpeakerDesktopApp:
     def _apply_saved_device_profile(self, device_name: str) -> None:
         prof = self.device_profile_store.get_profile(device_name)
         if not prof:
+            if (
+                is_likely_headphone_device(device_name)
+                and self.settings.get("active_device_class") != "headphone"
+            ):
+                self._on_device_class_changed("headphone")
+                self.diag_feedback_lbl.configure(
+                    text=f"Modo Audífonos sugerido automáticamente para {device_name}"
+                )
             return
         self._updating_ui = True
         try:
@@ -2069,12 +2321,32 @@ class OpenSpeakerDesktopApp:
                 str(prof.get("speaker_id") or self.active_speaker["id"]),
                 self.settings.get("custom_speakers"),
             )
-            self.settings["speaker_id"] = self.active_speaker["id"]
+            dev_cls = str(
+                prof.get("device_class") or self.repo.get_device_class(self.active_speaker)
+            )
+            self.settings["active_device_class"] = (
+                "headphone" if dev_cls == "headphone" else "speaker"
+            )
+            if self.settings["active_device_class"] == "headphone":
+                self.settings["headphone_id"] = self.active_speaker["id"]
+                self.settings["headphone_preset_id"] = prof.get("preset_id") or "harman_smooth"
+            else:
+                self.settings["speaker_id"] = self.active_speaker["id"]
+                self.settings["speaker_preset_id"] = prof.get("preset_id") or "flat_target"
             self.settings["preset_id"] = prof.get("preset_id") or "flat_target"
             self.settings["placement_mode"] = prof.get("placement_mode") or "free"
+            if prof.get("fit_mode") in FIT_MODES:
+                self.settings["fit_mode"] = str(prof["fit_mode"])
+            if "crossfeed_enabled" in prof:
+                self.settings["crossfeed_enabled"] = bool(prof["crossfeed_enabled"])
+            if "sibilance_guard_enabled" in prof:
+                self.settings["sibilance_guard_enabled"] = bool(prof["sibilance_guard_enabled"])
+            if prof.get("sibilance_guard_hz") is not None:
+                self.settings["sibilance_guard_hz"] = float(prof["sibilance_guard_hz"])
             self.settings["mono_mode"] = bool(prof.get("mono_mode", False))
             self.settings["user_offsets_db"] = list(prof.get("user_offsets_db") or [0.0] * 10)[:10]
             self.settings["notch_filters"] = normalize_notch_filters(prof.get("notch_filters"))
+            self._sync_preset_grid_for_class()
             self._sync_ui_widgets_from_settings()
             self._populate_speaker_list()
         finally:
@@ -2088,12 +2360,18 @@ class OpenSpeakerDesktopApp:
         dev_name = str(self.settings.get("output_device_name") or "").strip()
         if not dev_name:
             return
+        dev_cls = self.repo.get_device_class(self.active_speaker)
         self.device_profile_store.save_profile(
             dev_name,
             {
+                "device_class": dev_cls,
                 "speaker_id": self.active_speaker["id"],
                 "preset_id": self.settings.get("preset_id", "flat_target"),
                 "placement_mode": self.settings.get("placement_mode", "free"),
+                "fit_mode": self.settings.get("fit_mode", "sealed"),
+                "crossfeed_enabled": bool(self.settings.get("crossfeed_enabled", True)),
+                "sibilance_guard_enabled": bool(self.settings.get("sibilance_guard_enabled", False)),
+                "sibilance_guard_hz": float(self.settings.get("sibilance_guard_hz", 6800.0)),
                 "mono_mode": bool(self.settings.get("mono_mode", False)),
                 "user_offsets_db": list(self.settings.get("user_offsets_db") or [0.0] * 10),
                 "notch_filters": list(self.settings.get("notch_filters") or []),
@@ -2105,6 +2383,17 @@ class OpenSpeakerDesktopApp:
         if enabled:
             self._persist_current_device_profile()
         self._schedule_settings_save()
+
+    def _sync_browser_audio_endpoint(self) -> None:
+        ok, msg = self.audio_engine.sync_capture_to_browser_endpoint()
+        if ok:
+            self._refresh_audio_devices(restart_engine=False)
+            self._schedule_settings_save()
+        self.diag_feedback_lbl.configure(text=msg)
+
+    def _open_win_app_volume(self) -> None:
+        ok, msg = open_windows_app_volume_settings()
+        self.diag_feedback_lbl.configure(text=msg)
 
     def _on_input_device_selected(self, _event: Any) -> None:
         chosen_label = self.input_device_var.get()
@@ -2145,6 +2434,8 @@ class OpenSpeakerDesktopApp:
     def _run_speaker_pink_noise_test(self) -> None:
         if getattr(self.test_speaker_btn, "disabled", False):
             return
+        is_hp = self.repo.get_device_class(self.active_speaker) == "headphone"
+        idle_lbl = "Probar Audífono (Ruido Rosa 3 s)" if is_hp else "Probar Bocina (Ruido Rosa 3 s)"
         self.test_speaker_btn.set_disabled(True)
         self.test_speaker_btn.set_text("Reproduciendo ruido rosa...")
         self.diag_feedback_lbl.configure(
@@ -2155,8 +2446,11 @@ class OpenSpeakerDesktopApp:
             def _ui_restore() -> None:
                 if self._closing:
                     return
+                is_hp_now = self.repo.get_device_class(self.active_speaker) == "headphone"
                 self.test_speaker_btn.set_disabled(False)
-                self.test_speaker_btn.set_text("Probar Bocina (Ruido Rosa 3 s)")
+                self.test_speaker_btn.set_text(
+                    "Probar Audífono (Ruido Rosa 3 s)" if is_hp_now else "Probar Bocina (Ruido Rosa 3 s)"
+                )
                 self.diag_feedback_lbl.configure(text=msg)
 
             try:
@@ -2167,7 +2461,7 @@ class OpenSpeakerDesktopApp:
         started = self.audio_engine.play_pink_noise_test(duration_sec=3.0, on_finish=_on_done)
         if not started:
             self.test_speaker_btn.set_disabled(False)
-            self.test_speaker_btn.set_text("Probar Bocina (Ruido Rosa 3 s)")
+            self.test_speaker_btn.set_text(idle_lbl)
 
     # ------------------------------------------------------------------
     # Salida Dual Sincronizada (Bocina A + Bocina B)
@@ -2524,9 +2818,15 @@ class OpenSpeakerDesktopApp:
     # ------------------------------------------------------------------
     def _capture_current_ab_slot_state(self) -> dict[str, Any]:
         return {
+            "active_device_class": self.repo.get_device_class(self.active_speaker),
             "speaker_id": self.active_speaker["id"],
             "preset_id": str(self.settings.get("preset_id") or "flat_target"),
             "placement_mode": str(self.settings.get("placement_mode") or "free"),
+            "fit_mode": str(self.settings.get("fit_mode") or "sealed"),
+            "crossfeed_enabled": bool(self.settings.get("crossfeed_enabled", True)),
+            "crossfeed_strength": float(self.settings.get("crossfeed_strength", 0.28)),
+            "sibilance_guard_enabled": bool(self.settings.get("sibilance_guard_enabled", False)),
+            "sibilance_guard_hz": float(self.settings.get("sibilance_guard_hz", 6800.0)),
             "user_offsets_db": list(self.settings.get("user_offsets_db") or [0.0] * 10),
             "notch_filters": copy.deepcopy(self.settings.get("notch_filters") or []),
             "bass_boost_pct": int(self.settings.get("bass_boost_pct", 0)),
@@ -2569,10 +2869,20 @@ class OpenSpeakerDesktopApp:
                     str(stored.get("speaker_id") or self.active_speaker["id"]),
                     self.settings.get("custom_speakers"),
                 )
-                self.settings["speaker_id"] = self.active_speaker["id"]
+                dev_cls = self.repo.get_device_class(self.active_speaker)
+                self.settings["active_device_class"] = dev_cls
+                if dev_cls == "headphone":
+                    self.settings["headphone_id"] = self.active_speaker["id"]
+                else:
+                    self.settings["speaker_id"] = self.active_speaker["id"]
                 for k in (
                     "preset_id",
                     "placement_mode",
+                    "fit_mode",
+                    "crossfeed_enabled",
+                    "crossfeed_strength",
+                    "sibilance_guard_enabled",
+                    "sibilance_guard_hz",
                     "user_offsets_db",
                     "notch_filters",
                     "bass_boost_pct",
@@ -2590,6 +2900,7 @@ class OpenSpeakerDesktopApp:
                 ):
                     if k in stored:
                         self.settings[k] = copy.deepcopy(stored[k])
+                self._sync_preset_grid_for_class()
                 self._sync_ui_widgets_from_settings()
                 self._populate_speaker_list()
             finally:
@@ -2612,7 +2923,10 @@ class OpenSpeakerDesktopApp:
         for key in ("A", "B"):
             cfg = slots_raw.get(key)
             if isinstance(cfg, dict):
-                spk = self.repo.find_speaker_by_id(str(cfg.get("speaker_id") or self.active_speaker["id"]), self.settings.get("custom_speakers"))
+                spk = self.repo.find_speaker_by_id(
+                    str(cfg.get("speaker_id") or self.active_speaker["id"]),
+                    self.settings.get("custom_speakers"),
+                )
                 dsp_slot = calculate_dsp_profile(
                     spk,
                     preset_id=str(cfg.get("preset_id") or "flat_target"),
@@ -2624,6 +2938,11 @@ class OpenSpeakerDesktopApp:
                     treble_db=float(cfg.get("treble_db", 0.0)),
                     placement_mode=str(cfg.get("placement_mode") or "free"),
                     notch_filters=cfg.get("notch_filters"),
+                    fit_mode=str(cfg.get("fit_mode") or "sealed"),
+                    crossfeed_enabled=bool(cfg.get("crossfeed_enabled", False)),
+                    crossfeed_strength=float(cfg.get("crossfeed_strength", 0.28)),
+                    sibilance_guard_enabled=bool(cfg.get("sibilance_guard_enabled", False)),
+                    sibilance_guard_hz=float(cfg.get("sibilance_guard_hz", 6800.0)),
                 )
                 eval_slots[key] = {
                     "dsp": dsp_slot,
@@ -2741,6 +3060,68 @@ class OpenSpeakerDesktopApp:
                 else:
                     self.diag_feedback_lbl.configure(text=str(tel.get("message") or ""))
 
+                # Verificación real de cambio EQ en muestras DSP (eq_delta_db)
+                eq_delta_db = float(tel.get("eq_delta_db") or 0.0)
+                eq_verified = bool(tel.get("eq_processing_verified"))
+                has_signal = bool(tel.get("has_signal"))
+                if bypassed or state == "bypass":
+                    self.metric_delta_badge.set_badge(
+                        "EQ Δ: BYPASS",
+                        bg_pill=COLORS["accent_amber_bg"],
+                        fg_pill=COLORS["accent_amber_text"],
+                        border_color="#4B3410",
+                    )
+                elif eq_verified and eq_delta_db >= 0.05:
+                    self.metric_delta_badge.set_badge(
+                        f"EQ ACTIVO Δ {eq_delta_db:.1f} dB",
+                        bg_pill=COLORS["accent_green_bg"],
+                        fg_pill=COLORS["accent_green_text"],
+                        border_color="#14492E",
+                    )
+                elif has_signal:
+                    self.metric_delta_badge.set_badge(
+                        f"EQ Δ {eq_delta_db:.1f} dB (plano)",
+                        bg_pill=COLORS["accent_cyan_bg"],
+                        fg_pill=COLORS["accent_cyan"],
+                        border_color="#1A4463",
+                    )
+                else:
+                    self.metric_delta_badge.set_badge(
+                        "EQ Δ: en espera",
+                        bg_pill=COLORS["bg_control"],
+                        fg_pill=COLORS["text_muted"],
+                        border_color=COLORS["border_subtle"],
+                    )
+
+                # Diagnóstico de sesiones de navegadores web (pycaw)
+                b_diag = tel.get("browser_diagnostics") or {}
+                b_status = str(b_diag.get("status") or "idle")
+                b_summary = str(b_diag.get("summary") or "Sin navegador activo")
+                b_detail = str(b_diag.get("detail") or "")
+                if b_status == "ok":
+                    self.browser_diag_badge.set_badge(
+                        "NAVEGADOR OK",
+                        bg_pill=COLORS["accent_green_bg"],
+                        fg_pill=COLORS["accent_green_text"],
+                        border_color="#14492E",
+                    )
+                elif b_status in ("mismatch", "same_endpoint_loop", "virtual_cable_recommended"):
+                    self.browser_diag_badge.set_badge(
+                        "REVISAR WEB",
+                        bg_pill=COLORS["accent_amber_bg"],
+                        fg_pill=COLORS["accent_amber_text"],
+                        border_color="#4B3410",
+                    )
+                else:
+                    self.browser_diag_badge.set_badge(
+                        "SIN NAVEGADOR",
+                        bg_pill=COLORS["bg_input"],
+                        fg_pill=COLORS["text_muted"],
+                        border_color=COLORS["border_subtle"],
+                    )
+                diag_txt = b_detail or b_summary
+                self.browser_diag_lbl.configure(text=diag_txt)
+
                 # Telemetría Dual A+B
                 if tel.get("dual_degraded"):
                     self.dual_state_badge.set_badge("DEGRADADO", bg_pill=COLORS["accent_amber_bg"], fg_pill=COLORS["accent_amber_text"])
@@ -2836,9 +3217,56 @@ class OpenSpeakerDesktopApp:
     # ------------------------------------------------------------------
     # Catálogo, Agregar Bocina Personalizada, Notch y Cálculo DSP
     # ------------------------------------------------------------------
+    def _sync_device_class_containers(self) -> None:
+        is_hp = str(self.settings.get("active_device_class") or "speaker") == "headphone"
+        if hasattr(self, "device_card_title_lbl"):
+            self.device_card_title_lbl.configure(
+                text="Selección de Audífono" if is_hp else "Selección de Bocina"
+            )
+        if hasattr(self, "hp_filter_frame") and hasattr(self, "search_box"):
+            if is_hp:
+                if not self.hp_filter_frame.winfo_manager():
+                    self.hp_filter_frame.pack(fill="x", pady=(0, 6), before=self.search_box)
+            elif self.hp_filter_frame.winfo_manager():
+                self.hp_filter_frame.pack_forget()
+        if hasattr(self, "placement_box") and hasattr(self, "headphone_ctrl_box"):
+            if is_hp:
+                if self.placement_box.winfo_manager():
+                    self.placement_box.pack_forget()
+                if not self.headphone_ctrl_box.winfo_manager():
+                    self.headphone_ctrl_box.pack(fill="x")
+            else:
+                if self.headphone_ctrl_box.winfo_manager():
+                    self.headphone_ctrl_box.pack_forget()
+                if not self.placement_box.winfo_manager():
+                    self.placement_box.pack(fill="x")
+
+    def _sync_preset_grid_for_class(self) -> None:
+        if not self.preset_slots:
+            return
+        is_hp = str(self.settings.get("active_device_class") or "speaker") == "headphone"
+        order = HEADPHONE_PRESET_ORDER if is_hp else PRESET_ORDER
+        new_map: dict[str, RoundedButton] = {}
+        for btn, pid in zip(self.preset_slots, order):
+            info = ALL_PRESETS[pid]
+            btn.set_text(info["label"])
+            btn.command = lambda p=pid: self.select_preset(p)
+            new_map[pid] = btn
+        self.preset_buttons = new_map
+
     def _populate_speaker_list(self) -> None:
         query = self.search_var.get()
-        self.filtered_speakers = self.repo.search_speakers(query, self.settings.get("custom_speakers"))
+        dev_cls = str(self.settings.get("active_device_class") or "speaker")
+        items = self.repo.search_speakers(
+            query,
+            self.settings.get("custom_speakers"),
+            device_class=dev_cls,
+        )
+        if dev_cls == "headphone" and self._hp_category_filter != "all":
+            items = [
+                s for s in items if str(s.get("category") or "") == self._hp_category_filter
+            ]
+        self.filtered_speakers = items
         self.speaker_listbox.delete(0, "end")
         if not self.filtered_speakers:
             self.speaker_listbox.insert("end", "Sin coincidencias en el catálogo")
@@ -2869,10 +3297,15 @@ class OpenSpeakerDesktopApp:
         self.saved_profiles_combo.set(names[0] if names else "")
 
     def _show_add_speaker_dialog(self) -> None:
+        is_hp = str(self.settings.get("active_device_class") or "speaker") == "headphone"
         dlg = tk.Toplevel(self.root)
-        dlg.title("Agregar Bocina Personalizada — OpenSpeaker EQ")
+        dlg.title(
+            "Agregar Audífono Personalizado — OpenSpeaker EQ"
+            if is_hp
+            else "Agregar Bocina Personalizada — OpenSpeaker EQ"
+        )
         dlg.configure(bg=COLORS["bg_app"])
-        dlg.geometry("460x430")
+        dlg.geometry("470x475" if is_hp else "460x430")
         dlg.resizable(False, False)
         dlg.transient(self.root)
         dlg.grab_set()
@@ -2881,68 +3314,112 @@ class OpenSpeakerDesktopApp:
         body = tk.Frame(dlg, bg=COLORS["bg_app"], padx=18, pady=16)
         body.pack(fill="both", expand=True)
 
-        tk.Label(body, text="Agregar Bocina Personalizada", bg=COLORS["bg_app"], fg=COLORS["text_primary"], font=FONTS["header"]).pack(anchor="w", pady=(0, 10))
+        tk.Label(
+            body,
+            text="Agregar Audífono Personalizado" if is_hp else "Agregar Bocina Personalizada",
+            bg=COLORS["bg_app"],
+            fg=COLORS["text_primary"],
+            font=FONTS["header"],
+        ).pack(anchor="w", pady=(0, 10))
 
         name_var = tk.StringVar()
-        brand_var = tk.StringVar(value="Personalizada")
-        fmin_var = tk.StringVar(value="90")
-        fmax_var = tk.StringVar(value="16000")
-        rms_var = tk.StringVar(value="10")
-        driver_var = tk.StringVar(value="full_range")
-        enclosure_var = tk.StringVar(value="passive_radiator_compact")
+        brand_var = tk.StringVar(value="Genérico Personalizado" if is_hp else "Personalizada")
+        fmin_var = tk.StringVar(value="20" if is_hp else "90")
+        fmax_var = tk.StringVar(value="20000" if is_hp else "16000")
+        rms_var = tk.StringVar(value="0.03" if is_hp else "10")
+        cat_var = tk.StringVar(value="over_ear_closed" if is_hp else "compact_portable")
+        driver_var = tk.StringVar(value="dynamic_headphone" if is_hp else "full_range")
+        enclosure_var = tk.StringVar(
+            value="closed_back_plastic" if is_hp else "passive_radiator_compact"
+        )
         mono_var = tk.BooleanVar(value=False)
 
-        for label_txt, var in (
+        fields = (
             ("Nombre del modelo:", name_var),
             ("Marca / Etiqueta:", brand_var),
-            ("Frecuencia mínima fMin (Hz, 30–300):", fmin_var),
+            ("Frecuencia mínima fMin (Hz, 18–200):" if is_hp else "Frecuencia mínima fMin (Hz, 30–300):", fmin_var),
             ("Frecuencia máxima fMax (Hz, 8000–22000):", fmax_var),
-            ("Potencia RMS real (W, nunca PMPO):", rms_var),
-        ):
+            ("Potencia RMS (W, ej. 0.03 = 30 mW):" if is_hp else "Potencia RMS real (W, nunca PMPO):", rms_var),
+        )
+        for label_txt, var in fields:
             tk.Label(body, text=label_txt, bg=COLORS["bg_app"], fg=COLORS["text_secondary"], font=FONTS["small"]).pack(anchor="w")
             RoundedEntryBox(body, textvariable=var, height=28, bg_input=COLORS["bg_input"], parent_bg=COLORS["bg_app"]).pack(fill="x", pady=(2, 6))
+
+        if is_hp:
+            ttk.Combobox(
+                body,
+                textvariable=cat_var,
+                values=("over_ear_closed", "on_ear_portable", "iem_wired", "tws_in_ear", "gaming_headset", "open_ear_bone"),
+                state="readonly",
+                style="Dark.TCombobox",
+            ).pack(fill="x", pady=(2, 6))
 
         combos = tk.Frame(body, bg=COLORS["bg_app"])
         combos.pack(fill="x", pady=(2, 8))
         combos.columnconfigure(0, weight=1)
         combos.columnconfigure(1, weight=1)
-        ttk.Combobox(combos, textvariable=driver_var, values=("full_range", "2_way_woofer_tweeter"), state="readonly", style="Dark.TCombobox").grid(row=0, column=0, sticky="ew", padx=(0, 4))
-        ttk.Combobox(combos, textvariable=enclosure_var, values=("passive_radiator_compact", "bass_reflex_plastic", "bass_reflex_plastic_large"), state="readonly", style="Dark.TCombobox").grid(row=0, column=1, sticky="ew", padx=(4, 0))
+        driver_opts = (
+            ("dynamic_headphone", "iem_dynamic", "hybrid_dd_ba", "bone_conduction")
+            if is_hp
+            else ("full_range", "2_way_woofer_tweeter")
+        )
+        encl_opts = (
+            ("closed_back_plastic", "in_ear_sealed", "semi_in_ear", "open_back_foam", "open_ear_acoustic")
+            if is_hp
+            else ("passive_radiator_compact", "bass_reflex_plastic", "bass_reflex_plastic_large")
+        )
+        ttk.Combobox(combos, textvariable=driver_var, values=driver_opts, state="readonly", style="Dark.TCombobox").grid(row=0, column=0, sticky="ew", padx=(0, 4))
+        ttk.Combobox(combos, textvariable=enclosure_var, values=encl_opts, state="readonly", style="Dark.TCombobox").grid(row=0, column=1, sticky="ew", padx=(4, 0))
 
         mono_row = tk.Frame(body, bg=COLORS["bg_app"])
         mono_row.pack(fill="x", pady=(0, 10))
         mono_tg = RoundedToggle(mono_row, value=False, on_color=COLORS["accent_cyan"], command=lambda v: mono_var.set(bool(v)), parent_bg=COLORS["bg_app"])
         mono_tg.pack(side="left")
-        tk.Label(mono_row, text="Bocina de 1 altavoz (MONO recomendado)", bg=COLORS["bg_app"], fg=COLORS["text_secondary"], font=FONTS["small"]).pack(side="left", padx=(6, 0))
+        tk.Label(
+            mono_row,
+            text="Forzar modo MONO de seguridad" if is_hp else "Bocina de 1 altavoz (MONO recomendado)",
+            bg=COLORS["bg_app"],
+            fg=COLORS["text_secondary"],
+            font=FONTS["small"],
+        ).pack(side="left", padx=(6, 0))
 
         def _save_custom() -> None:
             model_name = name_var.get().strip()
             if len(model_name) < 2:
                 messagebox.showwarning("Nombre requerido", "Introduce al menos 2 caracteres para el modelo.", parent=dlg)
                 return
-            candidate = sanitize_speaker(
-                {
-                    "id": f"custom-{to_slug(model_name)}",
-                    "model_name": model_name,
-                    "brand": brand_var.get().strip() or "Personalizada",
-                    "category": "compact_portable",
-                    "is_generic_category_profile": False,
-                    "confidence_level": "estimado",
-                    "specs": {
-                        "freq_min_hz": fmin_var.get(),
-                        "freq_max_hz": fmax_var.get(),
-                        "power_rms_watts": rms_var.get(),
-                        "impedance_ohms": 4,
-                        "driver_type": driver_var.get(),
-                        "enclosure_type": enclosure_var.get(),
-                    },
-                    "channel_mode": "mono" if mono_var.get() else "stereo",
-                    "monoRecommended": mono_var.get(),
-                    "recommendedPlacement": "free",
-                    "notchHintsHz": [250, 2400],
-                    "notes": "Perfil personalizado creado localmente por el usuario (cifras PMPO ignoradas).",
-                }
-            )
+            payload: dict[str, Any] = {
+                "id": f"custom-{'hp-' if is_hp else ''}{to_slug(model_name)}",
+                "deviceClass": "headphone" if is_hp else "speaker",
+                "model_name": model_name,
+                "brand": brand_var.get().strip() or ("Genérico Personalizado" if is_hp else "Personalizada"),
+                "category": cat_var.get() if is_hp else "compact_portable",
+                "is_generic_category_profile": False,
+                "confidence_level": "estimado",
+                "specs": {
+                    "freq_min_hz": fmin_var.get(),
+                    "freq_max_hz": fmax_var.get(),
+                    "power_rms_watts": rms_var.get(),
+                    "impedance_ohms": 32 if is_hp else 4,
+                    "driver_type": driver_var.get(),
+                    "enclosure_type": enclosure_var.get(),
+                },
+                "channel_mode": "mono" if mono_var.get() else "stereo",
+                "monoRecommended": mono_var.get(),
+                "recommendedPlacement": "free",
+                "notchHintsHz": [250, 6800] if is_hp else [250, 2400],
+                "notes": (
+                    "Perfil de audífono personalizado creado localmente por el usuario."
+                    if is_hp
+                    else "Perfil personalizado creado localmente por el usuario (cifras PMPO ignoradas)."
+                ),
+            }
+            if is_hp:
+                payload["recommendedFit"] = "open" if cat_var.get() == "open_ear_bone" else "sealed"
+                payload["crossfeedDefault"] = True
+                payload["sibilanceGuardDefault"] = cat_var.get() in ("iem_wired", "tws_in_ear", "gaming_headset")
+                payload["sibilanceGuardHz"] = 6800
+            candidate = sanitize_speaker(payload)
             if not candidate:
                 messagebox.showerror("Datos inválidos", "Verifica los parámetros acústicos ingresados.", parent=dlg)
                 return
@@ -2950,7 +3427,11 @@ class OpenSpeakerDesktopApp:
             customs.insert(0, candidate)
             self.settings["custom_speakers"] = customs
             self.active_speaker = candidate
-            self.settings["speaker_id"] = candidate["id"]
+            self.settings["active_device_class"] = "headphone" if is_hp else "speaker"
+            if is_hp:
+                self.settings["headphone_id"] = candidate["id"]
+            else:
+                self.settings["speaker_id"] = candidate["id"]
             self.settings["user_offsets_db"] = [0.0] * 10
             self._populate_speaker_list()
             self._populate_compare_combo()
@@ -2961,7 +3442,78 @@ class OpenSpeakerDesktopApp:
         bar = tk.Frame(body, bg=COLORS["bg_app"])
         bar.pack(fill="x")
         RoundedButton(bar, text="Cancelar", command=dlg.destroy, radius=8, height=30, width=90, parent_bg=COLORS["bg_app"]).pack(side="right", padx=(8, 0))
-        RoundedButton(bar, text="Guardar Bocina", command=_save_custom, radius=8, height=30, width=130, bg_normal=COLORS["accent_cyan"], fg_normal=COLORS["bg_app"], parent_bg=COLORS["bg_app"]).pack(side="right")
+        RoundedButton(
+            bar,
+            text="Guardar Audífono" if is_hp else "Guardar Bocina",
+            command=_save_custom,
+            radius=8,
+            height=30,
+            width=140,
+            bg_normal=COLORS["accent_cyan"],
+            fg_normal=COLORS["bg_app"],
+            parent_bg=COLORS["bg_app"],
+        ).pack(side="right")
+
+    def _on_device_class_changed(self, device_class: str) -> None:
+        if self._updating_ui:
+            return
+        target_cls = "headphone" if device_class == "headphone" else "speaker"
+        if target_cls == self.settings.get("active_device_class"):
+            return
+
+        cur_pid = str(self.settings.get("preset_id") or "")
+        if target_cls == "headphone":
+            if cur_pid in USE_PRESETS:
+                self.settings["speaker_preset_id"] = cur_pid
+            next_pid = str(self.settings.get("headphone_preset_id") or "harman_smooth")
+            if next_pid not in HEADPHONE_PRESETS:
+                next_pid = "harman_smooth"
+            target_id = str(self.settings.get("headphone_id") or "hp-over-ear-closed-generic")
+        else:
+            if cur_pid in HEADPHONE_PRESETS:
+                self.settings["headphone_preset_id"] = cur_pid
+            next_pid = str(self.settings.get("speaker_preset_id") or "flat_target")
+            if next_pid not in USE_PRESETS:
+                next_pid = "flat_target"
+            target_id = str(self.settings.get("speaker_id") or "cat-compact-passive-radiator")
+
+        pool = self.repo.get_speakers_by_class(target_cls, self.settings.get("custom_speakers"))
+        chosen = next((s for s in pool if s["id"] == target_id), pool[0] if pool else self.active_speaker)
+
+        self._updating_ui = True
+        try:
+            self.settings["active_device_class"] = target_cls
+            self.settings["preset_id"] = next_pid
+            self.settings["user_offsets_db"] = [0.0] * 10
+            self.active_speaker = chosen
+            if target_cls == "headphone":
+                self.settings["headphone_id"] = chosen["id"]
+                if chosen.get("recommendedFit") in FIT_MODES:
+                    self.settings["fit_mode"] = str(chosen["recommendedFit"])
+                if "crossfeedDefault" in chosen:
+                    self.settings["crossfeed_enabled"] = bool(chosen["crossfeedDefault"])
+                if "sibilanceGuardDefault" in chosen:
+                    self.settings["sibilance_guard_enabled"] = bool(chosen["sibilanceGuardDefault"])
+                if chosen.get("sibilanceGuardHz"):
+                    self.settings["sibilance_guard_hz"] = float(chosen["sibilanceGuardHz"])
+            else:
+                self.settings["speaker_id"] = chosen["id"]
+            self._hp_category_filter = "all"
+            for fkey, btn in self.hp_filter_buttons.items():
+                btn.set_selected(fkey == "all")
+            self.search_var.set("")
+            self._sync_preset_grid_for_class()
+            self._sync_ui_widgets_from_settings()
+            self._populate_speaker_list()
+        finally:
+            self._updating_ui = False
+        self._recalculate_dsp(sync_immediately=True)
+
+    def _on_hp_filter_changed(self, filter_key: str) -> None:
+        self._hp_category_filter = filter_key
+        for fkey, btn in self.hp_filter_buttons.items():
+            btn.set_selected(fkey == filter_key)
+        self._populate_speaker_list()
 
     def _on_speaker_selected(self, _event: Any) -> None:
         sel = self.speaker_listbox.curselection()
@@ -2974,14 +3526,50 @@ class OpenSpeakerDesktopApp:
         if chosen["id"] == self.active_speaker.get("id"):
             return
         self.active_speaker = chosen
-        self.settings["speaker_id"] = chosen["id"]
+        dev_cls = self.repo.get_device_class(chosen)
+        self.settings["active_device_class"] = dev_cls
+        if dev_cls == "headphone":
+            self.settings["headphone_id"] = chosen["id"]
+            if chosen.get("recommendedFit") in FIT_MODES:
+                self.settings["fit_mode"] = str(chosen["recommendedFit"])
+            if "crossfeedDefault" in chosen:
+                self.settings["crossfeed_enabled"] = bool(chosen["crossfeedDefault"])
+            if "sibilanceGuardDefault" in chosen:
+                self.settings["sibilance_guard_enabled"] = bool(chosen["sibilanceGuardDefault"])
+            if chosen.get("sibilanceGuardHz"):
+                self.settings["sibilance_guard_hz"] = float(chosen["sibilanceGuardHz"])
+        else:
+            self.settings["speaker_id"] = chosen["id"]
         self.settings["user_offsets_db"] = [0.0] * 10
+        self._updating_ui = True
+        try:
+            self._sync_ui_widgets_from_settings()
+        finally:
+            self._updating_ui = False
         self._recalculate_dsp()
 
     def _on_placement_changed(self, placement_key: str) -> None:
         if self._updating_ui or placement_key not in PLACEMENT_MODES:
             return
         self.settings["placement_mode"] = placement_key
+        self._recalculate_dsp()
+
+    def _on_fit_changed(self, fit_key: str) -> None:
+        if self._updating_ui or fit_key not in FIT_MODES:
+            return
+        self.settings["fit_mode"] = fit_key
+        self._recalculate_dsp()
+
+    def _on_crossfeed_toggled(self, val: bool) -> None:
+        if self._updating_ui:
+            return
+        self.settings["crossfeed_enabled"] = bool(val)
+        self._recalculate_dsp()
+
+    def _on_sibilance_toggled(self, val: bool) -> None:
+        if self._updating_ui:
+            return
+        self.settings["sibilance_guard_enabled"] = bool(val)
         self._recalculate_dsp()
 
     def _on_compare_changed(self, _event: Any) -> None:
@@ -2995,9 +3583,13 @@ class OpenSpeakerDesktopApp:
         self._recalculate_dsp(sync_immediately=False)
 
     def select_preset(self, preset_id: str) -> None:
-        if preset_id not in USE_PRESETS:
+        if preset_id not in ALL_PRESETS:
             return
         self.settings["preset_id"] = preset_id
+        if preset_id in HEADPHONE_PRESETS:
+            self.settings["headphone_preset_id"] = preset_id
+        elif preset_id in USE_PRESETS:
+            self.settings["speaker_preset_id"] = preset_id
         self.settings["bypassed"] = False
         self._recalculate_dsp()
 
@@ -3013,6 +3605,11 @@ class OpenSpeakerDesktopApp:
             self.active_speaker,
             preset_id=str(self.settings.get("preset_id", "flat_target")),
             placement_mode=str(self.settings.get("placement_mode", "free")),
+            fit_mode=str(self.settings.get("fit_mode", "sealed")),
+            crossfeed_enabled=bool(self.settings.get("crossfeed_enabled", False)),
+            crossfeed_strength=float(self.settings.get("crossfeed_strength", 0.28)),
+            sibilance_guard_enabled=bool(self.settings.get("sibilance_guard_enabled", False)),
+            sibilance_guard_hz=float(self.settings.get("sibilance_guard_hz", 6800.0)),
         )["final_gains"][band_idx]
         offsets = list(self.settings.get("user_offsets_db") or [0.0] * 10)
         offsets[band_idx] = round_to_half_db(desired - baseline)
@@ -3056,9 +3653,15 @@ class OpenSpeakerDesktopApp:
         self._recalculate_dsp()
 
     def _reset_eq_and_effects(self) -> None:
+        is_hp = self.repo.get_device_class(self.active_speaker) == "headphone"
+        default_pid = "harman_smooth" if is_hp else "flat_target"
         self._updating_ui = True
         try:
-            self.settings["preset_id"] = "flat_target"
+            self.settings["preset_id"] = default_pid
+            if is_hp:
+                self.settings["headphone_preset_id"] = default_pid
+            else:
+                self.settings["speaker_preset_id"] = default_pid
             self.settings["user_offsets_db"] = [0.0] * 10
             self.settings["notch_filters"] = []
             self.settings["bass_boost_pct"] = 0
@@ -3151,6 +3754,9 @@ class OpenSpeakerDesktopApp:
             ).pack(side="left", padx=(0, 4))
 
     def _sync_ui_widgets_from_settings(self) -> None:
+        dev_cls = str(self.settings.get("active_device_class") or "speaker")
+        self.device_class_seg.set(dev_cls, trigger=False)
+        self._sync_device_class_containers()
         self.bass_slider.set(float(self.settings.get("bass_boost_pct", 0)))
         self.vocal_slider.set(float(self.settings.get("vocal_clarity_pct", 0)))
         self.loud_slider.set(float(self.settings.get("safe_loudness_pct", 0)))
@@ -3161,6 +3767,9 @@ class OpenSpeakerDesktopApp:
         self.auto_dev_toggle.set(bool(self.settings.get("auto_device_profile", True)))
         self.loudness_match_toggle.set(bool(self.settings.get("loudness_matched_ab", True)))
         self.placement_seg.set(str(self.settings.get("placement_mode", "free")), trigger=False)
+        self.fit_seg.set(str(self.settings.get("fit_mode", "sealed")), trigger=False)
+        self.crossfeed_toggle.set(bool(self.settings.get("crossfeed_enabled", True)))
+        self.sibilance_toggle.set(bool(self.settings.get("sibilance_guard_enabled", False)))
         self.mono_toggle.set(bool(self.settings.get("mono_mode", False)))
         bal = float(self.settings.get("balance_lr", 0.0))
         self.balance_slider.set(bal)
@@ -3193,6 +3802,12 @@ class OpenSpeakerDesktopApp:
     # Cálculo DSP, actualización atómica en tiempo real y refresco visual
     # ------------------------------------------------------------------
     def _recalculate_dsp(self, sync_immediately: bool = False) -> None:
+        fit_mode = str(self.settings.get("fit_mode") or "sealed")
+        crossfeed_on = bool(self.settings.get("crossfeed_enabled", True))
+        crossfeed_str = float(self.settings.get("crossfeed_strength", 0.28))
+        sib_on = bool(self.settings.get("sibilance_guard_enabled", False))
+        sib_hz = float(self.settings.get("sibilance_guard_hz", 6800.0))
+
         dsp = calculate_dsp_profile(
             self.active_speaker,
             preset_id=str(self.settings.get("preset_id", "flat_target")),
@@ -3210,6 +3825,11 @@ class OpenSpeakerDesktopApp:
             swap_lr=bool(self.settings.get("swap_lr", False)),
             invert_left=bool(self.settings.get("invert_left", False)),
             invert_right=bool(self.settings.get("invert_right", False)),
+            fit_mode=fit_mode,
+            crossfeed_enabled=crossfeed_on,
+            crossfeed_strength=crossfeed_str,
+            sibilance_guard_enabled=sib_on,
+            sibilance_guard_hz=sib_hz,
         )
         self.current_dsp = dsp
 
@@ -3220,6 +3840,11 @@ class OpenSpeakerDesktopApp:
             limiter_enabled=bool(self.settings.get("limiter_enabled", True)),
             bass_db=float(self.settings.get("bass_db", 0.0)),
             treble_db=float(self.settings.get("treble_db", 0.0)),
+            fit_mode=fit_mode,
+            crossfeed_enabled=crossfeed_on,
+            crossfeed_strength=crossfeed_str,
+            sibilance_guard_enabled=sib_on,
+            sibilance_guard_hz=sib_hz,
         )
         self._apply_loudness_matched_trim()
         self._refresh_ui_from_dsp(dsp)
@@ -3247,6 +3872,11 @@ class OpenSpeakerDesktopApp:
         bypassed = bool(self.settings.get("bypassed", False))
         hpf_on = bool(self.settings.get("hpf_enabled", True))
         limiter_on = bool(self.settings.get("limiter_enabled", True))
+        is_hp = str(dsp.get("device_class") or self.repo.get_device_class(self.active_speaker)) == "headphone"
+        self.settings["active_device_class"] = "headphone" if is_hp else "speaker"
+        self.device_class_seg.set(self.settings["active_device_class"], trigger=False)
+        self._sync_device_class_containers()
+        self._sync_preset_grid_for_class()
 
         if bypassed:
             self.bypass_btn.set_text("BYPASS (A/B)")
@@ -3273,26 +3903,49 @@ class OpenSpeakerDesktopApp:
         specs = spk.get("specs", {})
         self.info_name_lbl.configure(text=spk.get("model_name", ""))
         self.conf_badge.set_badge(str(spk.get("confidence_level", "estimado")).upper())
-        cat_lbl = CATEGORY_LABELS.get(spk.get("category", ""), "Altavoz")
+        cat_lbl = CATEGORY_LABELS.get(spk.get("category", ""), "Audífono" if is_hp else "Altavoz")
         drv_lbl = DRIVER_LABELS.get(specs.get("driver_type", ""), "Rango completo")
+        p_rms = float(specs.get("power_rms_watts") or (0.03 if is_hp else 6.0))
+        if is_hp or p_rms < 1.0:
+            pwr_txt = f"{round(p_rms * 1000):.0f} mW · {int(specs.get('impedance_ohms') or 32)} Ω"
+        else:
+            pwr_txt = f"{int(round(p_rms))} W RMS"
         mono_tag = " · MONO" if spk.get("channel_mode") == "mono" else " · Estéreo"
         self.info_specs_lbl.configure(
             text=(
-                f"{int(specs.get('power_rms_watts', 6))} W RMS · "
-                f"fMin {int(specs.get('freq_min_hz', 100))} Hz · HPF {dsp['hpf_hz']} Hz · "
+                f"{pwr_txt} · "
+                f"fMin {int(specs.get('freq_min_hz', 20 if is_hp else 100))} Hz · HPF {dsp['hpf_hz']} Hz · "
                 f"{cat_lbl}{mono_tag} · {drv_lbl}"
             )
         )
         pmpo = spk.get("claimed_pmpo_label")
-        self.info_pmpo_lbl.configure(
-            text=f"Etiqueta comercial: {pmpo}" if pmpo else "Cifras PMPO ignoradas en todo cálculo DSP."
-        )
+        if is_hp:
+            sib_hz = int(round(float((dsp.get("sibilance_guard") or {}).get("freq_hz") or 6800)))
+            self.info_pmpo_lbl.configure(
+                text=f"Seguridad auditiva · Anti-Sibilancia {sib_hz} Hz · Límite seguro activo"
+            )
+            self.sibilance_lbl.configure(text=f"Guardia Anti-Sibilancia ({sib_hz} Hz)")
+        else:
+            self.info_pmpo_lbl.configure(
+                text=f"Etiqueta comercial: {pmpo}" if pmpo else "Cifras PMPO ignoradas en todo cálculo DSP."
+            )
         self.info_notes_lbl.configure(text=spk.get("notes", ""))
+
+        if not getattr(self.test_speaker_btn, "disabled", False):
+            self.test_speaker_btn.set_text(
+                "Probar Audífono (Ruido Rosa 3 s)" if is_hp else "Probar Bocina (Ruido Rosa 3 s)"
+            )
 
         rec_pl = str(dsp.get("recommended_placement") or "free")
         rec_short = PLACEMENT_MODES.get(rec_pl, PLACEMENT_MODES["free"])["short_label"]
         act_pl = dsp["placement"]["label"]
         self.placement_hint_lbl.configure(text=f"Rec: {rec_short} · {act_pl}")
+
+        if is_hp:
+            fit_info = dsp.get("fit") or FIT_MODES["sealed"]
+            rec_fit = str(spk.get("recommendedFit") or "sealed")
+            rec_fit_short = FIT_MODES.get(rec_fit, FIT_MODES["sealed"])["short_label"]
+            self.fit_hint_lbl.configure(text=f"Rec: {rec_fit_short} · {fit_info['label']}")
 
         if dsp.get("mono_recommended"):
             if not self.mono_rec_badge.winfo_manager():
@@ -3301,7 +3954,7 @@ class OpenSpeakerDesktopApp:
             if self.mono_rec_badge.winfo_manager():
                 self.mono_rec_badge.pack_forget()
 
-        active_pid = str(self.settings.get("preset_id", "flat_target"))
+        active_pid = str(self.settings.get("preset_id", "harman_smooth" if is_hp else "flat_target"))
         for pid, btn in self.preset_buttons.items():
             btn.set_selected(pid == active_pid and not bypassed)
 
@@ -3344,7 +3997,8 @@ class OpenSpeakerDesktopApp:
             self._updating_ui = False
 
         fx = dsp["effects"]
-        eff_bass_hz = max(int(fx["safe_bass_hz"]), 85, int(dsp["hpf_hz"]) if hpf_on else 0)
+        bass_floor = 45 if is_hp else 85
+        eff_bass_hz = max(int(fx["safe_bass_hz"]), bass_floor, int(dsp["hpf_hz"]) if hpf_on else 0)
         self.bass_val_lbl.configure(text=f"{fx['bass_boost_pct']}%")
         self.bass_sub_lbl.configure(text=f"{eff_bass_hz} Hz · +{fx['safe_bass_gain_db']:.1f} dB")
         self.vocal_val_lbl.configure(text=f"{fx['vocal_clarity_pct']}%")
@@ -3408,13 +4062,20 @@ class OpenSpeakerDesktopApp:
             return
         profiles = list(self.settings.get("saved_profiles") or [])
         profiles = [p for p in profiles if p.get("name") != name]
+        dev_cls = self.repo.get_device_class(self.active_speaker)
         profiles.insert(
             0,
             {
                 "name": name,
+                "active_device_class": dev_cls,
                 "speaker_id": self.active_speaker["id"],
                 "preset_id": self.settings.get("preset_id", "flat_target"),
                 "placement_mode": self.settings.get("placement_mode", "free"),
+                "fit_mode": self.settings.get("fit_mode", "sealed"),
+                "crossfeed_enabled": bool(self.settings.get("crossfeed_enabled", True)),
+                "crossfeed_strength": float(self.settings.get("crossfeed_strength", 0.28)),
+                "sibilance_guard_enabled": bool(self.settings.get("sibilance_guard_enabled", False)),
+                "sibilance_guard_hz": float(self.settings.get("sibilance_guard_hz", 6800.0)),
                 "user_offsets_db": list(self.settings.get("user_offsets_db") or [0.0] * 10),
                 "notch_filters": list(self.settings.get("notch_filters") or []),
                 "bass_boost_pct": int(self.settings.get("bass_boost_pct", 0)),
@@ -3444,9 +4105,28 @@ class OpenSpeakerDesktopApp:
                 str(prof.get("speaker_id", "")),
                 self.settings.get("custom_speakers"),
             )
-            self.settings["speaker_id"] = self.active_speaker["id"]
+            dev_cls = str(
+                prof.get("active_device_class") or self.repo.get_device_class(self.active_speaker)
+            )
+            self.settings["active_device_class"] = "headphone" if dev_cls == "headphone" else "speaker"
+            if self.settings["active_device_class"] == "headphone":
+                self.settings["headphone_id"] = self.active_speaker["id"]
+                self.settings["headphone_preset_id"] = prof.get("preset_id", "harman_smooth")
+            else:
+                self.settings["speaker_id"] = self.active_speaker["id"]
+                self.settings["speaker_preset_id"] = prof.get("preset_id", "flat_target")
             self.settings["preset_id"] = prof.get("preset_id", "flat_target")
             self.settings["placement_mode"] = prof.get("placement_mode", "free")
+            if prof.get("fit_mode") in FIT_MODES:
+                self.settings["fit_mode"] = str(prof["fit_mode"])
+            if "crossfeed_enabled" in prof:
+                self.settings["crossfeed_enabled"] = bool(prof["crossfeed_enabled"])
+            if "crossfeed_strength" in prof:
+                self.settings["crossfeed_strength"] = float(prof["crossfeed_strength"])
+            if "sibilance_guard_enabled" in prof:
+                self.settings["sibilance_guard_enabled"] = bool(prof["sibilance_guard_enabled"])
+            if prof.get("sibilance_guard_hz") is not None:
+                self.settings["sibilance_guard_hz"] = float(prof["sibilance_guard_hz"])
             self.settings["user_offsets_db"] = list(prof.get("user_offsets_db") or [0.0] * 10)
             self.settings["notch_filters"] = normalize_notch_filters(prof.get("notch_filters"))
             self.settings["bass_boost_pct"] = int(prof.get("bass_boost_pct", 0))
@@ -3457,6 +4137,7 @@ class OpenSpeakerDesktopApp:
             self.settings["mono_mode"] = bool(prof.get("mono_mode", False))
             self.settings["hpf_enabled"] = bool(prof.get("hpf_enabled", True))
             self.settings["limiter_enabled"] = bool(prof.get("limiter_enabled", True))
+            self._sync_preset_grid_for_class()
             self._sync_ui_widgets_from_settings()
         finally:
             self._updating_ui = False
@@ -3599,11 +4280,17 @@ class OpenSpeakerDesktopApp:
             if tel.get("dual_active")
             else ("Degradado -> " + str(tel.get("dual_error") or "B desconectada") if tel.get("dual_degraded") else "Inactivo")
         )
+        b_diag = tel.get("browser_diagnostics") or {}
+        eq_d = float(tel.get("eq_delta_db") or 0.0)
+        eq_rms_d = float(tel.get("eq_rms_delta_db") or 0.0)
+        probe_d = float(tel.get("startup_probe_delta_db") or 0.0)
         info_lines = [
             f"• Estado del motor: {str(tel.get('state', '')).upper()} — {tel.get('message', '')}",
             f"• Origen (Loopback/Entrada): {tel.get('capture_name') or 'Automático'} ({in_sr} Hz, {in_ch} ch, {in_fmt})",
-            f"• Salida Principal (Bocina A): {tel.get('output_name') or 'Predeterminado'} ({out_sr} Hz, {out_ch} ch, {out_fmt})",
-            f"• Salida Dual (Bocina B): {dual_desc}",
+            f"• Salida Principal (A): {tel.get('output_name') or 'Predeterminado'} ({out_sr} Hz, {out_ch} ch, {out_fmt})",
+            f"• Salida Dual (B): {dual_desc}",
+            f"• Verificación DSP en muestras: Δ Pico={eq_d:.2f} dB · Δ RMS={eq_rms_d:.2f} dB · Probe arranque={probe_d:.2f} dB · Activo={'SÍ' if tel.get('eq_processing_verified') else 'En espera/Plano'}",
+            f"• Navegadores web (pycaw): [{b_diag.get('status', 'idle')}] {b_diag.get('summary', 'Sin sesiones')} — {b_diag.get('detail', '')}",
             f"• Tramas: Capturadas={frames_cap} · Reproducidas={frames_play} · Nivel={rms_db:.1f} dBFS · Headroom={tel.get('headroom_db', 0):.1f} dB",
             f"• Último error: {tel.get('last_error') or 'Ninguno'}",
         ]

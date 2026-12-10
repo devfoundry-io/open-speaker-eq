@@ -152,20 +152,31 @@ class SpeakerEqEngine(private val audioSessionId: Int) {
         val dp = dynamicsProcessing ?: return
 
         try {
-            val hpf = profile.hpfHz.toDouble().coerceIn(30.0, 300.0)
+            val isHeadphone = profile.deviceClass == "headphone"
+            val minHpfFloor = if (isHeadphone) 18.0 else 30.0
+            val hpf = profile.hpfHz.toDouble().coerceIn(minHpfFloor, 300.0)
             val preEqActive = !bypassed
             val preEqFinal12 = DoubleArray(PRE_EQ_BAND_COUNT)
             val postEqFinal10 = DoubleArray(POST_EQ_BAND_COUNT)
 
-            preEqFinal12[0] = if (hpfEnabled && !bypassed) -24.0 else 0.0
-            preEqFinal12[1] = if (hpfEnabled && !bypassed) -18.0 else 0.0
+            preEqFinal12[0] = when {
+                !hpfEnabled || bypassed -> 0.0
+                isHeadphone && hpf <= 25.0 -> -12.0
+                else -> -24.0
+            }
+            preEqFinal12[1] = when {
+                !hpfEnabled || bypassed -> 0.0
+                isHeadphone && hpf <= 25.0 -> -4.0
+                else -> -18.0
+            }
 
             val safeBassGain = profile.effects.safeBassGainDb
             val safeBassHz = profile.effects.safeBassHz.toDouble()
+            val minSafeBassFloor = if (isHeadphone) 40.0 else 60.0
 
             for (i in 0 until 10) {
                 val freq = profile.bandsHz[i].toDouble()
-                val safeBassDelta = if (safeBassGain > 0.0 && freq >= max(60.0, hpf * 0.8)) {
+                val safeBassDelta = if (safeBassGain > 0.0 && freq >= max(minSafeBassFloor, hpf * 0.8)) {
                     safeBassGain * bellWeight(freq, safeBassHz, 0.55)
                 } else {
                     0.0
@@ -180,7 +191,7 @@ class SpeakerEqEngine(private val audioSessionId: Int) {
                 }
                 preEqFinal12[i + 2] = if (bypassed) 0.0 else withHpf
 
-                // PostEQ (10 bandas): presets + usuario + mic + claridad + colocación + notch + Loudness Adaptativo
+                // PostEQ (10 bandas): presets + usuario + mic + claridad + colocación + Fit + Sibilancia + notch + Loudness Adaptativo
                 val userAndFxOnly = profile.combinedGains[i] - basePlusSafeBass
                 val rawPost = userAndFxOnly + adaptiveLoudnessOffsets[i]
                 val protectedPost = if (hpfEnabled && freq < hpf * 0.85) {
@@ -222,12 +233,12 @@ class SpeakerEqEngine(private val audioSessionId: Int) {
             }
             dp.setPreEqAllChannelsTo(preEq)
 
-            // MBC (3 bandas): Volumen Inteligente (<= +6.0 dB), compresión suave Modo Noche y graves
+            // MBC (3 bandas): Volumen Inteligente (<= +5.0 dB), compresión suave Modo Noche y graves
             val loudPct = profile.effects.safeLoudnessPct.coerceIn(0, 100)
             val nightMode = profile.nightMode
             val mbcActive = !bypassed
             val mbcFrac = loudPct / 100.0f
-            val mbcPostGain = (mbcFrac * 6.0f).coerceIn(0.0f, 6.0f)
+            val mbcPostGain = profile.effects.safeLoudnessGainDb.toFloat().coerceIn(0.0f, 6.0f)
             val baseMbcRatio = 1.0f + mbcFrac * 1.35f
             val mbcRatio = if (nightMode) max(1.8f, baseMbcRatio) else baseMbcRatio
             val mbcCutoffs = floatArrayOf(250.0f, 2500.0f, 20000.0f)
@@ -307,7 +318,8 @@ class SpeakerEqEngine(private val audioSessionId: Int) {
         val v = virtualizer ?: return
         if (!virtualizerSupported) return
         try {
-            val active = !bypassed && stereoWidthPct > 100
+            val crossfeedActive = currentProfile?.crossfeed?.enabled == true
+            val active = !bypassed && !crossfeedActive && stereoWidthPct > 100
             val strength = if (active) ((stereoWidthPct - 100) * 20).coerceIn(0, 1000) else 0
             v.setStrength(strength.toShort())
             v.enabled = active

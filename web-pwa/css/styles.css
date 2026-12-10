@@ -1672,3 +1672,81 @@ button:disabled {
   border-color: var(--state-active);
   color: #4ADE80;
 }
+
+/* ==========================================================================
+   v2.1: Selector Bocinas | Audífonos, Categorías, Ajuste/Sello, Sibilancia y Crossfeed
+   ========================================================================== */
+.device-class-switcher {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 6px;
+  padding: 4px;
+  background-color: var(--bg-control);
+  border: 1px solid var(--border-card);
+  border-radius: 12px;
+  margin-bottom: 12px;
+}
+
+.segment-btn {
+  min-height: 40px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background-color: transparent;
+  color: var(--text-secondary);
+  border: 1px solid transparent;
+  font-size: 0.86rem;
+  font-weight: 700;
+}
+
+.segment-btn:hover:not(:disabled) {
+  color: var(--text-primary);
+  background-color: rgba(56, 189, 248, 0.08);
+}
+
+.segment-btn.is-selected {
+  background-color: var(--accent-cyan);
+  color: var(--accent-cyan-ink);
+  border-color: var(--accent-cyan);
+}
+
+.hp-category-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+
+.cat-filter-btn {
+  min-height: 36px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background-color: var(--bg-control);
+  color: var(--text-secondary);
+  border: 1px solid var(--border-card);
+  font-size: 0.78rem;
+  font-weight: 600;
+}
+
+.cat-filter-btn:hover:not(:disabled) {
+  border-color: var(--accent-cyan);
+  color: var(--text-primary);
+}
+
+.cat-filter-btn.is-selected {
+  background-color: rgba(56, 189, 248, 0.16);
+  border-color: var(--accent-cyan);
+  color: var(--accent-cyan-hover);
+}
+
+.hp-quick-toggles {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.hp-quick-toggles .protection-switch-card {
+  margin-top: 0;
+  padding: 11px 12px;
+}
+

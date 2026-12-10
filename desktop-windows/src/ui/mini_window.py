@@ -17,7 +17,12 @@ except ImportError:  # pragma: no cover
     TK_AVAILABLE = False
     tk = None  # type: ignore[assignment]
 
-from core.eq_calculator import PRESET_ORDER, USE_PRESETS
+from core.eq_calculator import (
+    ALL_PRESETS,
+    HEADPHONE_PRESET_ORDER,
+    PRESET_ORDER,
+    get_preset_definition,
+)
 from ui.theme import COLORS, FONTS, apply_windows11_dwm_attributes, get_font
 from ui.widgets import RoundedButton, RoundedLevelMeter, RoundedPillBadge, SegmentedControl
 
@@ -26,7 +31,7 @@ def format_mini_status_line(
     telemetry: dict[str, Any] | None,
     settings: dict[str, Any] | None,
 ) -> str:
-    """Construye una línea compacta de estado DSP + Dual + Sleep Timer."""
+    """Construye una línea compacta de estado DSP + Delta + Dual + Sleep Timer."""
     tel = telemetry or {}
     cfg = settings or {}
     bypassed = bool(cfg.get("bypassed", False) or tel.get("state") == "bypass")
@@ -35,6 +40,11 @@ def format_mini_status_line(
     sr_txt = f"{int(sr_khz)}kHz" if sr_khz.is_integer() else f"{sr_khz:.1f}kHz"
 
     parts = ["BYPASS" if bypassed else f"EQ ON · {sr_txt}"]
+
+    if not bypassed:
+        eq_delta_db = float(tel.get("eq_delta_db") or 0.0)
+        if eq_delta_db >= 0.05 and tel.get("eq_processing_verified", True):
+            parts.append(f"Δ {eq_delta_db:.1f}dB")
 
     if tel.get("dual_degraded"):
         parts.append("DUAL DEGRADADO")
@@ -85,6 +95,8 @@ class OpenSpeakerMiniWindow:
         apply_windows11_dwm_attributes(self.win, bg_color=COLORS["bg_app"])
         self.win.protocol("WM_DELETE_WINDOW", self.close)
 
+        self._preset_slots: list[RoundedButton] = []
+        self._preset_ids: list[str] = list(PRESET_ORDER)
         self.preset_btns: dict[str, RoundedButton] = {}
         self._build_ui()
 
@@ -154,7 +166,7 @@ class OpenSpeakerMiniWindow:
             p_row.columnconfigure(idx, weight=1, uniform="mini_p")
             btn = RoundedButton(
                 p_row,
-                text=USE_PRESETS[pid]["label"][:6],
+                text=get_preset_definition(pid)["label"][:6],
                 command=lambda p=pid: self.on_select_preset(p),
                 radius=7,
                 height=26,
@@ -163,6 +175,7 @@ class OpenSpeakerMiniWindow:
                 parent_bg=COLORS["bg_app"],
             )
             btn.grid(row=0, column=idx, sticky="ew", padx=2)
+            self._preset_slots.append(btn)
             self.preset_btns[pid] = btn
 
         ab_row = tk.Frame(shell, bg=COLORS["bg_app"])
@@ -189,6 +202,20 @@ class OpenSpeakerMiniWindow:
         )
         self.dual_badge.pack(side="right", padx=(8, 0))
 
+    def _sync_preset_buttons_for_class(self, device_class: str) -> None:
+        target_order = list(
+            HEADPHONE_PRESET_ORDER if device_class == "headphone" else PRESET_ORDER
+        )
+        if target_order == self._preset_ids:
+            return
+        self._preset_ids = target_order
+        new_map: dict[str, RoundedButton] = {}
+        for btn, pid in zip(self._preset_slots, target_order):
+            btn.set_text(ALL_PRESETS[pid]["label"][:6])
+            btn.command = lambda p=pid: self.on_select_preset(p)
+            new_map[pid] = btn
+        self.preset_btns = new_map
+
     def is_open(self) -> bool:
         try:
             return bool(self.win is not None and self.win.winfo_exists())
@@ -206,6 +233,12 @@ class OpenSpeakerMiniWindow:
         tel = telemetry or {}
         cfg = settings or {}
         bypassed = bool(cfg.get("bypassed", False))
+        device_class = (
+            "headphone"
+            if str(cfg.get("active_device_class") or "speaker") == "headphone"
+            else "speaker"
+        )
+        self._sync_preset_buttons_for_class(device_class)
 
         short_spk = str(speaker_name or "OpenSpeaker EQ").strip()
         if len(short_spk) > 42:
@@ -235,9 +268,10 @@ class OpenSpeakerMiniWindow:
             bypassed=bypassed,
         )
 
-        active_pid = str(cfg.get("preset_id") or "flat_target")
+        default_pid = "harman_smooth" if device_class == "headphone" else "flat_target"
+        active_pid = str(cfg.get("preset_id") or default_pid)
         for pid, btn in self.preset_btns.items():
-            btn.set_selected(pid == active_pid)
+            btn.set_selected(pid == active_pid and not bypassed)
 
         slot = "bypass" if bypassed else str(cfg.get("active_compare_slot") or "A")
         self.ab_seg.set(slot, trigger=False)

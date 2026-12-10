@@ -160,7 +160,7 @@ jobs:
           $distDir = (Resolve-Path "dist\OpenSpeakerEQ").Path
           New-Item -ItemType Directory -Force -Path "dist-installer" | Out-Null
           $outDir = (Resolve-Path "dist-installer").Path
-          $appVersion = "2.0.0"
+          $appVersion = "2.1.0"
           if ($env:GITHUB_REF -like "refs/tags/v*" -and ($env:GITHUB_REF_NAME -match '^v(\d+\.\d+\.\d+)')) {
             $appVersion = $Matches[1]
           }

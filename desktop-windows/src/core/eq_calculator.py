@@ -7,13 +7,14 @@ Incluye:
   - Matriz de enrutamiento por canal: Balance L/R, Swap L/R e Inversión de Polaridad (180°).
   - Comparador A/B/C igualado en volumen perceptual (Loudness-Matched RMS sin clipping).
   - Filtros Notch para neutralizar resonancias de gabinete plástico.
-  - Cálculo cacheado de coeficientes Biquad IIR (RBJ Audio EQ Cookbook) en 23 slots fijos.
+  - Compensación de Ajuste/Sello y Seguridad Auditiva para Audífonos (Fit, Crossfeed <700 Hz, Anti-Sibilancia).
+  - Cálculo cacheado de coeficientes Biquad IIR (RBJ Audio EQ Cookbook) en 26 slots fijos.
 
 Reglas estrictas:
   - Nunca usar cifras comerciales PMPO en ningún cálculo DSP.
   - Pre-ganancia negativa recalculada automáticamente para evitar clipping digital.
   - Cadena de seguridad:
-      Pre-Gain -> HPF 24 dB/oct -> EQ 10 bandas + Notch + Boundary -> Balance/Mono/Fase -> Efectos -> Limitador.
+      Pre-Gain -> HPF 24 dB/oct -> EQ 10 bandas + Notch + Boundary + Fit/Sibilancia -> Crossfeed -> Balance/Mono/Fase -> Efectos -> Limitador.
 """
 
 from __future__ import annotations
@@ -30,7 +31,53 @@ DEFAULT_SAMPLE_RATE_HZ: float = 48000.0
 IDENTITY_BIQUAD: tuple[float, float, float, float, float] = (1.0, 0.0, 0.0, 0.0, 0.0)
 MONO_SUM_GAIN: float = 0.7071067811865476  # 1 / sqrt(2) = -3.01 dB sin saturación
 MAX_NOTCH_FILTERS: int = 4
-FIXED_BIQUAD_SLOT_COUNT: int = 23  # 2 HPF + 10 ISO + 1 SafeBass + 3 Vocal + 2 Shelves + 1 Boundary + 4 Notch
+FIXED_BIQUAD_SLOT_COUNT: int = 26  # 2 HPF + 10 ISO + 1 SafeBass + 3 Vocal + 2 Shelves + 1 Boundary + 4 Notch + 2 Fit + 1 Sibilancia
+CROSSFEED_CUTOFF_HZ: float = 700.0
+
+FIT_ORDER: tuple[str, ...] = ("sealed", "loose", "fabric-open", "commute")
+
+FIT_MODES: dict[str, dict[str, Any]] = {
+    "sealed": {
+        "id": "sealed",
+        "label": "Sellado / Gomita Firme (0 dB)",
+        "short_label": "Sellado",
+        "gain_db": 0.0,
+        "freq_hz": 110.0,
+        "secondary_gain_db": 0.0,
+        "secondary_freq_hz": 6000.0,
+        "limiter_ceiling_db": None,
+    },
+    "loose": {
+        "id": "loose",
+        "label": "Ajuste Suelto (+2.5 dB <115 Hz)",
+        "short_label": "Suelto",
+        "gain_db": 2.5,
+        "freq_hz": 115.0,
+        "secondary_gain_db": 0.0,
+        "secondary_freq_hz": 6000.0,
+        "limiter_ceiling_db": None,
+    },
+    "fabric-open": {
+        "id": "fabric-open",
+        "label": "Tela / Abierto (+1.5 dB graves, -1.0 dB 6 kHz)",
+        "short_label": "Tela/Abierto",
+        "gain_db": 1.5,
+        "freq_hz": 105.0,
+        "secondary_gain_db": -1.0,
+        "secondary_freq_hz": 6000.0,
+        "limiter_ceiling_db": None,
+    },
+    "commute": {
+        "id": "commute",
+        "label": "Calle / Transporte (Seguridad -2.5 dBFS)",
+        "short_label": "Transporte",
+        "gain_db": 2.0,
+        "freq_hz": 110.0,
+        "secondary_gain_db": 2.0,
+        "secondary_freq_hz": 2700.0,
+        "limiter_ceiling_db": -2.5,
+    },
+}
 
 ENCLOSURE_HPF_FACTOR: dict[str, float] = {
     "passive_radiator_compact": 1.00,
@@ -122,6 +169,65 @@ USE_PRESETS: dict[str, dict[str, Any]] = {
         "offsets": [0.0, -4.0, -2.5, -2.0, 0.0, 0.0, 3.0, 2.0, 0.0, 0.0],
     },
 }
+
+HEADPHONE_PRESET_ORDER: tuple[str, ...] = (
+    "harman_smooth",
+    "anti_fatigue",
+    "clean_deep_bass",
+    "hp_voice",
+    "gaming_stage",
+    "spatial_cinema",
+)
+
+HEADPHONE_PRESETS: dict[str, dict[str, Any]] = {
+    "harman_smooth": {
+        "id": "harman_smooth",
+        "label": "Harman Suave",
+        "full_label": "Curva Harman Suave (Referencia)",
+        "offsets": [1.5, 2.0, 1.0, -1.0, 0.0, 0.0, 1.0, 1.5, -1.0, -0.5],
+    },
+    "anti_fatigue": {
+        "id": "anti_fatigue",
+        "label": "Anti-Fatiga",
+        "full_label": "Anti-Fatiga / Menos Agudos",
+        "offsets": [0.5, 1.0, 0.5, -0.5, 0.0, 0.5, -0.5, -2.5, -3.5, -2.0],
+    },
+    "clean_deep_bass": {
+        "id": "clean_deep_bass",
+        "label": "Graves Limpios",
+        "full_label": "Graves Limpios y Profundos",
+        "offsets": [3.5, 3.0, 1.0, -2.0, -0.5, 0.0, 0.5, 0.5, -0.5, 0.0],
+    },
+    "hp_voice": {
+        "id": "hp_voice",
+        "label": "Voces / Clases",
+        "full_label": "Voces / Clases / Podcasts",
+        "offsets": [-2.5, -2.0, -1.5, -1.0, 1.0, 2.5, 2.5, 1.0, -1.5, -2.0],
+    },
+    "gaming_stage": {
+        "id": "gaming_stage",
+        "label": "Juegos / Pasos",
+        "full_label": "Juegos / Escenario y Pasos",
+        "offsets": [-1.5, -1.0, -1.0, -1.5, 0.5, 1.5, 2.5, 2.0, -0.5, 1.0],
+    },
+    "spatial_cinema": {
+        "id": "spatial_cinema",
+        "label": "Cine Espacial",
+        "full_label": "Cine Espacial en Audífonos",
+        "offsets": [2.0, 2.5, 1.0, -1.5, 0.0, 1.5, 2.0, 1.0, 0.0, 1.0],
+    },
+}
+
+ALL_PRESETS: dict[str, dict[str, Any]] = {**USE_PRESETS, **HEADPHONE_PRESETS}
+
+
+def get_preset_definition(preset_id: str) -> dict[str, Any]:
+    """Devuelve la definición de preset de bocina o audífono con respaldo seguro a flat_target."""
+    if preset_id in USE_PRESETS:
+        return USE_PRESETS[preset_id]
+    if preset_id in HEADPHONE_PRESETS:
+        return HEADPHONE_PRESETS[preset_id]
+    return USE_PRESETS["flat_target"]
 
 _PREAMP_RE = re.compile(
     r"^Preamp\s*:\s*([-+]?\d+(?:[.,]\d+)?)\s*(?:dB)?",
@@ -286,6 +392,22 @@ def compute_channel_routing(
     }
 
 
+def _infer_device_class(speaker: dict[str, Any], explicit_class: str | None = None) -> str:
+    if explicit_class in ("headphone", "speaker"):
+        return str(explicit_class)
+    raw_cls = str(speaker.get("deviceClass") or speaker.get("device_class") or "").strip().lower()
+    if raw_cls in ("headphone", "headphones"):
+        return "headphone"
+    specs = speaker.get("specs") if isinstance(speaker.get("specs"), dict) else {}
+    form = str(specs.get("form_factor") or "").strip().lower()
+    if any(
+        k in form
+        for k in ("headphone", "over_ear", "on_ear", "iem", "tws", "open_ear", "headset", "retro_headband", "earbud")
+    ):
+        return "headphone"
+    return "speaker"
+
+
 def calculate_dsp_profile(
     speaker: dict[str, Any] | None,
     preset_id: str = "flat_target",
@@ -305,29 +427,48 @@ def calculate_dsp_profile(
     invert_left: bool = False,
     invert_right: bool = False,
     invert_polarity: bool = False,
+    device_class: str | None = None,
+    fit_mode: str = "sealed",
+    crossfeed_enabled: bool | None = None,
+    crossfeed_strength: float | None = None,
+    sibilance_guard_enabled: bool | None = None,
+    sibilance_guard_hz: float | None = None,
+    sibilance_cut_db: float | None = None,
 ) -> dict[str, Any]:
-    """Calcula la cadena DSP segura completa para una bocina y parámetros de usuario."""
+    """Calcula la cadena DSP segura completa para una bocina o audífono y parámetros de usuario."""
     spk = speaker if isinstance(speaker, dict) else {}
     specs = spk.get("specs") if isinstance(spk.get("specs"), dict) else {}
+    resolved_device_class = _infer_device_class(spk, device_class)
+    is_headphone = resolved_device_class == "headphone"
 
-    raw_fmin = safe_float(specs.get("freq_min_hz"), 100.0)
-    raw_fmax = safe_float(specs.get("freq_max_hz"), 14000.0)
-    raw_prms = safe_float(specs.get("power_rms_watts"), 6.0)
+    raw_fmin = safe_float(specs.get("freq_min_hz"), 22.0 if is_headphone else 100.0)
+    raw_fmax = safe_float(specs.get("freq_max_hz"), 20000.0 if is_headphone else 14000.0)
+    raw_prms = safe_float(specs.get("power_rms_watts"), 0.05 if is_headphone else 6.0)
 
-    f_min = clamp(raw_fmin if raw_fmin > 0 else 100.0, 30.0, 300.0)
-    f_max = clamp(raw_fmax if raw_fmax > 0 else 14000.0, 8000.0, 24000.0)
-    p_rms = clamp(raw_prms if raw_prms > 0 else 6.0, 1.0, 500.0)
+    if is_headphone:
+        f_min = clamp(raw_fmin if raw_fmin > 0 else 22.0, 18.0, 300.0)
+        f_max = clamp(raw_fmax if raw_fmax > 0 else 20000.0, 8000.0, 40000.0)
+        p_rms = clamp(raw_prms if raw_prms > 0 else 0.05, 0.01, 500.0)
+    else:
+        f_min = clamp(raw_fmin if raw_fmin > 0 else 100.0, 30.0, 300.0)
+        f_max = clamp(raw_fmax if raw_fmax > 0 else 14000.0, 8000.0, 24000.0)
+        p_rms = clamp(raw_prms if raw_prms > 0 else 6.0, 1.0, 500.0)
 
-    driver_type = str(specs.get("driver_type") or "full_range")
-    enclosure_type = str(specs.get("enclosure_type") or "passive_radiator_compact")
+    driver_type = str(specs.get("driver_type") or ("dynamic_headphone" if is_headphone else "full_range"))
+    enclosure_type = str(specs.get("enclosure_type") or ("closed_back_plastic" if is_headphone else "passive_radiator_compact"))
 
-    preset = USE_PRESETS.get(preset_id, USE_PRESETS["flat_target"])
+    preset = get_preset_definition(preset_id)
     is_night_dialogue = preset["id"] == "night-dialogue"
+    is_anti_fatigue = preset["id"] == "anti_fatigue"
 
     # 1. Filtro Paso Alto protector (24 dB/oct = 2x Butterworth Q=0.7071)
     k_enclosure = ENCLOSURE_HPF_FACTOR.get(enclosure_type, 1.00)
-    base_hpf_hz = round_js(f_min * k_enclosure)
-    hpf_hz = max(110, round_js(f_min * 1.25)) if is_night_dialogue else base_hpf_hz
+    base_hpf_hz = round_js(f_min * (0.95 if is_headphone else k_enclosure))
+    if is_headphone:
+        base_hpf_hz = max(18, base_hpf_hz)
+        hpf_hz = max(45, round_js(f_min * 1.15)) if is_night_dialogue else base_hpf_hz
+    else:
+        hpf_hz = max(110, round_js(f_min * 1.25)) if is_night_dialogue else base_hpf_hz
 
     raw_base = [0.0] * len(ISO_BANDS_HZ)
 
@@ -337,47 +478,61 @@ def calculate_dsp_profile(
             octaves_below = math.log2(f_min / float(freq))
             raw_base[idx] += clamp(-6.0 * octaves_below, -12.0, 0.0)
 
-    # 3. Compensación de punch en la banda >= fMin más cercana a 1.25 * fMin
-    target_punch_hz = 1.25 * f_min
-    punch_band_idx = -1
-    smallest_dist = float("inf")
-    for idx, freq in enumerate(ISO_BANDS_HZ):
-        if freq >= f_min:
-            dist = abs(float(freq) - target_punch_hz)
-            if dist < smallest_dist:
-                smallest_dist = dist
-                punch_band_idx = idx
-
-    if punch_band_idx != -1:
-        punch_db = clamp(1.5 + 0.08 * p_rms, 0.0, 3.0)
-        if p_rms < 10.0:
-            punch_db = min(punch_db, 2.0)
-        raw_base[punch_band_idx] += punch_db
-
-    # 4. Atenuación de resonancia de gabinete plástico
     idx_250 = ISO_BANDS_HZ.index(250)
     idx_500 = ISO_BANDS_HZ.index(500)
-    if enclosure_type in ("passive_radiator_compact", "bass_reflex_plastic"):
-        raw_base[idx_250] -= 2.0
-        raw_base[idx_500] -= 1.0
-    elif enclosure_type == "bass_reflex_plastic_large":
-        raw_base[idx_250] -= 1.5
-
-    # 5. Control de estridencia en medios-altos
     idx_2k = ISO_BANDS_HZ.index(2000)
     idx_4k = ISO_BANDS_HZ.index(4000)
-    if driver_type == "full_range":
-        raw_base[idx_2k] -= 1.5
-        raw_base[idx_4k] -= 2.0
-    elif driver_type == "2_way_woofer_tweeter":
-        raw_base[idx_2k] -= 1.0
-        raw_base[idx_4k] -= 2.5
-
-    # 6. Compensación superior según fMax
     idx_8k = ISO_BANDS_HZ.index(8000)
     idx_16k = ISO_BANDS_HZ.index(16000)
-    raw_base[idx_8k] += 2.0 if f_max <= 15000.0 else 1.0
-    raw_base[idx_16k] += 1.0 if f_max >= 16000.0 else 0.0
+
+    if is_headphone:
+        # Compensación base heurística para audífonos cuando no traen base_eq_gains explícito
+        if enclosure_type in ("closed_back_plastic", "semi_in_ear"):
+            raw_base[idx_250] -= 1.5
+        if driver_type in ("hybrid_dd_ba", "iem_dynamic"):
+            raw_base[idx_4k] -= 1.5
+            raw_base[idx_8k] -= 2.0
+        else:
+            raw_base[idx_4k] -= 0.5
+        if f_max <= 17000.0:
+            raw_base[idx_8k] += 1.0
+            raw_base[idx_16k] += 1.5
+    else:
+        # 3. Compensación de punch en la banda >= fMin más cercana a 1.25 * fMin
+        target_punch_hz = 1.25 * f_min
+        punch_band_idx = -1
+        smallest_dist = float("inf")
+        for idx, freq in enumerate(ISO_BANDS_HZ):
+            if freq >= f_min:
+                dist = abs(float(freq) - target_punch_hz)
+                if dist < smallest_dist:
+                    smallest_dist = dist
+                    punch_band_idx = idx
+
+        if punch_band_idx != -1:
+            punch_db = clamp(1.5 + 0.08 * p_rms, 0.0, 3.0)
+            if p_rms < 10.0:
+                punch_db = min(punch_db, 2.0)
+            raw_base[punch_band_idx] += punch_db
+
+        # 4. Atenuación de resonancia de gabinete plástico
+        if enclosure_type in ("passive_radiator_compact", "bass_reflex_plastic"):
+            raw_base[idx_250] -= 2.0
+            raw_base[idx_500] -= 1.0
+        elif enclosure_type == "bass_reflex_plastic_large":
+            raw_base[idx_250] -= 1.5
+
+        # 5. Control de estridencia en medios-altos
+        if driver_type == "full_range":
+            raw_base[idx_2k] -= 1.5
+            raw_base[idx_4k] -= 2.0
+        elif driver_type == "2_way_woofer_tweeter":
+            raw_base[idx_2k] -= 1.0
+            raw_base[idx_4k] -= 2.5
+
+        # 6. Compensación superior según fMax
+        raw_base[idx_8k] += 2.0 if f_max <= 15000.0 else 1.0
+        raw_base[idx_16k] += 1.0 if f_max >= 16000.0 else 0.0
 
     # 7a. Curva base validada o calculada
     custom_base = spk.get("base_eq_gains")
@@ -400,9 +555,12 @@ def calculate_dsp_profile(
         for i in range(len(ISO_BANDS_HZ))
     ]
 
-    # 8. Efectos DSP seguros + Compensación de Posición Acústica (Boundary Gain)
+    # 8. Efectos DSP seguros + Compensación de Posición Acústica (Boundary) + Ajuste/Sibilancia Audífonos
     bass_pct = clamp(bass_boost_pct, 0.0, 100.0)
-    safe_bass_hz = round_js(clamp(1.35 * f_min, 80.0, 160.0))
+    if is_headphone:
+        safe_bass_hz = round_js(clamp(1.45 * f_min, 45.0, 115.0))
+    else:
+        safe_bass_hz = round_js(clamp(1.35 * f_min, 80.0, 160.0))
     safe_bass_gain_db = round_to_half_db((bass_pct / 100.0) * 6.0)
 
     vocal_pct = clamp(vocal_clarity_pct, 0.0, 100.0)
@@ -418,7 +576,7 @@ def calculate_dsp_profile(
     bass_shelf_db = clamp(bass_db, -6.0, 6.0)
     treble_shelf_db = clamp(treble_db, -6.0, 6.0)
 
-    placement_key = placement_mode if placement_mode in PLACEMENT_MODES else "free"
+    placement_key = placement_mode if (not is_headphone and placement_mode in PLACEMENT_MODES) else "free"
     placement_cfg = PLACEMENT_MODES[placement_key]
     placement_gain_db = float(placement_cfg["gain_db"])
     placement_freq_hz = (
@@ -427,12 +585,39 @@ def calculate_dsp_profile(
         else float(placement_cfg["freq_hz"])
     )
 
+    fit_key = fit_mode if (is_headphone and fit_mode in FIT_MODES) else "sealed"
+    fit_cfg = FIT_MODES[fit_key]
+    fit_gain_db = float(fit_cfg["gain_db"])
+    fit_freq_hz = float(fit_cfg["freq_hz"])
+    fit_sec_gain_db = float(fit_cfg["secondary_gain_db"])
+    fit_sec_freq_hz = float(fit_cfg["secondary_freq_hz"])
+
+    sib_default = bool(spk.get("sibilanceGuardDefault", False)) or is_anti_fatigue
+    sib_enabled = sib_default if sibilance_guard_enabled is None else bool(sibilance_guard_enabled)
+    sib_hz = clamp(
+        safe_float(
+            sibilance_guard_hz if sibilance_guard_hz is not None else spk.get("sibilanceGuardHz"),
+            6800.0,
+        ),
+        4500.0,
+        10000.0,
+    )
+    default_sib_cut = -3.5 if sib_enabled else 0.0
+    sib_cut_db = clamp(
+        safe_float(sibilance_cut_db, default_sib_cut) if sibilance_cut_db is not None else default_sib_cut,
+        -8.0,
+        0.0,
+    )
+    if not sib_enabled:
+        sib_cut_db = 0.0
+
     clean_notches = normalize_notch_filters(notch_filters, f_max=f_max)
 
     effect_band_offsets: list[float] = []
+    min_safe_freq = max(40.0 if is_headphone else 60.0, hpf_hz * 0.8)
     for freq in ISO_BANDS_HZ:
         delta = 0.0
-        if safe_bass_gain_db > 0 and freq >= max(60.0, hpf_hz * 0.8):
+        if safe_bass_gain_db > 0 and freq >= min_safe_freq:
             delta += safe_bass_gain_db * _bell_weight(float(freq), float(safe_bass_hz), 0.55)
         if vocal_pct > 0:
             delta += vocal_clarity_cut_db * _bell_weight(float(freq), 250.0, 0.45)
@@ -441,6 +626,12 @@ def calculate_dsp_profile(
             delta += eval_shelf_db(float(freq), placement_freq_hz, 0.7071, placement_gain_db, "low")
         elif placement_key == "outdoor" and freq >= max(70.0, float(hpf_hz) * 0.85):
             delta += placement_gain_db * _bell_weight(float(freq), placement_freq_hz, 0.60)
+        if is_headphone and abs(fit_gain_db) >= 0.01:
+            delta += eval_shelf_db(float(freq), fit_freq_hz, 0.7071, fit_gain_db, "low")
+        if is_headphone and abs(fit_sec_gain_db) >= 0.01:
+            delta += eval_peaking_db(float(freq), fit_sec_freq_hz, 1.2, fit_sec_gain_db)
+        if sib_enabled and abs(sib_cut_db) >= 0.01:
+            delta += eval_peaking_db(float(freq), sib_hz, 2.6, sib_cut_db)
         for notch in clean_notches:
             delta += eval_peaking_db(float(freq), notch["fc"], notch["q"], notch["gain_db"])
         effect_band_offsets.append(round_to_half_db(delta))
@@ -453,6 +644,8 @@ def calculate_dsp_profile(
     # 9. Pre-Ganancia segura anti-clipping
     max_band_boost = max([0.0, *final_gains])
     outdoor_boost_db = placement_gain_db if placement_key == "outdoor" else 0.0
+    fit_pos_low_db = max(0.0, fit_gain_db) if is_headphone else 0.0
+    fit_pos_mid_db = max(0.0, fit_sec_gain_db) if is_headphone else 0.0
     if (
         safe_bass_gain_db > 0
         or vocal_clarity_boost_db > 0
@@ -460,6 +653,8 @@ def calculate_dsp_profile(
         or bass_shelf_db > 0
         or treble_shelf_db > 0
         or outdoor_boost_db > 0
+        or fit_pos_low_db > 0
+        or fit_pos_mid_db > 0
     ):
         nearest_idx = 0
         min_bass_dist = float("inf")
@@ -482,6 +677,7 @@ def calculate_dsp_profile(
             + max(0.0, final_gains[nearest_idx])
             + max(0.0, bass_shelf_db)
             + outdoor_boost_db
+            + fit_pos_low_db
         )
         peak_at_outdoor = (
             outdoor_boost_db + max(0.0, final_gains[nearest_outdoor_idx]) + max(0.0, bass_shelf_db)
@@ -493,8 +689,8 @@ def calculate_dsp_profile(
             if psycho_headroom_db > 0
             else 0.0
         )
-        peak_at_vocal = vocal_clarity_boost_db + max(0.0, final_gains[5], final_gains[6])
-        peak_at_shelf_low = max(0.0, bass_shelf_db) + max(0.0, final_gains[1], final_gains[2])
+        peak_at_vocal = vocal_clarity_boost_db + fit_pos_mid_db + max(0.0, final_gains[5], final_gains[6])
+        peak_at_shelf_low = max(0.0, bass_shelf_db) + fit_pos_low_db + max(0.0, final_gains[0], final_gains[1], final_gains[2])
         peak_at_shelf_high = max(0.0, treble_shelf_db) + max(0.0, final_gains[8], final_gains[9])
 
         max_band_boost = max(
@@ -514,13 +710,20 @@ def calculate_dsp_profile(
     pre_gain_linear = 10.0 ** (pre_gain_db / 20.0)
 
     # 10. Limitador protector y compresor suave
-    limiter_threshold_db = -1.0
-    if p_rms <= 10.0:
-        limiter_threshold_db = -3.0
-    elif p_rms <= 40.0:
-        limiter_threshold_db = -2.0
-    if is_night_dialogue:
-        limiter_threshold_db = min(limiter_threshold_db, -3.0)
+    if is_headphone:
+        limiter_threshold_db = -1.5
+        if fit_cfg.get("limiter_ceiling_db") is not None:
+            limiter_threshold_db = min(limiter_threshold_db, float(fit_cfg["limiter_ceiling_db"]))
+        if is_night_dialogue or is_anti_fatigue:
+            limiter_threshold_db = min(limiter_threshold_db, -2.5)
+    else:
+        limiter_threshold_db = -1.0
+        if p_rms <= 10.0:
+            limiter_threshold_db = -3.0
+        elif p_rms <= 40.0:
+            limiter_threshold_db = -2.0
+        if is_night_dialogue:
+            limiter_threshold_db = min(limiter_threshold_db, -3.0)
 
     base_comp_ratio = round(1.0 + (loud_pct / 100.0) * 1.8, 2)
     compressor = {
@@ -549,7 +752,20 @@ def calculate_dsp_profile(
         invert_polarity=invert_polarity,
     )
 
+    cf_default = bool(spk.get("crossfeedDefault", False))
+    cf_enabled = cf_default if crossfeed_enabled is None else bool(crossfeed_enabled)
+    cf_strength = clamp(
+        safe_float(crossfeed_strength, 0.28) if crossfeed_strength is not None else 0.28,
+        0.0,
+        0.45,
+    )
+    if effective_mono or not is_headphone and crossfeed_enabled is not True:
+        cf_effective = False
+    else:
+        cf_effective = cf_enabled and cf_strength > 0.01
+
     return {
+        "device_class": resolved_device_class,
         "bands_hz": list(ISO_BANDS_HZ),
         "q_factor": EQ_FILTER_Q,
         "hpf_hz": hpf_hz,
@@ -569,6 +785,27 @@ def calculate_dsp_profile(
             "kind": placement_cfg["kind"],
             "freq_hz": placement_freq_hz,
             "gain_db": placement_gain_db,
+        },
+        "fit": {
+            "id": fit_key,
+            "label": fit_cfg["label"],
+            "short_label": fit_cfg["short_label"],
+            "freq_hz": fit_freq_hz,
+            "gain_db": fit_gain_db if is_headphone else 0.0,
+            "secondary_freq_hz": fit_sec_freq_hz,
+            "secondary_gain_db": fit_sec_gain_db if is_headphone else 0.0,
+        },
+        "sibilance_guard": {
+            "enabled": sib_enabled,
+            "freq_hz": round(sib_hz, 1),
+            "gain_db": round_to_half_db(sib_cut_db),
+            "q": 2.6,
+        },
+        "crossfeed": {
+            "enabled": cf_effective,
+            "requested": cf_enabled,
+            "strength": round(cf_strength, 3),
+            "cutoff_hz": CROSSFEED_CUTOFF_HZ,
         },
         "notch_filters": clean_notches,
         "mono_recommended": mono_recommended,
@@ -749,6 +986,37 @@ def design_biquad_high_shelf(
     return _design_biquad_high_shelf_cached(round(safe_fc, 2), round(s, 4), round(safe_gain, 3), round(safe_fs, 2))
 
 
+@lru_cache(maxsize=512)
+def _design_biquad_lowpass_cached(
+    fc_q: float,
+    q_q: float,
+    fs_q: float,
+) -> tuple[float, float, float, float, float]:
+    w0 = (2.0 * math.pi * fc_q) / fs_q
+    cos_w0 = math.cos(w0)
+    alpha = math.sin(w0) / (2.0 * q_q)
+
+    b0 = (1.0 - cos_w0) * 0.5
+    b1 = 1.0 - cos_w0
+    b2 = (1.0 - cos_w0) * 0.5
+    a0 = max(1e-9, 1.0 + alpha)
+    a1 = -2.0 * cos_w0
+    a2 = 1.0 - alpha
+    return (b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0)
+
+
+def design_biquad_lowpass(
+    fc: float,
+    q: float = 0.7071,
+    fs: float = DEFAULT_SAMPLE_RATE_HZ,
+) -> tuple[float, float, float, float, float]:
+    """Coeficientes RBJ Low-Pass Filter normalizados a fs (usado en Crossfeed <700 Hz)."""
+    safe_fs = max(8000.0, safe_float(fs, DEFAULT_SAMPLE_RATE_HZ))
+    safe_fc = clamp(safe_float(fc, CROSSFEED_CUTOFF_HZ), 40.0, safe_fs * 0.45)
+    safe_q = clamp(safe_float(q, 0.7071), 0.2, 10.0)
+    return _design_biquad_lowpass_cached(round(safe_fc, 3), round(safe_q, 4), round(safe_fs, 2))
+
+
 def build_biquad_chain(
     dsp: dict[str, Any],
     fs: float = DEFAULT_SAMPLE_RATE_HZ,
@@ -761,22 +1029,31 @@ def build_biquad_chain(
     swap_lr: bool | None = None,
     invert_left: bool | None = None,
     invert_right: bool | None = None,
+    fit_mode: str | None = None,
+    crossfeed_enabled: bool | None = None,
+    crossfeed_strength: float | None = None,
+    sibilance_guard_enabled: bool | None = None,
+    sibilance_guard_hz: float | None = None,
+    sibilance_cut_db: float | None = None,
 ) -> dict[str, Any]:
     """
-    Construye la cadena fija de 23 etapas Biquad en tiempo real para el motor WASAPI:
+    Construye la cadena fija de 26 etapas Biquad en tiempo real para el motor WASAPI:
       - [0..1]   2 etapas HPF 12 dB/oct en cascada (= 24 dB/oct Butterworth)
       - [2..11]  10 etapas Peaking EQ ISO (31 Hz - 16 kHz, Q=1.414)
-      - [12]     1 etapa Refuerzo de Bajos Seguro (max(1.35 * fMin, HPF, 85 Hz))
+      - [12]     1 etapa Refuerzo de Bajos Seguro (max(1.35 * fMin, HPF, 45/85 Hz))
       - [13..15] 3 etapas Claridad Vocal (250 Hz + 2500 Hz + 4500 Hz)
       - [16..17] 2 etapas Shelf opcionales (graves 140 Hz / agudos 6000 Hz)
       - [18]     1 etapa Compensación de Posición Acústica (Pared/Esquina/Exterior)
       - [19..22] 4 slots fijos de Filtros Notch de resonancias de gabinete
+      - [23..24] 2 slots de Compensación de Ajuste/Sello de Audífono (Fit Low-Shelf + Mid/High)
+      - [25]     1 slot Anti-Sibilancia Protector (6.5 - 8.5 kHz)
 
-    Mantener un número fijo de 23 slots (con IDENTITY_BIQUAD cuando están en 0 dB)
+    Mantener un número fijo de 26 slots (con IDENTITY_BIQUAD cuando están en 0 dB)
     preserva exactamente los registros de estado z1/z2 entre cambios de slider sin clics.
     """
     safe_fs = max(8000.0, safe_float(fs, DEFAULT_SAMPLE_RATE_HZ))
-    hpf_hz = safe_float(dsp.get("hpf_hz"), 100.0)
+    is_headphone = str(dsp.get("device_class") or "speaker") == "headphone"
+    hpf_hz = safe_float(dsp.get("hpf_hz"), 22.0 if is_headphone else 100.0)
     q_factor = safe_float(dsp.get("q_factor"), EQ_FILTER_Q)
     bands = dsp.get("bands_hz") or list(ISO_BANDS_HZ)
     gains = dsp.get("final_gains") or [0.0] * 10
@@ -801,10 +1078,11 @@ def build_biquad_chain(
         gain_db = safe_float(gains[idx], 0.0) if idx < len(gains) else 0.0
         biquads.append(design_biquad_peaking(band_f, q_factor, gain_db, safe_fs))
 
-    # 3. Refuerzo de Bajos Seguro (nunca por debajo del corte HPF ni de 85 Hz)
+    # 3. Refuerzo de Bajos Seguro
     safe_bass_gain = safe_float(fx.get("safe_bass_gain_db"), 0.0)
     raw_safe_bass_hz = safe_float(fx.get("safe_bass_hz"), 135.0)
-    effective_bass_hz = max(raw_safe_bass_hz, 85.0, hpf_hz if hpf_enabled else 0.0)
+    min_safe_bass = 45.0 if is_headphone else 85.0
+    effective_bass_hz = max(raw_safe_bass_hz, min_safe_bass, hpf_hz if hpf_enabled else 0.0)
     biquads.append(design_biquad_peaking(effective_bass_hz, 1.05, safe_bass_gain, safe_fs))
 
     # 4. Claridad Vocal suave (250 Hz limpieza + 2500 Hz presencia + 4500 Hz aire)
@@ -840,11 +1118,58 @@ def build_biquad_chain(
         else:
             biquads.append(IDENTITY_BIQUAD)
 
+    # 8. 2 slots fijos para Compensación de Ajuste/Sello en Audífonos (Fit)
+    fit_info = dsp.get("fit") or {}
+    if fit_mode is not None and fit_mode in FIT_MODES and is_headphone:
+        fit_cfg = FIT_MODES[fit_mode]
+        fit_g1 = float(fit_cfg["gain_db"])
+        fit_f1 = float(fit_cfg["freq_hz"])
+        fit_g2 = float(fit_cfg["secondary_gain_db"])
+        fit_f2 = float(fit_cfg["secondary_freq_hz"])
+        fit_ceil = fit_cfg.get("limiter_ceiling_db")
+    else:
+        fit_g1 = safe_float(fit_info.get("gain_db"), 0.0)
+        fit_f1 = safe_float(fit_info.get("freq_hz"), 110.0)
+        fit_g2 = safe_float(fit_info.get("secondary_gain_db"), 0.0)
+        fit_f2 = safe_float(fit_info.get("secondary_freq_hz"), 6000.0)
+        fit_id = str(fit_info.get("id") or "sealed")
+        fit_ceil = FIT_MODES.get(fit_id, {}).get("limiter_ceiling_db")
+
+    if abs(fit_g1) >= 0.01:
+        biquads.append(design_biquad_low_shelf(fit_f1, 0.7071, fit_g1, safe_fs))
+    else:
+        biquads.append(IDENTITY_BIQUAD)
+
+    if abs(fit_g2) >= 0.01:
+        biquads.append(design_biquad_peaking(fit_f2, 1.2, fit_g2, safe_fs))
+    else:
+        biquads.append(IDENTITY_BIQUAD)
+
+    # 9. 1 slot fijo Anti-Sibilancia
+    sib_info = dsp.get("sibilance_guard") or {}
+    sib_en = bool(sib_info.get("enabled", False)) if sibilance_guard_enabled is None else bool(sibilance_guard_enabled)
+    sib_hz = clamp(
+        safe_float(sibilance_guard_hz if sibilance_guard_hz is not None else sib_info.get("freq_hz"), 6800.0),
+        4500.0,
+        min(10000.0, safe_fs * 0.45),
+    )
+    sib_cut = clamp(
+        safe_float(sibilance_cut_db if sibilance_cut_db is not None else sib_info.get("gain_db"), -3.5 if sib_en else 0.0),
+        -8.0,
+        0.0,
+    )
+    if sib_en and abs(sib_cut) >= 0.01:
+        biquads.append(design_biquad_peaking(sib_hz, 2.6, sib_cut, safe_fs))
+    else:
+        biquads.append(IDENTITY_BIQUAD)
+
     limiter_info = dsp.get("limiter") or {}
     comp_info = dsp.get("compressor") or {}
     ceiling_db = -0.5
     if limiter_enabled:
         ceiling_db = min(ceiling_db, safe_float(limiter_info.get("threshold_db"), -1.0))
+        if is_headphone and fit_ceil is not None:
+            ceiling_db = min(ceiling_db, float(fit_ceil))
 
     base_routing = dsp.get("routing") or {}
     routing = compute_channel_routing(
@@ -855,14 +1180,41 @@ def build_biquad_chain(
         invert_right=bool(base_routing.get("invert_right", False)) if invert_right is None else bool(invert_right),
     )
 
+    cf_info = dsp.get("crossfeed") or {}
+    cf_en = bool(cf_info.get("enabled", False)) if crossfeed_enabled is None else bool(crossfeed_enabled)
+    cf_strength = clamp(
+        safe_float(crossfeed_strength if crossfeed_strength is not None else cf_info.get("strength"), 0.28),
+        0.0,
+        0.45,
+    )
+    cf_cutoff = clamp(safe_float(cf_info.get("cutoff_hz"), CROSSFEED_CUTOFF_HZ), 250.0, min(1400.0, safe_fs * 0.35))
+    cf_active = bool(cf_en and not routing["mono_mode"] and cf_strength > 0.01)
+    if cf_active:
+        cf_lpf_coeffs = design_biquad_lowpass(cf_cutoff, q=0.7071, fs=safe_fs)
+        direct_gain = 1.0 / (1.0 + cf_strength)
+        cross_gain = cf_strength / (1.0 + cf_strength)
+    else:
+        cf_lpf_coeffs = IDENTITY_BIQUAD
+        direct_gain = 1.0
+        cross_gain = 0.0
+
     biquads_tuple = tuple(biquads)
     return {
+        "device_class": "headphone" if is_headphone else "speaker",
         "sample_rate_hz": safe_fs,
         "pre_gain_db": safe_float(dsp.get("pre_gain_db"), 0.0),
         "pre_gain_linear": safe_float(dsp.get("pre_gain_linear"), 1.0),
         "biquads": biquads,
         "biquads_tuple": biquads_tuple,
         "routing": routing,
+        "crossfeed": {
+            "enabled": cf_active,
+            "strength": round(cf_strength, 3),
+            "cutoff_hz": cf_cutoff,
+            "direct_gain": round(direct_gain, 6),
+            "cross_gain": round(cross_gain, 6),
+            "lpf_coeffs": cf_lpf_coeffs,
+        },
         "notch_filters": notches,
         "compressor": {
             "enabled": bool(comp_info.get("enabled", False)),

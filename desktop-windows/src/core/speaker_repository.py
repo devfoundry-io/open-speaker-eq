@@ -17,12 +17,51 @@ from pathlib import Path
 from typing import Any
 
 from core.eq_calculator import (
+    ALL_PRESETS,
+    FIT_MODES,
+    HEADPHONE_PRESETS,
     ISO_BANDS_HZ,
     PLACEMENT_MODES,
+    PRESET_ORDER,
+    HEADPHONE_PRESET_ORDER,
     clamp,
     normalize_notch_filters,
     safe_float,
     to_slug,
+)
+
+SPEAKER_CATEGORIES: tuple[str, ...] = (
+    "compact_portable",
+    "tower_subwoofer",
+    "party_trolley",
+    "soundbar",
+    "bookshelf",
+)
+HEADPHONE_CATEGORIES: tuple[str, ...] = (
+    "over_ear_closed",
+    "on_ear_portable",
+    "iem_wired",
+    "tws_in_ear",
+    "gaming_headset",
+    "open_ear_bone",
+)
+VALID_DRIVER_TYPES: tuple[str, ...] = (
+    "full_range",
+    "2_way_woofer_tweeter",
+    "dynamic_headphone",
+    "iem_dynamic",
+    "hybrid_dd_ba",
+    "bone_conduction",
+)
+VALID_ENCLOSURE_TYPES: tuple[str, ...] = (
+    "passive_radiator_compact",
+    "bass_reflex_plastic",
+    "bass_reflex_plastic_large",
+    "closed_back_plastic",
+    "in_ear_sealed",
+    "semi_in_ear",
+    "open_back_foam",
+    "open_ear_acoustic",
 )
 
 EMBEDDED_SPEAKERS: list[dict[str, Any]] = [
@@ -281,6 +320,381 @@ EMBEDDED_SPEAKERS: list[dict[str, Any]] = [
         "notchHintsHz": [280, 2400],
         "notes": "El diseño vertical 360° utiliza comúnmente un único transductor interno (Downmix Mono -3 dB recomendado) y presenta resonancia del tubo plástico entre 250 y 300 Hz más pérdida de agudos por difracción superior.",
     },
+    {
+        "id": "hp-over-ear-closed-generic",
+        "deviceClass": "headphone",
+        "model_name": "Audífonos Over-Ear Cerrados de Diadema (genéricos)",
+        "brand": "Genérica (Categoría Audífonos)",
+        "category": "over_ear_closed",
+        "is_generic_category_profile": True,
+        "confidence_level": "estimado",
+        "data_source": "Estimación acústica comunitaria para diademas cerradas circunmaurales genéricas con transductores dinámicos de 40 mm y copas plásticas.",
+        "claimed_pmpo_label": None,
+        "model_aliases": [
+            "Diadema Over-Ear cerrada Bluetooth o 3.5 mm (genérica)",
+            "Audífonos de estudio cerrados económicos",
+            "Cascos circumaurales cerrados genéricos",
+        ],
+        "specs": {
+            "freq_min_hz": 24,
+            "freq_max_hz": 20000,
+            "impedance_ohms": 32,
+            "power_rms_watts": 0.05,
+            "power_peak_watts": 0.1,
+            "sensitivity_db": 100,
+            "driver_type": "dynamic_headphone",
+            "enclosure_type": "closed_back_plastic",
+            "form_factor": "over_ear",
+        },
+        "connections": ["aux", "bluetooth"],
+        "channel_mode": "stereo",
+        "bluetooth_keywords": ["Wireless Headphone", "Over-Ear", "BT Headphone"],
+        "base_eq_gains": [-1.0, -2.0, -2.5, -1.5, 0.5, 0.5, 1.5, 1.0, -1.5, 0.5],
+        "recommendedFit": "sealed",
+        "monoRecommended": False,
+        "crossfeedDefault": True,
+        "sibilanceGuardDefault": False,
+        "sibilanceGuardHz": 6800,
+        "notchHintsHz": [220, 6800],
+        "notes": "Las diademas cerradas económicas suelen acumular resonancia en 125–250 Hz por copas plásticas poco amortiguadas y presentar un pico en 6–7 kHz. El Crossfeed suave (<700 Hz) reduce la fatiga auditiva en escucha prolongada.",
+    },
+    {
+        "id": "hp-on-ear-portable-generic",
+        "deviceClass": "headphone",
+        "model_name": "Audífonos On-Ear Portátiles Plegables (genéricos)",
+        "brand": "Genérica (Categoría Audífonos)",
+        "category": "on_ear_portable",
+        "is_generic_category_profile": True,
+        "confidence_level": "estimado",
+        "data_source": "Estimación acústica comunitaria para diademas supraaurales plegables sobre la oreja con drivers de 30–40 mm y almohadillas sintéticas.",
+        "claimed_pmpo_label": None,
+        "model_aliases": [
+            "Audífonos On-Ear plegables Bluetooth/AUX (genéricos)",
+            "Diadema portátil sobre la oreja",
+            "Cascos compactos supraaurales",
+        ],
+        "specs": {
+            "freq_min_hz": 32,
+            "freq_max_hz": 18500,
+            "impedance_ohms": 32,
+            "power_rms_watts": 0.04,
+            "power_peak_watts": 0.08,
+            "sensitivity_db": 99,
+            "driver_type": "dynamic_headphone",
+            "enclosure_type": "closed_back_plastic",
+            "form_factor": "on_ear",
+        },
+        "connections": ["bluetooth", "aux"],
+        "channel_mode": "stereo",
+        "bluetooth_keywords": ["On-Ear", "BT-Headset", "Stereo Headphone"],
+        "base_eq_gains": [1.5, 1.0, -1.5, -2.0, 0.5, 1.0, 1.5, 0.5, -1.0, 1.0],
+        "recommendedFit": "loose",
+        "monoRecommended": False,
+        "crossfeedDefault": True,
+        "sibilanceGuardDefault": False,
+        "sibilanceGuardHz": 7000,
+        "notchHintsHz": [250, 7000],
+        "notes": "Al apoyar sobre el pabellón auditivo sin sellado completo, los On-Ear pierden subgrave bajo 60 Hz y abultan la zona nasal en 250 Hz. Se recomienda usar el modo Ajuste Suelto si se escuchan delgados al aire libre.",
+    },
+    {
+        "id": "hp-iem-wired-generic",
+        "deviceClass": "headphone",
+        "model_name": "Audífonos In-Ear Alámbricos IEM 3.5 mm (genéricos)",
+        "brand": "Genérica (Categoría Audífonos)",
+        "category": "iem_wired",
+        "is_generic_category_profile": True,
+        "confidence_level": "estimado",
+        "data_source": "Estimación acústica comunitaria para monitores intrauditivos alámbricos de un driver dinámico de 10 mm con cable de 3.5 mm.",
+        "claimed_pmpo_label": None,
+        "model_aliases": [
+            "IEM dinámico genérico 3.5 mm",
+            "Chícharos con gomita intrauditivos con cable",
+            "Monitores In-Ear económicos de un driver",
+        ],
+        "specs": {
+            "freq_min_hz": 20,
+            "freq_max_hz": 20000,
+            "impedance_ohms": 16,
+            "power_rms_watts": 0.02,
+            "power_peak_watts": 0.05,
+            "sensitivity_db": 106,
+            "driver_type": "iem_dynamic",
+            "enclosure_type": "in_ear_sealed",
+            "form_factor": "iem",
+        },
+        "connections": ["aux"],
+        "channel_mode": "stereo",
+        "base_eq_gains": [-1.5, -2.0, -1.5, -1.0, 1.0, 1.0, -0.5, -1.5, -2.0, 0.0],
+        "recommendedFit": "sealed",
+        "monoRecommended": False,
+        "crossfeedDefault": True,
+        "sibilanceGuardDefault": True,
+        "sibilanceGuardHz": 6800,
+        "notchHintsHz": [4500, 6800],
+        "notes": "Los In-Ear genéricos suelen aplicar una curva en V pronunciada (graves inflados en 62–125 Hz y pico sibilante entre 4.5 y 8 kHz dentro del canal auditivo). El protector Anti-Sibilancia y el Crossfeed suavizan la escucha.",
+    },
+    {
+        "id": "hp-chifi-hybrid-iem",
+        "deviceClass": "headphone",
+        "model_name": "IEM Chi-Fi Híbridos Multi-Driver DD+BA (genéricos)",
+        "brand": "Genérica (Categoría Audífonos)",
+        "category": "iem_wired",
+        "is_generic_category_profile": True,
+        "confidence_level": "estimado",
+        "data_source": "Estimación acústica comunitaria para monitores intrauditivos híbridos con driver dinámico para graves y armadura balanceada para agudos.",
+        "claimed_pmpo_label": None,
+        "model_aliases": [
+            "IEM híbrido DD + BA (genérico)",
+            "Monitor Chi-Fi multi-driver con cable desmontable",
+            "In-Ear de armadura balanceada e imán dinámico",
+        ],
+        "specs": {
+            "freq_min_hz": 18,
+            "freq_max_hz": 22000,
+            "impedance_ohms": 24,
+            "power_rms_watts": 0.02,
+            "power_peak_watts": 0.05,
+            "sensitivity_db": 108,
+            "driver_type": "hybrid_dd_ba",
+            "enclosure_type": "in_ear_sealed",
+            "form_factor": "iem_hybrid",
+        },
+        "connections": ["aux"],
+        "channel_mode": "stereo",
+        "base_eq_gains": [0.5, -0.5, -1.0, -1.0, 0.5, 1.0, -1.5, -2.5, -3.5, -1.0],
+        "recommendedFit": "sealed",
+        "monoRecommended": False,
+        "crossfeedDefault": True,
+        "sibilanceGuardDefault": True,
+        "sibilanceGuardHz": 7500,
+        "notchHintsHz": [4200, 7500],
+        "notes": "Los híbridos DD+BA destacan por gran detalle, pero su transductor de armadura balanceada suele generar picos metálicos en 4–8 kHz. Se doma ese brillo extremo manteniendo subgraves limpios y voces naturales.",
+    },
+    {
+        "id": "hp-tws-silicone-tips",
+        "deviceClass": "headphone",
+        "model_name": "Auriculares TWS con Gomitas de Silicón (genéricos)",
+        "brand": "Genérica (Categoría Audífonos)",
+        "category": "tws_in_ear",
+        "is_generic_category_profile": True,
+        "confidence_level": "estimado",
+        "data_source": "Estimación acústica comunitaria para auriculares inalámbricos verdaderos (TWS) con puntas de silicón selladas.",
+        "claimed_pmpo_label": None,
+        "model_aliases": [
+            "Audífonos TWS Bluetooth con gomitas (genéricos)",
+            "Auriculares inalámbricos intrauditivos con estuche",
+            "Earbuds TWS con sellado de silicón",
+        ],
+        "specs": {
+            "freq_min_hz": 22,
+            "freq_max_hz": 20000,
+            "impedance_ohms": 16,
+            "power_rms_watts": 0.015,
+            "power_peak_watts": 0.03,
+            "sensitivity_db": 104,
+            "driver_type": "iem_dynamic",
+            "enclosure_type": "in_ear_sealed",
+            "form_factor": "tws_in_ear",
+        },
+        "connections": ["bluetooth"],
+        "channel_mode": "stereo",
+        "bluetooth_keywords": ["TWS", "TWS Earbuds", "BT5.3", "Earbuds"],
+        "base_eq_gains": [-2.0, -2.5, -2.0, -1.0, 1.0, 1.5, 0.5, -1.0, -1.5, 0.5],
+        "recommendedFit": "sealed",
+        "monoRecommended": False,
+        "crossfeedDefault": True,
+        "sibilanceGuardDefault": True,
+        "sibilanceGuardHz": 6600,
+        "notchHintsHz": [125, 6600],
+        "notes": "Muchos TWS económicos vienen pre-ecualizados de fábrica con exceso en 60–125 Hz y agudos comprimidos por el códec Bluetooth. Este perfil limpia el retumbo y protege contra fatiga auditiva en traslados.",
+    },
+    {
+        "id": "hp-tws-semi-in-ear",
+        "deviceClass": "headphone",
+        "model_name": "Auriculares TWS Semi-In-Ear Tipo Bastón Sin Gomita (genéricos)",
+        "brand": "Genérica (Categoría Audífonos)",
+        "category": "tws_in_ear",
+        "is_generic_category_profile": True,
+        "confidence_level": "estimado",
+        "data_source": "Estimación acústica comunitaria para auriculares TWS de carcasa rígida sin puntas de silicón (diseño abierto tipo bastón).",
+        "claimed_pmpo_label": None,
+        "model_aliases": [
+            "TWS sin gomita tipo bastón (genéricos)",
+            "Auriculares Bluetooth semi-abiertos de oído",
+            "Earbuds rígidos inalámbricos sin silicón",
+        ],
+        "specs": {
+            "freq_min_hz": 45,
+            "freq_max_hz": 18500,
+            "impedance_ohms": 32,
+            "power_rms_watts": 0.015,
+            "power_peak_watts": 0.03,
+            "sensitivity_db": 100,
+            "driver_type": "dynamic_headphone",
+            "enclosure_type": "semi_in_ear",
+            "form_factor": "tws_semi_in_ear",
+        },
+        "connections": ["bluetooth"],
+        "channel_mode": "stereo",
+        "bluetooth_keywords": ["Semi-In-Ear", "TWS Pro", "BT Earphone"],
+        "base_eq_gains": [1.5, 3.0, 2.0, -1.5, -0.5, 0.5, -1.0, -1.5, -1.0, 0.5],
+        "recommendedFit": "loose",
+        "monoRecommended": False,
+        "crossfeedDefault": True,
+        "sibilanceGuardDefault": True,
+        "sibilanceGuardHz": 6500,
+        "notchHintsHz": [250, 3500],
+        "notes": "Al no usar gomita de silicón existe fuga natural de graves por debajo de 125 Hz y resonancia nasal en 250 Hz / 3.5 kHz. El perfil compensa la pérdida de cuerpo sin forzar distorsión sub-sónica.",
+    },
+    {
+        "id": "hp-gaming-headset-generic",
+        "deviceClass": "headphone",
+        "model_name": "Diadema Gaming Genérica USB / 3.5 mm con Micrófono",
+        "brand": "Genérica (Categoría Audífonos)",
+        "category": "gaming_headset",
+        "is_generic_category_profile": True,
+        "confidence_level": "estimado",
+        "data_source": "Estimación acústica comunitaria para auriculares de diadema gamer con drivers de 50 mm, micrófono boom y conexión USB o 3.5 mm.",
+        "claimed_pmpo_label": None,
+        "model_aliases": [
+            "Diadema gamer económica USB/AUX (genérica)",
+            "Headset gaming con micrófono 50 mm",
+            "Cascos para videojuegos PC y consola",
+        ],
+        "specs": {
+            "freq_min_hz": 28,
+            "freq_max_hz": 19000,
+            "impedance_ohms": 32,
+            "power_rms_watts": 0.05,
+            "power_peak_watts": 0.1,
+            "sensitivity_db": 102,
+            "driver_type": "dynamic_headphone",
+            "enclosure_type": "closed_back_plastic",
+            "form_factor": "gaming_headset",
+        },
+        "connections": ["usb", "aux"],
+        "channel_mode": "stereo",
+        "base_eq_gains": [-1.5, -2.5, -3.0, -2.0, 1.0, 1.5, 2.0, 1.5, -1.0, 1.0],
+        "recommendedFit": "sealed",
+        "monoRecommended": False,
+        "crossfeedDefault": True,
+        "sibilanceGuardDefault": False,
+        "sibilanceGuardHz": 7200,
+        "notchHintsHz": [160, 7200],
+        "notes": "Las diademas gaming económicas exageran 100–250 Hz para explosiones, tapando pasos y voces de equipo. Limpiar el medio-grave y realzar 1–4 kHz mejora drásticamente la ubicación espacial.",
+    },
+    {
+        "id": "hp-open-ear-bone-conduction",
+        "deviceClass": "headphone",
+        "model_name": "Audífonos Open-Ear / Clip Auricular / Conducción Ósea (genéricos)",
+        "brand": "Genérica (Categoría Audífonos)",
+        "category": "open_ear_bone",
+        "is_generic_category_profile": True,
+        "confidence_level": "estimado",
+        "data_source": "Estimación acústica comunitaria para auriculares deportivos abiertos de clip oreja o transductor de conducción ósea Bluetooth.",
+        "claimed_pmpo_label": None,
+        "model_aliases": [
+            "Audífonos de conducción ósea deportivos (genéricos)",
+            "Auriculares Open-Ear tipo clip OWS",
+            "Diadema deportiva abierta sin tapar oído",
+        ],
+        "specs": {
+            "freq_min_hz": 85,
+            "freq_max_hz": 16000,
+            "impedance_ohms": 16,
+            "power_rms_watts": 0.03,
+            "power_peak_watts": 0.06,
+            "sensitivity_db": 88,
+            "driver_type": "bone_conduction",
+            "enclosure_type": "open_ear_acoustic",
+            "form_factor": "open_ear",
+        },
+        "connections": ["bluetooth"],
+        "channel_mode": "stereo",
+        "bluetooth_keywords": ["OpenEar", "OWS", "Bone Conduction"],
+        "base_eq_gains": [-4.0, -2.0, 2.5, -1.0, -0.5, 1.0, 1.5, 0.5, -1.5, 1.0],
+        "recommendedFit": "fabric-open",
+        "monoRecommended": False,
+        "crossfeedDefault": False,
+        "sibilanceGuardDefault": True,
+        "sibilanceGuardHz": 6400,
+        "notchHintsHz": [280, 6400],
+        "notes": "Los transductores abiertos o de conducción ósea vibran molestosamente bajo 80 Hz y pierden calidez vocal. El filtro paso alto protege contra zumbido mecánico y refuerza 125 Hz y 1–2 kHz con claridad segura al aire libre.",
+    },
+    {
+        "id": "hp-retro-mini-headband",
+        "deviceClass": "headphone",
+        "model_name": "Mini-Diadema Retro Ligera con Almohadillas de Esponja (genérica)",
+        "brand": "Genérica (Categoría Audífonos)",
+        "category": "on_ear_portable",
+        "is_generic_category_profile": True,
+        "confidence_level": "estimado",
+        "data_source": "Estimación acústica comunitaria para mini-diademas ligeras de aro metálico delgado con espuma abierta y drivers de 30 mm.",
+        "claimed_pmpo_label": None,
+        "model_aliases": [
+            "Mini-diadema retro con esponja (genérica)",
+            "Audífonos clásicos ligeros estilo ochentero",
+            "Diadema fina de espuma abierta 3.5 mm / BT",
+        ],
+        "specs": {
+            "freq_min_hz": 50,
+            "freq_max_hz": 17500,
+            "impedance_ohms": 32,
+            "power_rms_watts": 0.03,
+            "power_peak_watts": 0.06,
+            "sensitivity_db": 98,
+            "driver_type": "dynamic_headphone",
+            "enclosure_type": "open_back_foam",
+            "form_factor": "retro_headband",
+        },
+        "connections": ["aux", "bluetooth"],
+        "channel_mode": "stereo",
+        "base_eq_gains": [1.0, 2.5, 1.5, -1.0, 0.0, 0.5, 0.0, -1.5, -0.5, 1.5],
+        "recommendedFit": "fabric-open",
+        "monoRecommended": False,
+        "crossfeedDefault": True,
+        "sibilanceGuardDefault": False,
+        "sibilanceGuardHz": 6800,
+        "notchHintsHz": [4000, 6800],
+        "notes": "Las esponjas abiertas brindan un sonido aireado y natural, pero pierden cuerpo por debajo de 90 Hz y pueden sonar metálicas cerca de 4 kHz. Ajustar a Tela/Abierto aporta calidez musical sin recargar la presión sonora.",
+    },
+    {
+        "id": "hp-usbc-dac-flat-earbud",
+        "deviceClass": "headphone",
+        "model_name": "Audífonos USB-C con DAC Integrado / Monitoreo Económico (genéricos)",
+        "brand": "Genérica (Categoría Audífonos)",
+        "category": "iem_wired",
+        "is_generic_category_profile": True,
+        "confidence_level": "estimado",
+        "data_source": "Estimación acústica comunitaria para auriculares intrauditivos con chip DAC digital USB-C integrado sin ecualización de fábrica.",
+        "claimed_pmpo_label": None,
+        "model_aliases": [
+            "Audífonos USB-C digitales genéricos",
+            "In-Ear con conector Tipo-C para PC y móvil",
+            "Auriculares de monitoreo plano económico USB-C",
+        ],
+        "specs": {
+            "freq_min_hz": 24,
+            "freq_max_hz": 20000,
+            "impedance_ohms": 32,
+            "power_rms_watts": 0.02,
+            "power_peak_watts": 0.04,
+            "sensitivity_db": 103,
+            "driver_type": "iem_dynamic",
+            "enclosure_type": "in_ear_sealed",
+            "form_factor": "usb_c_iem",
+        },
+        "connections": ["usb"],
+        "channel_mode": "stereo",
+        "base_eq_gains": [1.0, 0.5, -0.5, -1.0, 0.5, 0.5, -0.5, -2.0, -2.5, 0.0],
+        "recommendedFit": "sealed",
+        "monoRecommended": False,
+        "crossfeedDefault": True,
+        "sibilanceGuardDefault": True,
+        "sibilanceGuardHz": 7000,
+        "notchHintsHz": [4000, 7000],
+        "notes": "Los auriculares USB-C económicos suelen traer un chip DAC sin filtro pasobajos suave en 4–8 kHz, generando dureza digital en voces y platillos. Este perfil suaviza esa zona y recupera equilibrio tonal.",
+    },
 ]
 
 VALID_SPATIAL_MODES = ("dual_stereo", "dual_mono", "stereo_pair_lr")
@@ -330,8 +744,26 @@ def resolve_resource_path(relative_path: str) -> Path | None:
     return None
 
 
+def _infer_device_class_repo(raw: dict[str, Any]) -> str:
+    raw_cls = str(raw.get("deviceClass") or raw.get("device_class") or "").strip().lower()
+    if raw_cls in ("headphone", "headphones"):
+        return "headphone"
+    if raw_cls == "speaker":
+        return "speaker"
+    if str(raw.get("category") or "").strip() in HEADPHONE_CATEGORIES:
+        return "headphone"
+    specs = raw.get("specs") if isinstance(raw.get("specs"), dict) else {}
+    form = str(specs.get("form_factor") or "").strip().lower()
+    if any(
+        k in form
+        for k in ("headphone", "over_ear", "on_ear", "iem", "tws", "open_ear", "headset", "retro_headband", "earbud")
+    ):
+        return "headphone"
+    return "speaker"
+
+
 def sanitize_speaker(raw: Any) -> dict[str, Any] | None:
-    """Valida y normaliza un perfil de bocina tolerando claves faltantes o nulas."""
+    """Valida y normaliza un perfil de bocina o audífono tolerando claves faltantes o nulas."""
     if not isinstance(raw, dict):
         return None
 
@@ -341,29 +773,40 @@ def sanitize_speaker(raw: Any) -> dict[str, Any] | None:
 
     sid = str(raw.get("id") or "").strip() or to_slug(model_name)
     raw_specs = raw.get("specs") if isinstance(raw.get("specs"), dict) else {}
+    device_class = _infer_device_class_repo(raw)
+    is_headphone = device_class == "headphone"
 
-    f_min = clamp(safe_float(raw_specs.get("freq_min_hz"), 100.0), 30.0, 300.0)
-    f_max = clamp(safe_float(raw_specs.get("freq_max_hz"), 14000.0), 8000.0, 24000.0)
+    if is_headphone:
+        f_min = clamp(safe_float(raw_specs.get("freq_min_hz"), 24.0), 18.0, 300.0)
+        f_max = clamp(safe_float(raw_specs.get("freq_max_hz"), 20000.0), 8000.0, 40000.0)
+        p_rms = clamp(safe_float(raw_specs.get("power_rms_watts"), 0.03), 0.01, 500.0)
+        impedance = clamp(safe_float(raw_specs.get("impedance_ohms"), 32.0), 2.0, 600.0)
+        default_driver = "dynamic_headphone"
+        default_enclosure = "closed_back_plastic"
+    else:
+        f_min = clamp(safe_float(raw_specs.get("freq_min_hz"), 100.0), 30.0, 300.0)
+        f_max = clamp(safe_float(raw_specs.get("freq_max_hz"), 14000.0), 8000.0, 24000.0)
+        p_rms = clamp(safe_float(raw_specs.get("power_rms_watts"), 6.0), 1.0, 500.0)
+        impedance = clamp(safe_float(raw_specs.get("impedance_ohms"), 4.0), 2.0, 600.0)
+        default_driver = "full_range"
+        default_enclosure = "passive_radiator_compact"
+
     if f_min >= f_max:
         f_max = max(8000.0, f_min + 1000.0)
 
-    p_rms = clamp(safe_float(raw_specs.get("power_rms_watts"), 6.0), 1.0, 500.0)
-    impedance = clamp(safe_float(raw_specs.get("impedance_ohms"), 4.0), 2.0, 16.0)
+    driver_type = str(raw_specs.get("driver_type") or default_driver)
+    if driver_type not in VALID_DRIVER_TYPES:
+        driver_type = default_driver
 
-    driver_type = str(raw_specs.get("driver_type") or "full_range")
-    if driver_type not in ("full_range", "2_way_woofer_tweeter"):
-        driver_type = "full_range"
-
-    enclosure_type = str(raw_specs.get("enclosure_type") or "passive_radiator_compact")
-    if enclosure_type not in (
-        "passive_radiator_compact",
-        "bass_reflex_plastic",
-        "bass_reflex_plastic_large",
-    ):
-        enclosure_type = "passive_radiator_compact"
+    enclosure_type = str(raw_specs.get("enclosure_type") or default_enclosure)
+    if enclosure_type not in VALID_ENCLOSURE_TYPES:
+        enclosure_type = default_enclosure
 
     raw_placement = str(raw.get("recommendedPlacement") or "free").strip()
     recommended_placement = raw_placement if raw_placement in PLACEMENT_MODES else "free"
+
+    raw_fit = str(raw.get("recommendedFit") or "sealed").strip()
+    recommended_fit = raw_fit if raw_fit in FIT_MODES else "sealed"
 
     channel_mode = raw.get("channel_mode")
     if "monoRecommended" in raw and raw.get("monoRecommended") is not None:
@@ -379,34 +822,39 @@ def sanitize_speaker(raw: Any) -> dict[str, Any] | None:
             if 30.0 <= hz <= 16000.0 and hz not in notch_hints:
                 notch_hints.append(round(hz, 1))
 
+    specs_dict: dict[str, Any] = {
+        "freq_min_hz": f_min,
+        "freq_max_hz": f_max,
+        "impedance_ohms": impedance,
+        "power_rms_watts": p_rms,
+        "power_peak_watts": raw_specs.get("power_peak_watts"),
+        "sensitivity_db": raw_specs.get("sensitivity_db"),
+        "driver_type": driver_type,
+        "enclosure_type": enclosure_type,
+    }
+    if isinstance(raw_specs.get("form_factor"), str) and raw_specs["form_factor"].strip():
+        specs_dict["form_factor"] = raw_specs["form_factor"].strip()
+
     sanitized: dict[str, Any] = {
         "id": sid,
+        "deviceClass": device_class,
         "model_name": model_name,
-        "brand": str(raw.get("brand") or "Genérica"),
-        "category": str(raw.get("category") or "compact_portable"),
+        "brand": str(raw.get("brand") or ("Genérica (Categoría Audífonos)" if is_headphone else "Genérica")),
+        "category": str(raw.get("category") or ("over_ear_closed" if is_headphone else "compact_portable")),
         "is_generic_category_profile": bool(raw.get("is_generic_category_profile", True)),
         "confidence_level": str(raw.get("confidence_level") or "estimado"),
         "data_source": str(
             raw.get("data_source")
             or "Estimación física acústica en OpenSpeaker EQ (sin ficha oficial verificada)."
         ),
-        "claimed_pmpo_label": raw.get("claimed_pmpo_label"),
+        "claimed_pmpo_label": None if is_headphone else raw.get("claimed_pmpo_label"),
         "model_aliases": [
             str(a) for a in (raw.get("model_aliases") or []) if isinstance(a, str) and a.strip()
         ],
         "bluetooth_keywords": [
             str(k) for k in (raw.get("bluetooth_keywords") or []) if isinstance(k, str) and k.strip()
         ],
-        "specs": {
-            "freq_min_hz": f_min,
-            "freq_max_hz": f_max,
-            "impedance_ohms": impedance,
-            "power_rms_watts": p_rms,
-            "power_peak_watts": raw_specs.get("power_peak_watts"),
-            "sensitivity_db": raw_specs.get("sensitivity_db"),
-            "driver_type": driver_type,
-            "enclosure_type": enclosure_type,
-        },
+        "specs": specs_dict,
         "connections": [
             str(c) for c in (raw.get("connections") or ["bluetooth"]) if isinstance(c, str)
         ]
@@ -417,6 +865,12 @@ def sanitize_speaker(raw: Any) -> dict[str, Any] | None:
         "notchHintsHz": notch_hints,
         "notes": str(raw.get("notes") or ""),
     }
+
+    if is_headphone:
+        sanitized["recommendedFit"] = recommended_fit
+        sanitized["crossfeedDefault"] = bool(raw.get("crossfeedDefault", True))
+        sanitized["sibilanceGuardDefault"] = bool(raw.get("sibilanceGuardDefault", False))
+        sanitized["sibilanceGuardHz"] = clamp(safe_float(raw.get("sibilanceGuardHz"), 6800.0), 4500.0, 10000.0)
 
     raw_base_eq = raw.get("base_eq_gains")
     if isinstance(raw_base_eq, list) and len(raw_base_eq) == len(ISO_BANDS_HZ):
@@ -445,10 +899,18 @@ def default_dual_output_settings() -> dict[str, Any]:
 
 def default_settings() -> dict[str, Any]:
     return {
+        "active_device_class": "speaker",
         "speaker_id": "cat-compact-passive-radiator",
+        "headphone_id": "hp-over-ear-closed-generic",
         "compare_speaker_id": "",
         "preset_id": "flat_target",
+        "headphone_preset_id": "harman_smooth",
         "placement_mode": "free",
+        "fit_mode": "sealed",
+        "crossfeed_enabled": True,
+        "crossfeed_strength": 0.28,
+        "sibilance_guard_enabled": False,
+        "sibilance_guard_hz": 6800.0,
         "user_offsets_db": [0.0] * 10,
         "mic_offsets_db": [0.0] * 10,
         "notch_filters": [],
@@ -515,6 +977,24 @@ class SpeakerRepository:
                     merged.append(sanitized)
         return merged or copy.deepcopy(EMBEDDED_SPEAKERS)
 
+    @staticmethod
+    def get_device_class(speaker: dict[str, Any] | None) -> str:
+        if not isinstance(speaker, dict):
+            return "speaker"
+        return _infer_device_class_repo(speaker)
+
+    def get_speakers_by_class(
+        self,
+        device_class: str,
+        custom_speakers: list[dict[str, Any]] | None = None,
+    ) -> list[dict[str, Any]]:
+        target = "headphone" if str(device_class).lower() in ("headphone", "headphones") else "speaker"
+        return [
+            spk
+            for spk in self.get_all_speakers(custom_speakers)
+            if self.get_device_class(spk) == target
+        ]
+
     def find_speaker_by_id(
         self,
         speaker_id: str,
@@ -530,8 +1010,12 @@ class SpeakerRepository:
         self,
         query: str,
         custom_speakers: list[dict[str, Any]] | None = None,
+        device_class: str | None = None,
     ) -> list[dict[str, Any]]:
-        all_speakers = self.get_all_speakers(custom_speakers)
+        if device_class in ("speaker", "headphone"):
+            all_speakers = self.get_speakers_by_class(device_class, custom_speakers)
+        else:
+            all_speakers = self.get_all_speakers(custom_speakers)
         clean_q = _normalize_search_text(query)
         if not clean_q:
             return all_speakers
@@ -593,8 +1077,34 @@ class SpeakerRepository:
         else:
             merged["mic_offsets_db"] = [0.0] * 10
 
+        raw_dev_cls = str(merged.get("active_device_class") or "speaker").strip().lower()
+        merged["active_device_class"] = "headphone" if raw_dev_cls in ("headphone", "headphones") else "speaker"
+
+        merged["speaker_id"] = str(merged.get("speaker_id") or "cat-compact-passive-radiator").strip()
+        merged["headphone_id"] = str(merged.get("headphone_id") or "hp-over-ear-closed-generic").strip()
+
+        raw_preset = str(merged.get("preset_id") or "flat_target").strip()
+        merged["preset_id"] = raw_preset if raw_preset in ALL_PRESETS else "flat_target"
+
+        raw_hp_preset = str(merged.get("headphone_preset_id") or "harman_smooth").strip()
+        merged["headphone_preset_id"] = (
+            raw_hp_preset if raw_hp_preset in HEADPHONE_PRESETS else "harman_smooth"
+        )
+
         raw_place = str(merged.get("placement_mode") or "free").strip()
         merged["placement_mode"] = raw_place if raw_place in PLACEMENT_MODES else "free"
+
+        raw_fit = str(merged.get("fit_mode") or "sealed").strip()
+        merged["fit_mode"] = raw_fit if raw_fit in FIT_MODES else "sealed"
+
+        merged["crossfeed_enabled"] = bool(merged.get("crossfeed_enabled", True))
+        merged["crossfeed_strength"] = round(
+            clamp(safe_float(merged.get("crossfeed_strength"), 0.28), 0.0, 0.45), 3
+        )
+        merged["sibilance_guard_enabled"] = bool(merged.get("sibilance_guard_enabled", False))
+        merged["sibilance_guard_hz"] = round(
+            clamp(safe_float(merged.get("sibilance_guard_hz"), 6800.0), 4500.0, 10000.0), 1
+        )
         merged["notch_filters"] = normalize_notch_filters(merged.get("notch_filters"))
 
         merged["bass_boost_pct"] = int(clamp(safe_float(merged.get("bass_boost_pct"), 0.0), 0.0, 100.0))

@@ -203,7 +203,7 @@
                     </LinearLayout>
                 </LinearLayout>
 
-                <!-- Buscador y selector de bocina -->
+                <!-- Buscador y selector de bocina o audífono -->
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
@@ -212,13 +212,167 @@
                     android:orientation="vertical"
                     android:padding="16dp">
 
-                    <TextView
-                        android:layout_width="wrap_content"
+                    <LinearLayout
+                        android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:text="Perfil de Bocina"
-                        android:textColor="@color/text_primary"
-                        android:textSize="16sp"
-                        android:textStyle="bold" />
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <TextView
+                            android:id="@+id/speakerProfileHeading"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:text="Perfil de Bocina"
+                            android:textColor="@color/text_primary"
+                            android:textSize="16sp"
+                            android:textStyle="bold" />
+
+                        <com.google.android.material.chip.ChipGroup
+                            android:id="@+id/deviceClassChipGroup"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            app:selectionRequired="true"
+                            app:singleSelection="true">
+
+                            <com.google.android.material.chip.Chip
+                                android:id="@+id/chipClassSpeaker"
+                                style="@style/Widget.Material3.Chip.Filter"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:checked="true"
+                                android:text="Bocinas"
+                                android:textColor="@color/chip_text_selector"
+                                app:checkedIconVisible="false"
+                                app:chipBackgroundColor="@color/chip_bg_selector"
+                                app:chipCornerRadius="10dp"
+                                app:chipStrokeColor="@color/chip_stroke_selector"
+                                app:chipStrokeWidth="1dp" />
+
+                            <com.google.android.material.chip.Chip
+                                android:id="@+id/chipClassHeadphone"
+                                style="@style/Widget.Material3.Chip.Filter"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:text="Audífonos"
+                                android:textColor="@color/chip_text_selector"
+                                app:checkedIconVisible="false"
+                                app:chipBackgroundColor="@color/chip_bg_selector"
+                                app:chipCornerRadius="10dp"
+                                app:chipStrokeColor="@color/chip_stroke_selector"
+                                app:chipStrokeWidth="1dp" />
+                        </com.google.android.material.chip.ChipGroup>
+                    </LinearLayout>
+
+                    <HorizontalScrollView
+                        android:id="@+id/headphoneCategoryScroll"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:scrollbars="none"
+                        android:visibility="gone">
+
+                        <com.google.android.material.chip.ChipGroup
+                            android:id="@+id/headphoneCategoryChipGroup"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            app:selectionRequired="true"
+                            app:singleLine="true"
+                            app:singleSelection="true">
+
+                            <com.google.android.material.chip.Chip
+                                android:id="@+id/chipHpCatAll"
+                                style="@style/Widget.Material3.Chip.Filter"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:checked="true"
+                                android:text="Todos"
+                                android:textColor="@color/chip_text_selector"
+                                app:checkedIconVisible="false"
+                                app:chipBackgroundColor="@color/chip_bg_selector"
+                                app:chipCornerRadius="10dp"
+                                app:chipStrokeColor="@color/chip_stroke_selector"
+                                app:chipStrokeWidth="1dp" />
+
+                            <com.google.android.material.chip.Chip
+                                android:id="@+id/chipHpCatOverEar"
+                                style="@style/Widget.Material3.Chip.Filter"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:text="Over-Ear"
+                                android:textColor="@color/chip_text_selector"
+                                app:checkedIconVisible="false"
+                                app:chipBackgroundColor="@color/chip_bg_selector"
+                                app:chipCornerRadius="10dp"
+                                app:chipStrokeColor="@color/chip_stroke_selector"
+                                app:chipStrokeWidth="1dp" />
+
+                            <com.google.android.material.chip.Chip
+                                android:id="@+id/chipHpCatOnEar"
+                                style="@style/Widget.Material3.Chip.Filter"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:text="On-Ear / Retro"
+                                android:textColor="@color/chip_text_selector"
+                                app:checkedIconVisible="false"
+                                app:chipBackgroundColor="@color/chip_bg_selector"
+                                app:chipCornerRadius="10dp"
+                                app:chipStrokeColor="@color/chip_stroke_selector"
+                                app:chipStrokeWidth="1dp" />
+
+                            <com.google.android.material.chip.Chip
+                                android:id="@+id/chipHpCatIem"
+                                style="@style/Widget.Material3.Chip.Filter"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:text="IEM / Chi-Fi"
+                                android:textColor="@color/chip_text_selector"
+                                app:checkedIconVisible="false"
+                                app:chipBackgroundColor="@color/chip_bg_selector"
+                                app:chipCornerRadius="10dp"
+                                app:chipStrokeColor="@color/chip_stroke_selector"
+                                app:chipStrokeWidth="1dp" />
+
+                            <com.google.android.material.chip.Chip
+                                android:id="@+id/chipHpCatTws"
+                                style="@style/Widget.Material3.Chip.Filter"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:text="TWS"
+                                android:textColor="@color/chip_text_selector"
+                                app:checkedIconVisible="false"
+                                app:chipBackgroundColor="@color/chip_bg_selector"
+                                app:chipCornerRadius="10dp"
+                                app:chipStrokeColor="@color/chip_stroke_selector"
+                                app:chipStrokeWidth="1dp" />
+
+                            <com.google.android.material.chip.Chip
+                                android:id="@+id/chipHpCatGaming"
+                                style="@style/Widget.Material3.Chip.Filter"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:text="Gaming"
+                                android:textColor="@color/chip_text_selector"
+                                app:checkedIconVisible="false"
+                                app:chipBackgroundColor="@color/chip_bg_selector"
+                                app:chipCornerRadius="10dp"
+                                app:chipStrokeColor="@color/chip_stroke_selector"
+                                app:chipStrokeWidth="1dp" />
+
+                            <com.google.android.material.chip.Chip
+                                android:id="@+id/chipHpCatOpenEar"
+                                style="@style/Widget.Material3.Chip.Filter"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:text="Open-Ear / Óseo"
+                                android:textColor="@color/chip_text_selector"
+                                app:checkedIconVisible="false"
+                                app:chipBackgroundColor="@color/chip_bg_selector"
+                                app:chipCornerRadius="10dp"
+                                app:chipStrokeColor="@color/chip_stroke_selector"
+                                app:chipStrokeWidth="1dp" />
+                        </com.google.android.material.chip.ChipGroup>
+                    </HorizontalScrollView>
 
                     <EditText
                         android:id="@+id/speakerSearchInput"
@@ -360,8 +514,9 @@
                     </com.google.android.material.chip.ChipGroup>
                 </LinearLayout>
 
-                <!-- Posición acústica (Boundary Gain) -->
+                <!-- Posición acústica (Boundary Gain - Solo Bocinas) -->
                 <LinearLayout
+                    android:id="@+id/placementCard"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="14dp"
@@ -446,6 +601,135 @@
                         android:layout_marginTop="4dp"
                         android:text="Libre / Escritorio · Sin corrección de pared"
                         android:textColor="@color/text_secondary"
+                        android:textSize="12sp" />
+                </LinearLayout>
+
+                <!-- Ajuste, Sello, Crossfeed y Anti-Sibilancia (Solo Audífonos) -->
+                <LinearLayout
+                    android:id="@+id/headphoneFitCard"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="14dp"
+                    android:background="@drawable/bg_card_oled"
+                    android:orientation="vertical"
+                    android:padding="16dp"
+                    android:visibility="gone">
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="@string/fit_section"
+                        android:textColor="@color/accent_cyan"
+                        android:textSize="11sp"
+                        android:textStyle="bold" />
+
+                    <com.google.android.material.chip.ChipGroup
+                        android:id="@+id/fitChipGroup"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        app:selectionRequired="true"
+                        app:singleSelection="true">
+
+                        <com.google.android.material.chip.Chip
+                            android:id="@+id/chipFitSealed"
+                            style="@style/Widget.Material3.Chip.Filter"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:checked="true"
+                            android:text="@string/fit_sealed"
+                            android:textColor="@color/chip_text_selector"
+                            app:checkedIconVisible="false"
+                            app:chipBackgroundColor="@color/chip_bg_selector"
+                            app:chipCornerRadius="10dp"
+                            app:chipStrokeColor="@color/chip_stroke_selector"
+                            app:chipStrokeWidth="1dp" />
+
+                        <com.google.android.material.chip.Chip
+                            android:id="@+id/chipFitLoose"
+                            style="@style/Widget.Material3.Chip.Filter"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="@string/fit_loose"
+                            android:textColor="@color/chip_text_selector"
+                            app:checkedIconVisible="false"
+                            app:chipBackgroundColor="@color/chip_bg_selector"
+                            app:chipCornerRadius="10dp"
+                            app:chipStrokeColor="@color/chip_stroke_selector"
+                            app:chipStrokeWidth="1dp" />
+
+                        <com.google.android.material.chip.Chip
+                            android:id="@+id/chipFitFabric"
+                            style="@style/Widget.Material3.Chip.Filter"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="@string/fit_fabric"
+                            android:textColor="@color/chip_text_selector"
+                            app:checkedIconVisible="false"
+                            app:chipBackgroundColor="@color/chip_bg_selector"
+                            app:chipCornerRadius="10dp"
+                            app:chipStrokeColor="@color/chip_stroke_selector"
+                            app:chipStrokeWidth="1dp" />
+
+                        <com.google.android.material.chip.Chip
+                            android:id="@+id/chipFitCommute"
+                            style="@style/Widget.Material3.Chip.Filter"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="@string/fit_commute"
+                            android:textColor="@color/chip_text_selector"
+                            app:checkedIconVisible="false"
+                            app:chipBackgroundColor="@color/chip_bg_selector"
+                            app:chipCornerRadius="10dp"
+                            app:chipStrokeColor="@color/chip_stroke_selector"
+                            app:chipStrokeWidth="1dp" />
+                    </com.google.android.material.chip.ChipGroup>
+
+                    <TextView
+                        android:id="@+id/fitMetaText"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:text="Sellado / Gomita Firme (0 dB)"
+                        android:textColor="@color/text_secondary"
+                        android:textSize="12sp" />
+
+                    <View
+                        android:layout_width="match_parent"
+                        android:layout_height="1dp"
+                        android:layout_marginVertical="10dp"
+                        android:background="@color/oled_border" />
+
+                    <com.google.android.material.materialswitch.MaterialSwitch
+                        android:id="@+id/crossfeedSwitch"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:checked="true"
+                        android:minHeight="44dp"
+                        android:text="@string/crossfeed_switch_title"
+                        android:textColor="@color/text_primary"
+                        app:thumbTint="@color/switch_thumb_selector"
+                        app:trackTint="@color/switch_track_selector" />
+
+                    <com.google.android.material.materialswitch.MaterialSwitch
+                        android:id="@+id/sibilanceGuardSwitch"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:checked="false"
+                        android:minHeight="44dp"
+                        android:text="@string/sibilance_switch_title"
+                        android:textColor="@color/text_primary"
+                        app:thumbTint="@color/switch_thumb_selector"
+                        app:trackTint="@color/switch_track_selector" />
+
+                    <TextView
+                        android:id="@+id/headphoneSafetyMetaText"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="2dp"
+                        android:fontFamily="monospace"
+                        android:text="Limitador auditivo seguro (-1.5 a -2.5 dBFS)"
+                        android:textColor="@color/state_active"
                         android:textSize="12sp" />
                 </LinearLayout>
             </LinearLayout>
@@ -777,7 +1061,7 @@
                         android:id="@+id/safeLoudnessMetaText"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:text="Tope estricto +6.0 dB antes del limitador"
+                        android:text="Tope estricto +5.0 dB antes del limitador"
                         android:textColor="@color/text_secondary"
                         android:textSize="12sp" />
                     <com.google.android.material.slider.Slider
@@ -863,6 +1147,90 @@
                         android:text="@string/adaptive_loudness_default_meta"
                         android:textColor="@color/text_secondary"
                         android:textSize="12sp" />
+                    <!-- Sintonía Anti-Sibilancia (Audífonos) -->
+                    <LinearLayout
+                        android:id="@+id/sibilanceSlidersLayout"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="10dp"
+                        android:orientation="vertical"
+                        android:visibility="gone">
+
+                        <View
+                            android:layout_width="match_parent"
+                            android:layout_height="1dp"
+                            android:layout_marginBottom="10dp"
+                            android:background="@color/oled_border" />
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:orientation="horizontal">
+                            <TextView
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:text="Frecuencia Anti-Sibilancia"
+                                android:textColor="@color/text_primary"
+                                android:textStyle="bold" />
+                            <TextView
+                                android:id="@+id/sibilanceHzValueText"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:fontFamily="monospace"
+                                android:text="6800 Hz"
+                                android:textColor="@color/accent_cyan"
+                                android:textStyle="bold" />
+                        </LinearLayout>
+                        <com.google.android.material.slider.Slider
+                            android:id="@+id/sibilanceHzSlider"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:stepSize="100.0"
+                            android:value="6800.0"
+                            android:valueFrom="4500.0"
+                            android:valueTo="10000.0"
+                            app:haloColor="#3338BDF8"
+                            app:labelBehavior="gone"
+                            app:thumbColor="@color/accent_cyan"
+                            app:trackColorActive="@color/accent_cyan"
+                            app:trackColorInactive="@color/oled_border" />
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            android:orientation="horizontal">
+                            <TextView
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:text="Atenuación De-Ess (Q=2.6)"
+                                android:textColor="@color/text_primary"
+                                android:textStyle="bold" />
+                            <TextView
+                                android:id="@+id/sibilanceCutValueText"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:fontFamily="monospace"
+                                android:text="-3.5 dB"
+                                android:textColor="@color/accent_cyan"
+                                android:textStyle="bold" />
+                        </LinearLayout>
+                        <com.google.android.material.slider.Slider
+                            android:id="@+id/sibilanceCutSlider"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:stepSize="0.5"
+                            android:value="-3.5"
+                            android:valueFrom="-8.0"
+                            android:valueTo="0.0"
+                            app:haloColor="#3338BDF8"
+                            app:labelBehavior="gone"
+                            app:thumbColor="@color/accent_cyan"
+                            app:trackColorActive="@color/accent_cyan"
+                            app:trackColorInactive="@color/oled_border" />
+                    </LinearLayout>
                 </LinearLayout>
 
                 <!-- Protección Física -->

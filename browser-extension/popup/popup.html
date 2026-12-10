@@ -70,11 +70,26 @@
         </div>
       </section>
 
-      <!-- SELECTOR VISUAL DE BOCINA, POSICIÓN ACÚSTICA Y AUTO-SITIO -->
-      <section class="panel-card speaker-card" aria-label="Selector de bocina, posición y memoria por sitio">
+      <!-- SELECTOR VISUAL DE DISPOSITIVO, POSICIÓN/AJUSTE Y AUTO-SITIO -->
+      <section class="panel-card speaker-card" aria-label="Selector de bocina o audífono, posición y memoria por sitio">
         <div class="card-head">
-          <label for="speakerSelect" class="field-label">Tu bocina</label>
+          <label for="speakerSelect" id="speakerSectionLabel" class="field-label">Tu bocina</label>
           <span id="speakerBadgeLabel" class="type-tag">Compacta · HPF 100 Hz</span>
+        </div>
+
+        <div id="extDeviceClassSwitcher" class="device-class-switcher" role="group" aria-label="Tipo de dispositivo">
+          <button type="button" class="segment-btn is-selected" data-device-class="speaker" aria-pressed="true">Bocinas</button>
+          <button type="button" class="segment-btn" data-device-class="headphone" aria-pressed="false">Audífonos</button>
+        </div>
+
+        <div id="extHpCategoryRow" class="hp-category-row" role="group" aria-label="Categoría de audífono" hidden>
+          <button type="button" class="cat-filter-btn is-selected" data-hp-cat="all" aria-pressed="true">Todos</button>
+          <button type="button" class="cat-filter-btn" data-hp-cat="over_ear_closed" aria-pressed="false">Over-Ear</button>
+          <button type="button" class="cat-filter-btn" data-hp-cat="on_ear_portable" aria-pressed="false">On-Ear</button>
+          <button type="button" class="cat-filter-btn" data-hp-cat="iem_wired" aria-pressed="false">IEM / Chi-Fi</button>
+          <button type="button" class="cat-filter-btn" data-hp-cat="tws_in_ear" aria-pressed="false">TWS</button>
+          <button type="button" class="cat-filter-btn" data-hp-cat="gaming_headset" aria-pressed="false">Gaming</button>
+          <button type="button" class="cat-filter-btn" data-hp-cat="open_ear_bone" aria-pressed="false">Open-Ear</button>
         </div>
 
         <div class="speaker-controls">
@@ -85,7 +100,7 @@
             placeholder="Buscar modelo o alias (Echo Show 5, HM 805, barra, 360...)"
             autocomplete="off"
           >
-          <select id="speakerSelect" class="select-input" aria-label="Seleccionar perfil de bocina"></select>
+          <select id="speakerSelect" class="select-input" aria-label="Seleccionar perfil de bocina o audífono"></select>
         </div>
 
         <div class="specs-row tabular">
@@ -93,8 +108,8 @@
           <span id="speakerConfidence" class="confidence-text">estimado</span>
         </div>
 
-        <!-- POSICIÓN ACÚSTICA (BOUNDARY GAIN) -->
-        <div class="placement-block">
+        <!-- POSICIÓN ACÚSTICA (BOUNDARY GAIN PARA BOCINAS) -->
+        <div id="placementBlock" class="placement-block">
           <div class="card-head">
             <span class="sub-hint">Posición física de la bocina</span>
             <span id="placementReadout" class="sub-hint tabular">Libre</span>
@@ -104,6 +119,30 @@
             <button type="button" class="chip-btn" data-placement="wall">Pared</button>
             <button type="button" class="chip-btn" data-placement="corner">Esquina</button>
             <button type="button" class="chip-btn" data-placement="outdoor">Exterior</button>
+          </div>
+        </div>
+
+        <!-- AJUSTE / SELLO + CONFORT PARA AUDÍFONOS -->
+        <div id="headphoneFitBlock" class="placement-block" hidden>
+          <div class="card-head">
+            <span class="sub-hint">Ajuste / Sello</span>
+            <span id="fitReadout" class="sub-hint tabular">Sellado</span>
+          </div>
+          <div id="fitChipRow" class="chip-grid-4" role="group" aria-label="Ajuste o sello del audífono">
+            <button type="button" class="chip-btn is-selected" data-fit="sealed">Sello</button>
+            <button type="button" class="chip-btn" data-fit="loose">Suelto</button>
+            <button type="button" class="chip-btn" data-fit="fabric-open">Tela</button>
+            <button type="button" class="chip-btn" data-fit="commute">Transp.</button>
+          </div>
+          <div class="hp-quick-toggles">
+            <label class="hp-toggle-chip" for="extCrossfeedToggle">
+              <span>Crossfeed (&lt;700 Hz)</span>
+              <input id="extCrossfeedToggle" type="checkbox" class="toggle-switch toggle-switch-sm">
+            </label>
+            <label class="hp-toggle-chip" for="extSibilanceToggle">
+              <span>Anti-Sibilancia</span>
+              <input id="extSibilanceToggle" type="checkbox" class="toggle-switch toggle-switch-sm">
+            </label>
           </div>
         </div>
 
@@ -233,6 +272,28 @@
             <span id="fxStereoVal" class="fx-val tabular">100%</span>
           </div>
           <input id="fxStereoWidth" type="range" class="h-slider" min="50" max="150" step="5" value="100">
+        </div>
+
+        <!-- CONFORT DE AUDÍFONOS (ANTI-SIBILANCIA FINA) -->
+        <div id="extHeadphoneComfortBlock" class="hp-comfort-block" hidden>
+          <div class="divider-line"></div>
+          <div class="fx-row">
+            <div class="fx-head">
+              <div>
+                <label for="extSibilanceFreqSlider" class="fx-label">Frecuencia Anti-Sibilancia</label>
+                <span id="extSibilanceReadout" class="fx-sub tabular">6800 Hz · Corte -3.5 dB (Q=2.6)</span>
+              </div>
+              <span id="extSibilanceFreqVal" class="fx-val tabular">6.8 kHz</span>
+            </div>
+            <input id="extSibilanceFreqSlider" type="range" class="h-slider" min="4500" max="10000" step="100" value="6800">
+          </div>
+          <div class="fx-row">
+            <div class="fx-head">
+              <label for="extSibilanceCutSlider" class="fx-label">Atenuación de Sibilancia</label>
+              <span id="extSibilanceCutVal" class="fx-val tabular">-3.5 dB</span>
+            </div>
+            <input id="extSibilanceCutSlider" type="range" class="h-slider" min="-8" max="0" step="0.5" value="-3.5">
+          </div>
         </div>
 
         <!-- FILTROS NOTCH DE RESONANCIA -->

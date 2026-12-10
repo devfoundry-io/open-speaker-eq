@@ -87,7 +87,7 @@ jobs:
 
               with open(f"{root_dir}/data/speakers.json", "r", encoding="utf-8") as sf:
                   spk = json.load(sf)
-              assert len(spk["speakers"]) >= 8, "Catálogo de bocinas v2 incompleto"
+              assert len(spk["speakers"]) >= 18 and any(s.get("deviceClass") == "headphone" for s in spk["speakers"]), "Catálogo de bocinas/audífonos v2.1 incompleto"
 
               if target == "firefox":
                   gecko = m["browser_specific_settings"]["gecko"]

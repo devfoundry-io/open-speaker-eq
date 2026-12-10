@@ -32,7 +32,30 @@
     tower_subwoofer: 'Torre Multimedia',
     party_trolley: 'Cabina de Fiesta',
     soundbar: 'Barra de Sonido',
-    bookshelf: 'Monitores 2.0'
+    bookshelf: 'Monitores 2.0',
+    over_ear_closed: 'Over-Ear Cerrado',
+    on_ear_portable: 'On-Ear Portátil',
+    iem_wired: 'IEM / Chi-Fi',
+    tws_in_ear: 'TWS In-Ear',
+    gaming_headset: 'Gaming Headset',
+    open_ear_bone: 'Open-Ear / Óseo'
+  };
+
+  const SCENE_CARD_META = {
+    speaker: [
+      { id: 'music', title: 'Música', sub: 'Cuerpo y brillo', icon: '<path d="M9 18V5l12-2v13"></path><circle cx="6" cy="18" r="3"></circle><circle cx="18" cy="16" r="3"></circle>' },
+      { id: 'voice', title: 'Voz y Clases', sub: 'Diálogo nítido', icon: '<path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"></path><path d="M19 10v2a7 7 0 0 1-14 0v-2"></path><line x1="12" y1="19" x2="12" y2="22"></line>' },
+      { id: 'bass_safe', title: 'Graves Seguros', sub: 'Pegada sin daño', icon: '<rect x="4" y="2" width="16" height="20" rx="3"></rect><circle cx="12" cy="14" r="4"></circle><circle cx="12" cy="6" r="1"></circle>' },
+      { id: 'night-dialogue', title: 'Modo Noche', sub: 'Suave y claro', icon: '<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"></path>' }
+    ],
+    headphone: [
+      { id: 'harman_smooth', title: 'Harman Suave', sub: 'Balance referencia', icon: '<path d="M3 18v-6a9 9 0 0 1 18 0v6"></path><path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3Z"></path><path d="M3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3Z"></path>' },
+      { id: 'anti_fatigue', title: 'Anti-Fatiga', sub: 'Agudos suaves', icon: '<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"></path>' },
+      { id: 'clean_deep_bass', title: 'Sub-Grave Limpio', sub: 'Pegada sin retumbo', icon: '<circle cx="12" cy="12" r="9"></circle><circle cx="12" cy="12" r="3"></circle>' },
+      { id: 'hp_voice', title: 'Voces / Podcast', sub: 'Diálogo al frente', icon: '<path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"></path><path d="M19 10v2a7 7 0 0 1-14 0v-2"></path>' },
+      { id: 'gaming_stage', title: 'Gaming / Pasos', sub: 'Escena y detalle', icon: '<rect x="2" y="6" width="20" height="12" rx="4"></rect><line x1="6" y1="12" x2="10" y2="12"></line><line x1="8" y1="10" x2="8" y2="14"></line><circle cx="16" cy="11" r="1"></circle><circle cx="18" cy="13" r="1"></circle>' },
+      { id: 'spatial_cinema', title: 'Cine Espacial', sub: 'Amplitud y cuerpo', icon: '<rect x="3" y="4" width="18" height="14" rx="2"></rect><line x1="8" y1="21" x2="16" y2="21"></line><line x1="12" y1="18" x2="12" y2="21"></line>' }
+    ]
   };
 
   const initialSpeakers = EqCalc && Array.isArray(EqCalc.EMBEDDED_SPEAKERS)
@@ -40,6 +63,7 @@
     : [];
 
   const state = {
+    activeTab: 'inicio',
     activeTabId: null,
     activeTabUrl: '',
     siteHostname: '',
@@ -50,6 +74,8 @@
     engineLabel: Api && typeof Api.getEngineLabel === 'function' ? Api.getEngineLabel() : 'Motor Universal',
     speakers: initialSpeakers,
     filteredSpeakers: initialSpeakers.slice(),
+    deviceClassView: 'speaker',
+    hpCategoryFilter: 'all',
     advancedOpen: false,
     resetConfirmArmed: false,
     resetConfirmTimer: null,
@@ -69,6 +95,11 @@
       limiterEnabled: true,
       bypassed: false,
       placementMode: 'free',
+      fitMode: 'sealed',
+      crossfeedEnabled: null,
+      sibilanceGuardEnabled: null,
+      sibilanceGuardHz: null,
+      sibilanceCutDb: -3.5,
       notchFilters: [],
       monoMode: false,
       balanceLr: 0,
@@ -90,13 +121,22 @@
     popupError: document.getElementById('popupError'),
     tabVolumeSlider: document.getElementById('tabVolumeSlider'),
     tabVolumeVal: document.getElementById('tabVolumeVal'),
+    speakerSectionLabel: document.getElementById('speakerSectionLabel'),
+    extDeviceClassSwitcher: document.getElementById('extDeviceClassSwitcher'),
+    extHpCategoryRow: document.getElementById('extHpCategoryRow'),
     speakerSearch: document.getElementById('speakerSearch'),
     speakerSelect: document.getElementById('speakerSelect'),
     speakerBadgeLabel: document.getElementById('speakerBadgeLabel'),
     speakerConfidence: document.getElementById('speakerConfidence'),
     speakerSpecsLine: document.getElementById('speakerSpecsLine'),
+    placementBlock: document.getElementById('placementBlock'),
     placementReadout: document.getElementById('placementReadout'),
     placementChipRow: document.getElementById('placementChipRow'),
+    headphoneFitBlock: document.getElementById('headphoneFitBlock'),
+    fitReadout: document.getElementById('fitReadout'),
+    fitChipRow: document.getElementById('fitChipRow'),
+    extCrossfeedToggle: document.getElementById('extCrossfeedToggle'),
+    extSibilanceToggle: document.getElementById('extSibilanceToggle'),
     siteMemoryToggle: document.getElementById('siteMemoryToggle'),
     siteHostLabel: document.getElementById('siteHostLabel'),
     presetRow: document.getElementById('presetRow'),
@@ -120,6 +160,12 @@
     fxStereoWidth: document.getElementById('fxStereoWidth'),
     fxStereoVal: document.getElementById('fxStereoVal'),
     fxStereoSub: document.getElementById('fxStereoSub'),
+    extHeadphoneComfortBlock: document.getElementById('extHeadphoneComfortBlock'),
+    extSibilanceReadout: document.getElementById('extSibilanceReadout'),
+    extSibilanceFreqVal: document.getElementById('extSibilanceFreqVal'),
+    extSibilanceFreqSlider: document.getElementById('extSibilanceFreqSlider'),
+    extSibilanceCutVal: document.getElementById('extSibilanceCutVal'),
+    extSibilanceCutSlider: document.getElementById('extSibilanceCutSlider'),
     extNotchHintsRow: document.getElementById('extNotchHintsRow'),
     extNotchFreqInput: document.getElementById('extNotchFreqInput'),
     extAddNotchBtn: document.getElementById('extAddNotchBtn'),
@@ -214,10 +260,14 @@
           return;
         }
         const desired = Number(input.value);
-        const basePlusPreset = calc.calculateDspProfile(getActiveSpeaker(), {
-          presetId: state.settings.presetId,
-          userOffsetsDb: new Array(10).fill(0)
-        }).finalGains[idx];
+        const curDsp = state.currentDsp;
+        const basePlusPreset = curDsp
+          ? ((curDsp.baseGains[idx] || 0) + (curDsp.presetOffsets[idx] || 0))
+          : calc.calculateDspProfile(getActiveSpeaker(), {
+              deviceClass: typeof calc.inferDeviceClass === 'function' ? calc.inferDeviceClass(getActiveSpeaker()) : 'speaker',
+              presetId: state.settings.presetId,
+              userOffsetsDb: new Array(10).fill(0)
+            }).finalGains[idx];
         state.settings.userOffsetsDb[idx] = calc.roundToHalfDb(desired - basePlusPreset);
         refreshUiAndSync();
       });
@@ -241,11 +291,82 @@
     });
   }
 
+  function formatPowerSpec(specs, isHp) {
+    const p = Number(specs && specs.power_rms_watts) || 0;
+    const z = Number(specs && specs.impedance_ohms) || (isHp ? 32 : 4);
+    if (isHp || p < 1) {
+      const powerText = p < 1 ? `${Math.round(p * 1000)} mW` : `${p} W RMS`;
+      return `${powerText} · ${z} Ω`;
+    }
+    return `${p} W RMS`;
+  }
+
+  function renderDeviceClassUi() {
+    const isHp = state.deviceClassView === 'headphone';
+    if (dom.speakerSectionLabel) {
+      dom.speakerSectionLabel.textContent = isHp ? 'Tu audífono' : 'Tu bocina';
+    }
+    if (dom.extDeviceClassSwitcher) {
+      dom.extDeviceClassSwitcher.querySelectorAll('button[data-device-class]').forEach((btn) => {
+        const match = btn.getAttribute('data-device-class') === state.deviceClassView;
+        btn.classList.toggle('is-selected', match);
+        btn.setAttribute('aria-pressed', String(match));
+      });
+    }
+    if (dom.extHpCategoryRow) {
+      dom.extHpCategoryRow.hidden = !isHp;
+      dom.extHpCategoryRow.querySelectorAll('button[data-hp-cat]').forEach((btn) => {
+        const match = btn.getAttribute('data-hp-cat') === state.hpCategoryFilter;
+        btn.classList.toggle('is-selected', match);
+        btn.setAttribute('aria-pressed', String(match));
+      });
+    }
+    if (dom.speakerSearch) {
+      dom.speakerSearch.placeholder = isHp
+        ? 'Buscar audífono (IEM, Chi-Fi, TWS, Over-Ear, Open-Ear...)'
+        : 'Buscar modelo o alias (Echo Show 5, HM 805, barra, 360...)';
+    }
+  }
+
+  function renderPresetCards(isHp) {
+    if (!dom.presetRow) return;
+    const list = isHp ? SCENE_CARD_META.headphone : SCENE_CARD_META.speaker;
+    const desiredType = isHp ? 'headphone' : 'speaker';
+    if (dom.presetRow.dataset.renderedClass !== desiredType) {
+      dom.presetRow.dataset.renderedClass = desiredType;
+      dom.presetRow.innerHTML = '';
+      list.forEach((item) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'scene-card';
+        btn.setAttribute('data-preset', item.id);
+        btn.innerHTML = `<svg class="scene-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">${item.icon}</svg><span class="scene-title"></span><span class="scene-sub"></span>`;
+        btn.querySelector('.scene-title').textContent = item.title;
+        btn.querySelector('.scene-sub').textContent = item.sub;
+        dom.presetRow.appendChild(btn);
+      });
+    }
+
+    dom.presetRow.querySelectorAll('button[data-preset]').forEach((btn) => {
+      btn.classList.toggle('is-selected', btn.getAttribute('data-preset') === state.settings.presetId);
+    });
+    if (dom.flatResetPresetBtn) {
+      const neutralPreset = isHp ? 'harman_smooth' : 'flat_target';
+      dom.flatResetPresetBtn.setAttribute('data-preset', neutralPreset);
+      dom.flatResetPresetBtn.textContent = isHp ? 'Perfil Harman' : 'Perfil neutro';
+      dom.flatResetPresetBtn.classList.toggle('is-selected', state.settings.presetId === neutralPreset);
+    }
+  }
+
   function renderSpeakersSelect() {
     const eqCalc = EqCalc || resolveEqCalc();
     const all = [...(state.settings.customSpeakers || []), ...state.speakers];
+    const isHp = state.deviceClassView === 'headphone';
     state.filteredSpeakers = eqCalc && typeof eqCalc.searchSpeakers === 'function'
-      ? eqCalc.searchSpeakers(all, dom.speakerSearch.value)
+      ? eqCalc.searchSpeakers(all, dom.speakerSearch.value, {
+          deviceClass: state.deviceClassView,
+          category: isHp ? state.hpCategoryFilter : 'all'
+        })
       : all.slice();
     dom.speakerSelect.innerHTML = '';
 
@@ -266,6 +387,45 @@
       }
       dom.speakerSelect.appendChild(opt);
     });
+  }
+
+  function applyDeviceSelection(speakerId) {
+    const eqCalc = EqCalc || resolveEqCalc();
+    const all = [...(state.settings.customSpeakers || []), ...state.speakers];
+    const target = all.find((s) => s.id === speakerId) || all[0];
+    if (!target) return;
+
+    const prevSpk = getActiveSpeaker();
+    const prevIsHp = eqCalc && typeof eqCalc.inferDeviceClass === 'function'
+      ? eqCalc.inferDeviceClass(prevSpk) === 'headphone'
+      : false;
+    const nextIsHp = eqCalc && typeof eqCalc.inferDeviceClass === 'function'
+      ? eqCalc.inferDeviceClass(target) === 'headphone'
+      : target.deviceClass === 'headphone';
+
+    state.settings.speakerId = target.id;
+    state.settings.userOffsetsDb = new Array(10).fill(0);
+    state.settings.notchFilters = [];
+    state.deviceClassView = nextIsHp ? 'headphone' : 'speaker';
+
+    const hpPresets = (eqCalc && eqCalc.HEADPHONE_PRESETS) || {};
+    if (nextIsHp !== prevIsHp) {
+      if (nextIsHp && !hpPresets[state.settings.presetId]) {
+        state.settings.presetId = 'harman_smooth';
+      } else if (!nextIsHp && hpPresets[state.settings.presetId]) {
+        state.settings.presetId = 'flat_target';
+      }
+    }
+
+    state.settings.placementMode = target.recommendedPlacement || 'free';
+    state.settings.fitMode = target.recommendedFit || 'sealed';
+    state.settings.crossfeedEnabled = null;
+    state.settings.sibilanceGuardEnabled = null;
+    state.settings.sibilanceGuardHz = null;
+    state.settings.sibilanceCutDb = -3.5;
+
+    renderDeviceClassUi();
+    renderSpeakersSelect();
   }
 
   function renderStatusBanner(spk) {
@@ -368,13 +528,24 @@
     const spk = getActiveSpeaker() ||
       (Array.isArray(eqCalc.EMBEDDED_SPEAKERS) && eqCalc.EMBEDDED_SPEAKERS[0]) ||
       { id: 'cat-compact-passive-radiator', model_name: 'Genérica', specs: { freq_min_hz: 100, freq_max_hz: 14000, power_rms_watts: 6 } };
+    const deviceClass = typeof eqCalc.inferDeviceClass === 'function'
+      ? eqCalc.inferDeviceClass(spk)
+      : (spk.deviceClass === 'headphone' ? 'headphone' : 'speaker');
+    const isHp = deviceClass === 'headphone';
+
     const dsp = eqCalc.calculateDspProfile(spk, {
+      deviceClass,
       presetId: state.settings.presetId,
       userOffsetsDb: state.settings.userOffsetsDb,
       bassBoostPct: state.settings.bassBoostPct,
       vocalClarityPct: state.settings.vocalClarityPct,
       safeLoudnessPct: state.settings.safeLoudnessPct,
       placementMode: state.settings.placementMode,
+      fitMode: state.settings.fitMode,
+      crossfeedEnabled: state.settings.crossfeedEnabled,
+      sibilanceGuardEnabled: state.settings.sibilanceGuardEnabled,
+      sibilanceGuardHz: state.settings.sibilanceGuardHz,
+      sibilanceCutDb: state.settings.sibilanceCutDb,
       notchFilters: state.settings.notchFilters,
       monoMode: state.settings.monoMode,
       balanceLr: (Number(state.settings.balanceLr) || 0) / 100,
@@ -383,7 +554,8 @@
     });
     state.currentDsp = dsp;
 
-    dom.engineBadge.textContent = `${state.engineLabel} · v2.0`;
+    renderDeviceClassUi();
+    dom.engineBadge.textContent = `${state.engineLabel} · v2.1`;
 
     if (dom.loudnessMatchBtn) {
       const lm = state.settings.loudnessMatch !== false;
@@ -406,12 +578,15 @@
     dom.tabVolumeSlider.value = String(tabVol);
     dom.tabVolumeVal.textContent = `${tabVol}%`;
 
-    const catText = CATEGORY_LABELS[spk.category] || 'Altavoz';
+    const catText = CATEGORY_LABELS[spk.category] || (isHp ? 'Audífono' : 'Altavoz');
     const isMono = Boolean(spk.monoRecommended || spk.channel_mode === 'mono');
     const monoTag = isMono ? ' · MONO' : '';
     dom.speakerBadgeLabel.textContent = `${catText}${monoTag} · HPF ${dsp.hpfHz} Hz`;
     dom.speakerConfidence.textContent = spk.confidence_level || 'estimado';
-    dom.speakerSpecsLine.textContent = `${spk.specs.power_rms_watts} W RMS · ${spk.specs.freq_min_hz}–${spk.specs.freq_max_hz} Hz · HPF ${dsp.hpfHz} Hz`;
+    dom.speakerSpecsLine.textContent = `${formatPowerSpec(spk.specs, isHp)} · ${spk.specs.freq_min_hz}–${spk.specs.freq_max_hz} Hz · HPF ${dsp.hpfHz} Hz`;
+
+    if (dom.placementBlock) dom.placementBlock.hidden = isHp;
+    if (dom.headphoneFitBlock) dom.headphoneFitBlock.hidden = !isHp;
 
     if (dom.placementChipRow) {
       dom.placementChipRow.querySelectorAll('button[data-placement]').forEach((btn) => {
@@ -420,6 +595,42 @@
     }
     if (dom.placementReadout && dsp.placement) {
       dom.placementReadout.textContent = dsp.placement.label;
+    }
+
+    if (dom.fitChipRow) {
+      dom.fitChipRow.querySelectorAll('button[data-fit]').forEach((btn) => {
+        btn.classList.toggle('is-selected', btn.getAttribute('data-fit') === state.settings.fitMode);
+      });
+    }
+    if (dom.fitReadout && dsp.fit) {
+      dom.fitReadout.textContent = dsp.fit.shortLabel || dsp.fit.label;
+    }
+
+    const cfState = dsp.crossfeed || {};
+    if (dom.extCrossfeedToggle) {
+      dom.extCrossfeedToggle.checked = Boolean(cfState.enabled);
+      dom.extCrossfeedToggle.disabled = Boolean(state.settings.monoMode);
+    }
+
+    const sibState = dsp.sibilanceGuard || {};
+    if (dom.extSibilanceToggle) {
+      dom.extSibilanceToggle.checked = Boolean(sibState.enabled);
+    }
+    if (dom.extHeadphoneComfortBlock) {
+      dom.extHeadphoneComfortBlock.hidden = !isHp;
+    }
+    if (dom.extSibilanceFreqSlider && dom.extSibilanceFreqVal && dom.extSibilanceCutSlider && dom.extSibilanceCutVal) {
+      const sibHz = Math.round(Number(sibState.freqHz) || 6800);
+      const sibCut = Number(state.settings.sibilanceCutDb ?? -3.5);
+      dom.extSibilanceFreqSlider.value = String(sibHz);
+      dom.extSibilanceFreqVal.textContent = `${(sibHz / 1000).toFixed(1)} kHz`;
+      dom.extSibilanceCutSlider.value = String(sibCut);
+      dom.extSibilanceCutVal.textContent = `${sibCut.toFixed(1)} dB`;
+      if (dom.extSibilanceReadout) {
+        dom.extSibilanceReadout.textContent = sibState.enabled
+          ? `Activo · ${sibHz} Hz (${sibCut.toFixed(1)} dB, Q=2.6)`
+          : `Apagado (${sibHz} Hz listo)`;
+      }
     }
 
     if (state.siteHostname) {
@@ -434,17 +645,14 @@
       dom.siteHostLabel.textContent = 'Disponible en páginas web http/https';
     }
 
-    dom.presetRow.querySelectorAll('button[data-preset]').forEach((btn) => {
-      btn.classList.toggle('is-selected', btn.getAttribute('data-preset') === state.settings.presetId);
-    });
-    if (dom.flatResetPresetBtn) {
-      dom.flatResetPresetBtn.classList.toggle('is-selected', state.settings.presetId === 'flat_target');
-    }
+    renderPresetCards(isHp);
 
     const fx = dsp.effects;
     dom.fxBassBoost.value = String(state.settings.bassBoostPct);
     dom.fxBassVal.textContent = `${state.settings.bassBoostPct}%`;
-    dom.fxBassSub.textContent = `Centrado en ${fx.safeBassHz} Hz · +${fx.safeBassGainDb.toFixed(1)} dB`;
+    dom.fxBassSub.textContent = isHp
+      ? `Centrado en ${fx.safeBassHz} Hz · +${fx.safeBassGainDb.toFixed(1)} dB (bajo limpio)`
+      : `Centrado en ${fx.safeBassHz} Hz · +${fx.safeBassGainDb.toFixed(1)} dB`;
 
     dom.fxVocalClarity.value = String(state.settings.vocalClarityPct);
     dom.fxVocalVal.textContent = `${state.settings.vocalClarityPct}%`;
@@ -474,7 +682,7 @@
     if (dom.extMonoToggle) dom.extMonoToggle.checked = Boolean(state.settings.monoMode);
     if (dom.extMonoHint) {
       dom.extMonoHint.textContent = isMono
-        ? 'Recomendado para esta bocina mono: (L + R) × 0.7071'
+        ? 'Recomendado para este dispositivo mono: (L + R) × 0.7071'
         : 'Suma segura (L + R) × 0.7071 sin saturación';
     }
     const bal = Number(state.settings.balanceLr) || 0;
@@ -543,6 +751,18 @@
       ctx.beginPath();
       ctx.moveTo(xHpf, padTop);
       ctx.lineTo(xHpf, padTop + plotH);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    if (dsp.sibilanceGuard && dsp.sibilanceGuard.enabled && dsp.sibilanceGuard.gainDb < -0.05) {
+      const xSib = freqToX(dsp.sibilanceGuard.freqHz || 6800);
+      ctx.save();
+      ctx.setLineDash([3, 3]);
+      ctx.strokeStyle = 'rgba(245, 158, 11, 0.85)';
+      ctx.beginPath();
+      ctx.moveTo(xSib, padTop);
+      ctx.lineTo(xSib, padTop + plotH);
       ctx.stroke();
       ctx.restore();
     }
@@ -712,21 +932,48 @@
       refreshUiAndSync();
     });
 
+    if (dom.extDeviceClassSwitcher) {
+      dom.extDeviceClassSwitcher.addEventListener('click', (e) => {
+        const btn = e.target.closest('button[data-device-class]');
+        if (!btn) return;
+        const nextClass = btn.getAttribute('data-device-class') === 'headphone' ? 'headphone' : 'speaker';
+        if (nextClass === state.deviceClassView) return;
+        state.deviceClassView = nextClass;
+        if (nextClass === 'speaker') state.hpCategoryFilter = 'all';
+        renderDeviceClassUi();
+        renderSpeakersSelect();
+        if (state.filteredSpeakers.length > 0 && !state.filteredSpeakers.some((s) => s.id === state.settings.speakerId)) {
+          applyDeviceSelection(state.filteredSpeakers[0].id);
+        }
+        refreshUiAndSync();
+      });
+    }
+
+    if (dom.extHpCategoryRow) {
+      dom.extHpCategoryRow.addEventListener('click', (e) => {
+        const btn = e.target.closest('button[data-hp-cat]');
+        if (!btn) return;
+        state.hpCategoryFilter = btn.getAttribute('data-hp-cat') || 'all';
+        renderDeviceClassUi();
+        renderSpeakersSelect();
+        if (state.filteredSpeakers.length > 0 && !state.filteredSpeakers.some((s) => s.id === state.settings.speakerId)) {
+          applyDeviceSelection(state.filteredSpeakers[0].id);
+        }
+        refreshUiAndSync();
+      });
+    }
+
     dom.speakerSearch.addEventListener('input', () => {
       renderSpeakersSelect();
       if (state.filteredSpeakers.length > 0 && !state.filteredSpeakers.some((s) => s.id === state.settings.speakerId)) {
-        state.settings.speakerId = state.filteredSpeakers[0].id;
-        state.settings.userOffsetsDb = new Array(10).fill(0);
-        state.settings.notchFilters = [];
+        applyDeviceSelection(state.filteredSpeakers[0].id);
         refreshUiAndSync();
       }
     });
 
     dom.speakerSelect.addEventListener('change', () => {
       if (!dom.speakerSelect.value) return;
-      state.settings.speakerId = dom.speakerSelect.value;
-      state.settings.userOffsetsDb = new Array(10).fill(0);
-      state.settings.notchFilters = [];
+      applyDeviceSelection(dom.speakerSelect.value);
       refreshUiAndSync();
     });
 
@@ -735,6 +982,49 @@
         const btn = e.target.closest('button[data-placement]');
         if (!btn) return;
         state.settings.placementMode = btn.getAttribute('data-placement') || 'free';
+        refreshUiAndSync();
+      });
+    }
+
+    if (dom.fitChipRow) {
+      dom.fitChipRow.addEventListener('click', (e) => {
+        const btn = e.target.closest('button[data-fit]');
+        if (!btn) return;
+        state.settings.fitMode = btn.getAttribute('data-fit') || 'sealed';
+        refreshUiAndSync();
+      });
+    }
+
+    if (dom.extCrossfeedToggle) {
+      dom.extCrossfeedToggle.addEventListener('change', () => {
+        state.settings.crossfeedEnabled = dom.extCrossfeedToggle.checked;
+        refreshUiAndSync();
+      });
+    }
+
+    if (dom.extSibilanceToggle) {
+      dom.extSibilanceToggle.addEventListener('change', () => {
+        state.settings.sibilanceGuardEnabled = dom.extSibilanceToggle.checked;
+        refreshUiAndSync();
+      });
+    }
+
+    if (dom.extSibilanceFreqSlider) {
+      dom.extSibilanceFreqSlider.addEventListener('input', () => {
+        state.settings.sibilanceGuardHz = Number(dom.extSibilanceFreqSlider.value) || 6800;
+        if (state.settings.sibilanceGuardEnabled === false) {
+          state.settings.sibilanceGuardEnabled = true;
+        }
+        refreshUiAndSync();
+      });
+    }
+
+    if (dom.extSibilanceCutSlider) {
+      dom.extSibilanceCutSlider.addEventListener('input', () => {
+        state.settings.sibilanceCutDb = Number(dom.extSibilanceCutSlider.value);
+        if (state.settings.sibilanceGuardEnabled === false) {
+          state.settings.sibilanceGuardEnabled = true;
+        }
         refreshUiAndSync();
       });
     }
@@ -764,7 +1054,7 @@
 
     if (dom.flatResetPresetBtn) {
       dom.flatResetPresetBtn.addEventListener('click', () => {
-        state.settings.presetId = 'flat_target';
+        state.settings.presetId = dom.flatResetPresetBtn.getAttribute('data-preset') || 'flat_target';
         refreshUiAndSync();
       });
     }
@@ -802,7 +1092,13 @@
       dom.resetEqBtn.textContent = 'Restablecer';
       dom.resetEqBtn.classList.remove('is-confirming');
 
-      state.settings.presetId = 'flat_target';
+      const eqCalc = EqCalc || resolveEqCalc();
+      const spk = getActiveSpeaker();
+      const isHp = eqCalc && typeof eqCalc.inferDeviceClass === 'function'
+        ? eqCalc.inferDeviceClass(spk) === 'headphone'
+        : false;
+
+      state.settings.presetId = isHp ? 'harman_smooth' : 'flat_target';
       state.settings.userOffsetsDb = new Array(10).fill(0);
       state.settings.bassBoostPct = 0;
       state.settings.vocalClarityPct = 0;
@@ -811,7 +1107,12 @@
       state.settings.tabVolumePct = 100;
       state.settings.hpfEnabled = true;
       state.settings.limiterEnabled = true;
-      state.settings.placementMode = 'free';
+      state.settings.placementMode = (spk && spk.recommendedPlacement) || 'free';
+      state.settings.fitMode = (spk && spk.recommendedFit) || 'sealed';
+      state.settings.crossfeedEnabled = null;
+      state.settings.sibilanceGuardEnabled = null;
+      state.settings.sibilanceGuardHz = null;
+      state.settings.sibilanceCutDb = -3.5;
       state.settings.notchFilters = [];
       state.settings.monoMode = false;
       state.settings.balanceLr = 0;
@@ -969,6 +1270,12 @@
       }
     }
 
+    const activeSpk = getActiveSpeaker();
+    if (eqCalc && typeof eqCalc.inferDeviceClass === 'function' && activeSpk) {
+      state.deviceClassView = eqCalc.inferDeviceClass(activeSpk);
+    }
+
+    renderDeviceClassUi();
     renderSpeakersSelect();
     renderAllControls();
     ensureSleepCountdownTicker();

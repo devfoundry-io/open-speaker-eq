@@ -1,5 +1,5 @@
 """
-Gestor de restauración segura de sesiones de audio en Windows (pycaw / IAudioSessionManager2).
+Gestor de diagnóstico de sesiones de audio y restauración segura en Windows (pycaw / IAudioSessionManager2).
 
 Importante:
   - En Windows, WASAPI Loopback captura el audio DESPUÉS del mezclador/silenciado por sesión.
@@ -7,9 +7,10 @@ Importante:
     del loopback y deja el motor DSP sin señal ("EN ESPERA DE AUDIO").
   - Por diseño, OpenSpeaker EQ PROHÍBE aplicar SetMute(1) sobre el dispositivo de captura.
     apply_isolation() y refresh_isolation() operan como operaciones seguras no destructivas (0).
-  - Se conservan restore_all() y emergency_unmute_all() (SetMute(0)) con inicialización COM
-    segura (CoInitialize / CoUninitialize) para garantizar la recuperación de sesiones en
-    caso de existir silencios previos en el sistema.
+  - Además, inspecciona todos los dispositivos de reproducción activos en Windows con pycaw para
+    detectar navegadores web (Chrome, Edge, Firefox, Brave, Opera, Vivaldi, Arc, etc.),
+    diagnosticar si el navegador reproduce directo a la salida física o en otro endpoint distinto
+    al origen Loopback, y proponer soluciones guiadas (VB-Cable, segundo dispositivo o Sincronizar Origen).
 """
 
 from __future__ import annotations
@@ -22,7 +23,13 @@ import threading
 import traceback
 from typing import Any
 
-from audio.device_manager import configure_audio_logger, log_audio
+from audio.device_manager import (
+    configure_audio_logger,
+    find_loopback_for_endpoint_name,
+    is_virtual_audio_cable,
+    log_audio,
+    normalize_endpoint_name,
+)
 from core.speaker_repository import get_app_data_dir
 
 PYCAW_IMPORT_ERROR_DETAIL: str = ""
@@ -57,12 +64,20 @@ try:
             log_audio(f"Advertencia configurando comtypes.client.gen_dir: {gen_exc}", "WARN", exc_info=True)
 
     from pycaw.pycaw import AudioUtilities, ISimpleAudioVolume  # type: ignore[import-not-found]
+
+    try:
+        from pycaw.pycaw import AudioSession, IAudioSessionManager2  # type: ignore[import-not-found]
+    except Exception:  # pragma: no cover - versiones de pycaw sin símbolos auxiliares
+        AudioSession = None  # type: ignore[assignment]
+        IAudioSessionManager2 = None  # type: ignore[assignment]
 except Exception as exc:  # pragma: no cover - entorno sin pycaw/comtypes
     PYCAW_IMPORT_ERROR_DETAIL = f"{type(exc).__name__}: {exc}\n{traceback.format_exc()}"
     configure_audio_logger().exception("Fallo importando pycaw/comtypes en session_isolator (%s)", exc)
     comtypes = None  # type: ignore[assignment]
     AudioUtilities = None  # type: ignore[assignment]
     ISimpleAudioVolume = None  # type: ignore[assignment]
+    AudioSession = None  # type: ignore[assignment]
+    IAudioSessionManager2 = None  # type: ignore[assignment]
 
 _SYSTEM_PROTECTED_PROCESSES: frozenset[str] = frozenset(
     {
@@ -75,6 +90,22 @@ _SYSTEM_PROTECTED_PROCESSES: frozenset[str] = frozenset(
         "dwm.exe",
     }
 )
+
+BROWSER_PROCESS_MAP: dict[str, str] = {
+    "chrome.exe": "Google Chrome",
+    "msedge.exe": "Microsoft Edge",
+    "firefox.exe": "Mozilla Firefox",
+    "brave.exe": "Brave",
+    "opera.exe": "Opera",
+    "opera_gx.exe": "Opera GX",
+    "vivaldi.exe": "Vivaldi",
+    "arc.exe": "Arc",
+    "waterfox.exe": "Waterfox",
+    "floorp.exe": "Floorp",
+    "librewolf.exe": "LibreWolf",
+    "chromium.exe": "Chromium",
+    "thorium.exe": "Thorium",
+}
 
 _ACTIVE_ISOLATORS_LOCK = threading.Lock()
 _ACTIVE_ISOLATORS: list["SessionIsolator"] = []
@@ -151,10 +182,334 @@ def _should_skip_session(session: Any, own_pid: int) -> tuple[bool, int | None, 
     return False, pid, pname
 
 
+def _extract_session_record(session: Any, endpoint_name: str, own_pid: int) -> dict[str, Any] | None:
+    """Convierte un AudioSession de pycaw (o objeto equivalente en pruebas) a diccionario uniforme."""
+    proc = getattr(session, "Process", None)
+    if proc is None:
+        return None
+    try:
+        pid = int(proc.pid)
+    except Exception:
+        return None
+    if pid <= 4 or pid == own_pid:
+        return None
+    try:
+        raw_name = str(proc.name() or "").strip()
+    except Exception:
+        raw_name = ""
+    low_name = raw_name.lower()
+    if low_name not in BROWSER_PROCESS_MAP:
+        return None
+
+    state_val = getattr(session, "State", None)
+    if state_val is None:
+        ctl = getattr(session, "_ctl", None)
+        if ctl is not None and hasattr(ctl, "GetState"):
+            try:
+                state_val = int(ctl.GetState())
+            except Exception:
+                state_val = 1
+    try:
+        state_int = int(state_val) if state_val is not None else 1
+    except (TypeError, ValueError):
+        state_int = 1
+
+    # En WASAPI IAudioSessionControl::GetState -> 0=Inactive, 1=Active, 2=Expired
+    if state_int == 2:
+        return None
+    is_active = state_int == 1
+
+    is_muted = False
+    volume = 1.0
+    ctl = getattr(session, "_ctl", None)
+    vol_iface = getattr(session, "SimpleAudioVolume", None)
+    if vol_iface is None and ctl is not None and ISimpleAudioVolume is not None:
+        try:
+            vol_iface = ctl.QueryInterface(ISimpleAudioVolume)
+        except Exception:
+            vol_iface = None
+    if vol_iface is not None:
+        try:
+            is_muted = bool(int(vol_iface.GetMute()) != 0)
+            volume = float(vol_iface.GetMasterVolume())
+        except Exception:
+            pass
+
+    return {
+        "process_name": low_name,
+        "browser_name": BROWSER_PROCESS_MAP[low_name],
+        "pid": pid,
+        "endpoint_name": str(endpoint_name or "Dispositivo predeterminado"),
+        "state": state_int,
+        "is_active": is_active,
+        "is_muted": is_muted,
+        "volume": round(volume, 3),
+    }
+
+
+def _enumerate_sessions_all_endpoints(default_endpoint_name: str = "") -> list[tuple[str, Any]]:
+    """
+    Enumera pares (endpoint_friendly_name, session) en todos los dispositivos de reproducción
+    activos de Windows mediante AudioUtilities.GetDeviceEnumerator().
+    Si la plataforma o mock no expone enumerador completo, cae al listado global GetAllSessions().
+    """
+    if AudioUtilities is None:
+        return []
+
+    collected: list[tuple[str, Any]] = []
+    if (
+        sys.platform == "win32"
+        and IAudioSessionManager2 is not None
+        and AudioSession is not None
+        and comtypes is not None
+        and hasattr(AudioUtilities, "GetDeviceEnumerator")
+    ):
+        try:
+            enumerator = AudioUtilities.GetDeviceEnumerator()
+            collection = enumerator.EnumAudioEndpoints(0, 1)  # eRender=0, DEVICE_STATE_ACTIVE=1
+            count = int(collection.GetCount())
+            for idx in range(count):
+                imm_dev = collection.Item(idx)
+                friendly = ""
+                try:
+                    dev_wrap = AudioUtilities.CreateDevice(imm_dev)
+                    friendly = str(getattr(dev_wrap, "FriendlyName", "") or "").strip()
+                except Exception:
+                    friendly = ""
+                if not friendly:
+                    try:
+                        friendly = str(imm_dev.GetId())
+                    except Exception:
+                        friendly = f"Salida WASAPI #{idx + 1}"
+
+                try:
+                    iface = imm_dev.Activate(IAudioSessionManager2._iid_, comtypes.CLSCTX_ALL, None)
+                    mgr = iface.QueryInterface(IAudioSessionManager2)
+                    sess_enum = mgr.GetSessionEnumerator()
+                    sess_count = int(sess_enum.GetCount())
+                    for s_idx in range(sess_count):
+                        ctl = sess_enum.GetSession(s_idx)
+                        sess_obj = AudioSession(ctl)
+                        collected.append((friendly, sess_obj))
+                except Exception as ep_exc:
+                    if not _is_no_audio_device_com_error(ep_exc):
+                        log_audio(f"Error inspeccionando sesiones en '{friendly}': {ep_exc}", "DEBUG")
+            if collected:
+                return collected
+        except Exception as exc:
+            if _is_no_audio_device_com_error(exc):
+                return []
+            log_audio(f"Fallback a GetAllSessions() tras error enumerando endpoints: {exc}", "DEBUG")
+
+    try:
+        fallback_ep = default_endpoint_name or "Dispositivo predeterminado de Windows"
+        if hasattr(AudioUtilities, "GetSpeakers"):
+            try:
+                spk = AudioUtilities.GetSpeakers()
+                if spk is not None:
+                    wrapped = AudioUtilities.CreateDevice(spk)
+                    fn = str(getattr(wrapped, "FriendlyName", "") or "").strip()
+                    if fn:
+                        fallback_ep = fn
+            except Exception:
+                pass
+        return [(fallback_ep, sess) for sess in AudioUtilities.GetAllSessions()]
+    except Exception as exc:
+        if _is_no_audio_device_com_error(exc):
+            return []
+        log_audio(f"Error enumerando sesiones globales AudioUtilities.GetAllSessions(): {exc}", "WARN")
+        return []
+
+
+def scan_browser_sessions(
+    include_inactive: bool = False,
+    default_endpoint_name: str = "",
+) -> list[dict[str, Any]]:
+    """
+    Escanea sesiones activas de navegadores web (Chrome, Edge, Firefox, Brave, Opera, etc.)
+    en todos los dispositivos de salida de Windows bajo scope COM seguro.
+    Nunca modifica mute ni volumen de ninguna aplicación.
+    """
+    if AudioUtilities is None:
+        return []
+
+    did_init = _com_init()
+    own_pid = os.getpid()
+    records: list[dict[str, Any]] = []
+    seen_keys: set[tuple[int, str]] = set()
+    try:
+        for ep_name, sess in _enumerate_sessions_all_endpoints(default_endpoint_name=default_endpoint_name):
+            rec = _extract_session_record(sess, ep_name, own_pid)
+            if rec is None:
+                continue
+            if not include_inactive and not rec["is_active"]:
+                continue
+            dedup_key = (int(rec["pid"]), normalize_endpoint_name(rec["endpoint_name"]))
+            if dedup_key in seen_keys:
+                continue
+            seen_keys.add(dedup_key)
+            records.append(rec)
+    finally:
+        _com_uninit(did_init)
+    return records
+
+
+def diagnose_browser_routing(
+    capture_name: str,
+    output_name: str,
+    *,
+    same_endpoint_conflict: bool = False,
+    sessions: list[dict[str, Any]] | None = None,
+    available_inputs: list[Any] | None = None,
+    available_outputs: list[Any] | None = None,
+) -> dict[str, Any]:
+    """
+    Compara los dispositivos donde suenan los navegadores web frente al Origen Loopback y la Salida DSP.
+    Detecta de forma precisa por qué un navegador sale sin ecualización y propone acciones concretas.
+    """
+    norm_cap = normalize_endpoint_name(capture_name)
+    norm_out = normalize_endpoint_name(output_name)
+    browser_sessions = (
+        list(sessions)
+        if sessions is not None
+        else scan_browser_sessions(include_inactive=False, default_endpoint_name=output_name)
+    )
+    active_browsers = [s for s in browser_sessions if s.get("is_active", True)]
+
+    has_virtual_cable = False
+    if available_outputs:
+        has_virtual_cable = any(is_virtual_audio_cable(getattr(d, "name", str(d))) for d in available_outputs)
+    if not has_virtual_cable and available_inputs:
+        has_virtual_cable = any(is_virtual_audio_cable(getattr(d, "name", str(d))) for d in available_inputs)
+
+    browsers_on_capture: list[dict[str, Any]] = []
+    browsers_direct_to_output: list[dict[str, Any]] = []
+    browsers_other_endpoint: list[dict[str, Any]] = []
+
+    for sess in active_browsers:
+        ep_norm = normalize_endpoint_name(str(sess.get("endpoint_name") or ""))
+        if not ep_norm:
+            browsers_other_endpoint.append(sess)
+            continue
+        vb_bridge = "cable input" in ep_norm and "cable output" in norm_cap
+        on_cap = bool(
+            norm_cap
+            and (ep_norm == norm_cap or norm_cap in ep_norm or ep_norm in norm_cap or vb_bridge)
+        )
+        on_out = bool(norm_out and (ep_norm == norm_out or norm_out in ep_norm or ep_norm in norm_out))
+
+        if on_out:
+            browsers_direct_to_output.append(sess)
+        elif on_cap:
+            browsers_on_capture.append(sess)
+        else:
+            browsers_other_endpoint.append(sess)
+
+    recommended_capture_name: str | None = None
+    can_sync_capture = False
+    candidate_mismatch_pool = browsers_other_endpoint or (
+        [] if same_endpoint_conflict else [s for s in browsers_direct_to_output if not norm_cap]
+    )
+    for sess in candidate_mismatch_pool:
+        ep = str(sess.get("endpoint_name") or "")
+        ep_norm = normalize_endpoint_name(ep)
+        if ep_norm and norm_out and ep_norm == norm_out:
+            continue
+        if available_inputs is not None:
+            matched = find_loopback_for_endpoint_name(ep, inputs=available_inputs)
+            if matched is not None and normalize_endpoint_name(matched.name) != norm_out:
+                recommended_capture_name = matched.name
+                can_sync_capture = True
+                break
+        elif ep and ep_norm != norm_out:
+            recommended_capture_name = ep
+            can_sync_capture = True
+            break
+
+    unique_labels: list[str] = []
+    for sess in active_browsers:
+        lbl = f"{sess['browser_name']} -> {sess['endpoint_name']}"
+        if lbl not in unique_labels:
+            unique_labels.append(lbl)
+
+    if same_endpoint_conflict:
+        status = "bypassing_eq_same_endpoint"
+        headline = "Bucle bloqueado: Origen y Salida son el mismo dispositivo"
+        if browsers_direct_to_output:
+            names = ", ".join(sorted({s["browser_name"] for s in browsers_direct_to_output}))
+            detail = (
+                f"{names} suena directo en '{output_name}'. El motor no procesa para evitar eco infinito. "
+                "Usa Cable Virtual (VB-Cable) o pon el navegador en otra salida y elige la tuya como Salida."
+            )
+        else:
+            detail = (
+                f"El origen '{capture_name or output_name}' y la salida apuntan al mismo endpoint. "
+                "Enruta Windows/Navegador a CABLE Input (VB-Cable) o a una salida distinta a tu bocina/audífono."
+            )
+    elif browsers_direct_to_output:
+        status = "bypassing_eq_direct_output"
+        names = ", ".join(sorted({s["browser_name"] for s in browsers_direct_to_output}))
+        headline = f"{names} sale directo sin EQ"
+        if has_virtual_cable:
+            detail = (
+                f"{names} reproduce directo en '{output_name}', saltándose OpenSpeaker EQ. "
+                "En 'Sonido de Windows por app', envía ese navegador a CABLE Input (VB-Cable) y pon Origen = CABLE Output."
+            )
+        else:
+            detail = (
+                f"{names} envía audio directo a '{output_name}' (sin pasar por el filtro). "
+                "Elige como Predeterminado de Windows otra salida (ej. Realtek/VB-Cable) y usa tu bocina/audífono aquí como Salida."
+            )
+    elif browsers_other_endpoint and not browsers_on_capture:
+        status = "device_mismatch"
+        ep_list = ", ".join(sorted({str(s["endpoint_name"]) for s in browsers_other_endpoint}))
+        names = ", ".join(sorted({s["browser_name"] for s in browsers_other_endpoint}))
+        headline = f"{names} suena en otro dispositivo ({ep_list})"
+        if can_sync_capture and recommended_capture_name:
+            detail = (
+                f"Tu navegador envía audio a '{ep_list}', pero el Origen del motor es '{capture_name}'. "
+                f"Pulsa 'Sincronizar Origen con Navegador' para capturar '{recommended_capture_name}'."
+            )
+        else:
+            detail = (
+                f"Tu navegador envía audio a '{ep_list}', distinto al Origen '{capture_name}'. "
+                "Cambia el Origen WASAPI al dispositivo donde suena el navegador o usa Sonido de Windows por app."
+            )
+    elif browsers_on_capture:
+        status = "ok"
+        names = ", ".join(sorted({s["browser_name"] for s in browsers_on_capture}))
+        headline = f"Navegador ecualizado: {names}"
+        detail = f"Capturando {names} desde '{capture_name}' y enviando EQ en vivo hacia '{output_name}'."
+    else:
+        status = "no_browser_audio"
+        headline = "Sin reproducción activa en navegadores"
+        detail = (
+            "Abre Chrome/Edge/Firefox con audio o verifica que el navegador no apunte directo a la salida física final."
+        )
+
+    return {
+        "status": status,
+        "ok": status in ("ok", "no_browser_audio"),
+        "headline": headline,
+        "detail": detail,
+        "capture_name": capture_name,
+        "output_name": output_name,
+        "has_virtual_cable": has_virtual_cable,
+        "can_sync_capture": can_sync_capture,
+        "recommended_capture_name": recommended_capture_name,
+        "active_browser_count": len(active_browsers),
+        "browsers_on_capture_count": len(browsers_on_capture),
+        "browsers_direct_output_count": len(browsers_direct_to_output),
+        "browsers_mismatch_count": len(browsers_other_endpoint),
+        "session_labels": unique_labels,
+        "sessions": active_browsers,
+    }
+
+
 class SessionIsolator:
     """
-    Mantiene compatibilidad de limpieza/desmutado sin aplicar SetMute(1) nunca sobre
-    aplicaciones durante la captura WASAPI Loopback.
+    Mantiene restauración no destructiva (SetMute(0) únicamente) y diagnóstico en vivo de
+    sesiones de navegadores web para garantizar que su audio pase por OpenSpeaker EQ.
     """
 
     def __init__(self) -> None:
@@ -163,6 +518,9 @@ class SessionIsolator:
         self._isolated_pids: dict[int, str] = {}
         self._active = False
         self._driver_blocks_loopback = False
+        self._last_browser_diagnostics: dict[str, Any] = diagnose_browser_routing(
+            "", "", sessions=[]
+        )
         with _ACTIVE_ISOLATORS_LOCK:
             _ACTIVE_ISOLATORS.append(self)
 
@@ -180,11 +538,51 @@ class SessionIsolator:
         with self._lock:
             return self._driver_blocks_loopback
 
+    @property
+    def last_browser_diagnostics(self) -> dict[str, Any]:
+        with self._lock:
+            return dict(self._last_browser_diagnostics)
+
     def set_driver_blocks_loopback(self, blocked: bool) -> None:
         with self._lock:
             self._driver_blocks_loopback = bool(blocked)
             if self._driver_blocks_loopback and self._active:
                 self.restore_all()
+
+    def scan_browser_sessions(
+        self,
+        include_inactive: bool = False,
+        default_endpoint_name: str = "",
+    ) -> list[dict[str, Any]]:
+        return scan_browser_sessions(
+            include_inactive=include_inactive,
+            default_endpoint_name=default_endpoint_name,
+        )
+
+    def get_browser_diagnostics(
+        self,
+        capture_name: str,
+        output_name: str,
+        *,
+        same_endpoint_conflict: bool = False,
+        available_inputs: list[Any] | None = None,
+        available_outputs: list[Any] | None = None,
+    ) -> dict[str, Any]:
+        sessions = self.scan_browser_sessions(
+            include_inactive=False,
+            default_endpoint_name=output_name,
+        )
+        diag = diagnose_browser_routing(
+            capture_name,
+            output_name,
+            same_endpoint_conflict=same_endpoint_conflict,
+            sessions=sessions,
+            available_inputs=available_inputs,
+            available_outputs=available_outputs,
+        )
+        with self._lock:
+            self._last_browser_diagnostics = diag
+        return diag
 
     def apply_isolation(self) -> int:
         """

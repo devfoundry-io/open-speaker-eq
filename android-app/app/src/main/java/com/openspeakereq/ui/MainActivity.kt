@@ -23,6 +23,7 @@ import android.view.View
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.EditText
+import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.RadioButton
@@ -62,15 +63,17 @@ import kotlin.math.sin
 
 /**
  * MainActivity.kt
- * Interfaz Material Design 3 v2.0 de 4 pestañas para Open Speaker EQ en Android 9 a 17.
- * Controla AudioGlobalService (Dual-Stage DynamicsProcessing), Posición Acústica, Filtros Notch,
- * Comparación A/B Igualada en Sonoridad, Historial Deshacer/Rehacer y Temporizador de Sueño.
+ * Interfaz Material Design 3 v2.1 de 4 pestañas para OpenSpeaker EQ en Android 9 a 17.
+ * Soporta Bocinas + Audífonos (Over-Ear, On-Ear, IEM/Chi-Fi, TWS, Gaming, Open-Ear/Óseo),
+ * Ajuste & Sello (Fit & Seal), Crossfeed (<700 Hz), Guardia Anti-Sibilancia (4.5–10 kHz),
+ * AudioGlobalService (Dual-Stage DynamicsProcessing), Comparación A/B ≡dB y Respaldos .json.
  */
 class MainActivity : AppCompatActivity(), AudioGlobalService.ServiceListener {
 
     private data class EqSnapshot(
-        val preset: EqCalculator.UsePreset,
+        val presetId: String,
         val placement: EqCalculator.PlacementMode,
+        val fit: EqCalculator.FitMode,
         val userOffsets: DoubleArray,
         val notches: List<EqCalculator.NotchFilter>
     )
@@ -79,8 +82,16 @@ class MainActivity : AppCompatActivity(), AudioGlobalService.ServiceListener {
     private var filteredSpeakers: List<EqCalculator.SpeakerProfile> = emptyList()
     private lateinit var activeSpeaker: EqCalculator.SpeakerProfile
 
-    private var selectedPreset = EqCalculator.UsePreset.FLAT_TARGET
+    private var selectedDeviceClass = "speaker"
+    private var selectedHeadphoneCategory = "all"
+    private var selectedPresetId = EqCalculator.UsePreset.FLAT_TARGET.id
     private var selectedPlacement = EqCalculator.PlacementMode.FREE
+    private var selectedFit = EqCalculator.FitMode.SEALED
+    private var crossfeedEnabled = false
+    private var sibilanceGuardEnabled = false
+    private var sibilanceGuardHz = 6800.0
+    private var sibilanceCutDb = -3.5
+
     private val userBandOffsets = DoubleArray(10)
     private val micBandOffsets = DoubleArray(10)
     private val activeNotches = mutableListOf<EqCalculator.NotchFilter>()
@@ -108,6 +119,9 @@ class MainActivity : AppCompatActivity(), AudioGlobalService.ServiceListener {
     private var isProgrammaticBandUpdate = false
     private var isProgrammaticPresetUpdate = false
     private var isProgrammaticPlacementUpdate = false
+    private var isProgrammaticFitUpdate = false
+    private var isProgrammaticClassUpdate = false
+    private var isProgrammaticCategoryUpdate = false
     private var isProgrammaticSwitchUpdate = false
 
     private lateinit var tabFlipper: ViewFlipper
@@ -118,10 +132,28 @@ class MainActivity : AppCompatActivity(), AudioGlobalService.ServiceListener {
     private lateinit var btConnectedText: TextView
     private lateinit var serviceToggleButton: MaterialButton
     private lateinit var testNoiseButton: MaterialButton
+
+    private lateinit var speakerProfileHeading: TextView
+    private lateinit var deviceClassChipGroup: ChipGroup
+    private lateinit var headphoneCategoryScroll: HorizontalScrollView
+    private lateinit var headphoneCategoryChipGroup: ChipGroup
     private lateinit var speakerSearchInput: EditText
     private lateinit var speakerSpinner: Spinner
     private lateinit var speakerDetailsText: TextView
+
     private lateinit var presetChipGroup: ChipGroup
+    private lateinit var presetChips: List<Chip>
+
+    private lateinit var placementCard: LinearLayout
+    private lateinit var placementChipGroup: ChipGroup
+    private lateinit var placementMetaText: TextView
+
+    private lateinit var headphoneFitCard: LinearLayout
+    private lateinit var fitChipGroup: ChipGroup
+    private lateinit var fitMetaText: TextView
+    private lateinit var crossfeedSwitch: MaterialSwitch
+    private lateinit var sibilanceGuardSwitch: MaterialSwitch
+    private lateinit var headphoneSafetyMetaText: TextView
 
     private lateinit var eqTelemetryText: TextView
     private lateinit var eqCurveView: EqCurveView
@@ -144,6 +176,11 @@ class MainActivity : AppCompatActivity(), AudioGlobalService.ServiceListener {
     private lateinit var stereoWidthMetaText: TextView
     private lateinit var adaptiveLoudnessSwitch: MaterialSwitch
     private lateinit var adaptiveLoudnessMetaText: TextView
+    private lateinit var sibilanceSlidersLayout: LinearLayout
+    private lateinit var sibilanceHzSlider: Slider
+    private lateinit var sibilanceHzValueText: TextView
+    private lateinit var sibilanceCutSlider: Slider
+    private lateinit var sibilanceCutValueText: TextView
     private lateinit var hpfSwitch: MaterialSwitch
     private lateinit var limiterSwitch: MaterialSwitch
 
@@ -168,8 +205,6 @@ class MainActivity : AppCompatActivity(), AudioGlobalService.ServiceListener {
     private lateinit var openPatreonButton: MaterialButton
 
     private lateinit var loudnessMatchButton: MaterialButton
-    private lateinit var placementChipGroup: ChipGroup
-    private lateinit var placementMetaText: TextView
     private lateinit var undoEqButton: MaterialButton
     private lateinit var redoEqButton: MaterialButton
     private lateinit var notchHintsGroup: ChipGroup
@@ -188,7 +223,7 @@ class MainActivity : AppCompatActivity(), AudioGlobalService.ServiceListener {
         if (uri == null) return@registerForActivityResult
         val state = BackupManager.DspBackupState(
             activeSpeakerId = activeSpeaker.id,
-            presetId = selectedPreset.id,
+            presetId = selectedPresetId,
             userBandOffsets = userBandOffsets.copyOf(),
             micBandOffsets = micBandOffsets.copyOf(),
             bassBoostPct = bassBoostPct,
@@ -201,7 +236,13 @@ class MainActivity : AppCompatActivity(), AudioGlobalService.ServiceListener {
             globalModeEnabled = globalModeEnabled,
             placementMode = selectedPlacement.id,
             notchFilters = activeNotches.toList(),
-            loudnessMatchEnabled = loudnessMatchEnabled
+            loudnessMatchEnabled = loudnessMatchEnabled,
+            deviceClass = selectedDeviceClass,
+            fitMode = selectedFit.id,
+            crossfeedEnabled = crossfeedEnabled,
+            sibilanceGuardEnabled = sibilanceGuardEnabled,
+            sibilanceGuardHz = sibilanceGuardHz,
+            sibilanceCutDb = sibilanceCutDb
         )
         val result = BackupManager.exportBackupToUri(this, uri, state)
         result.onSuccess { msg ->
@@ -220,7 +261,7 @@ class MainActivity : AppCompatActivity(), AudioGlobalService.ServiceListener {
         result.onSuccess { imported ->
             reloadSpeakerCatalog()
             imported.importedDspState?.let { applyImportedDspState(it) }
-            val summary = "Importado: ${imported.customSpeakersAdded} bocina(s), ${imported.bluetoothBindingsAdded} enlace(s) BT."
+            val summary = "Importado: ${imported.customSpeakersAdded} perfil(es), ${imported.bluetoothBindingsAdded} enlace(s) BT."
             backupStatusText.text = summary
             Toast.makeText(this, summary, Toast.LENGTH_LONG).show()
             syncDspState()
@@ -254,16 +295,24 @@ class MainActivity : AppCompatActivity(), AudioGlobalService.ServiceListener {
         setContentView(R.layout.activity_main)
 
         reloadSpeakerCatalog()
-        activeSpeaker = allSpeakers.first()
+        activeSpeaker = filteredSpeakers.firstOrNull() ?: allSpeakers.first()
+        selectedDeviceClass = EqCalculator.inferDeviceClass(activeSpeaker)
         selectedPlacement = EqCalculator.PlacementMode.fromId(activeSpeaker.recommendedPlacement)
+        selectedFit = EqCalculator.FitMode.fromId(activeSpeaker.recommendedFit)
+        crossfeedEnabled = activeSpeaker.crossfeedDefault
+        sibilanceGuardEnabled = activeSpeaker.sibilanceGuardDefault
+        sibilanceGuardHz = activeSpeaker.sibilanceGuardHz
+        sibilanceCutDb = if (sibilanceGuardEnabled) -3.5 else 0.0
 
         bindViews()
         setupEnginesAndControllers()
         setupBluetoothManager()
         setupBandSliders()
         setupListeners()
+        syncDeviceClassUi()
         populateSpeakerSpinner()
         selectPlacementChip(selectedPlacement)
+        selectFitChip(selectedFit)
         renderNotchUi()
         restoreStateFromWidgetPrefs()
 
@@ -308,10 +357,8 @@ class MainActivity : AppCompatActivity(), AudioGlobalService.ServiceListener {
 
     override fun onPresetAppliedFromWidget(presetId: String) {
         runOnUiThread {
-            val matched = EqCalculator.UsePreset.entries.firstOrNull { it.id == presetId }
-                ?: EqCalculator.UsePreset.FLAT_TARGET
-            selectedPreset = matched
-            selectPresetChip(matched)
+            selectedPresetId = EqCalculator.resolvePreset(presetId).id
+            selectPresetChipById(selectedPresetId)
             syncDspState()
         }
     }
@@ -329,13 +376,48 @@ class MainActivity : AppCompatActivity(), AudioGlobalService.ServiceListener {
         builtIn.forEach { merged[it.id] = it }
         custom.forEach { merged[it.id] = it }
         allSpeakers = merged.values.toList()
-        filteredSpeakers = EqCalculator.searchSpeakers(
-            allSpeakers,
-            if (::speakerSearchInput.isInitialized) speakerSearchInput.text.toString() else ""
-        )
+        applyCatalogFilter()
         if (::activeSpeaker.isInitialized) {
-            activeSpeaker = allSpeakers.firstOrNull { it.id == activeSpeaker.id } ?: allSpeakers.first()
+            activeSpeaker = allSpeakers.firstOrNull { it.id == activeSpeaker.id } ?: (filteredSpeakers.firstOrNull() ?: allSpeakers.first())
         }
+    }
+
+    private fun applyCatalogFilter() {
+        val query = if (::speakerSearchInput.isInitialized) speakerSearchInput.text.toString() else ""
+        val cat = if (selectedDeviceClass == "headphone") selectedHeadphoneCategory else null
+        filteredSpeakers = EqCalculator.searchSpeakers(
+            speakers = allSpeakers,
+            query = query,
+            deviceClass = selectedDeviceClass,
+            category = cat
+        )
+    }
+
+    private fun applySelectedProfileDefaults(chosen: EqCalculator.SpeakerProfile) {
+        activeSpeaker = chosen
+        selectedDeviceClass = EqCalculator.inferDeviceClass(chosen)
+        userBandOffsets.fill(0.0)
+        activeNotches.clear()
+        selectedPlacement = EqCalculator.PlacementMode.fromId(chosen.recommendedPlacement)
+        selectedFit = EqCalculator.FitMode.fromId(chosen.recommendedFit)
+        crossfeedEnabled = chosen.crossfeedDefault
+        sibilanceGuardEnabled = chosen.sibilanceGuardDefault
+        sibilanceGuardHz = chosen.sibilanceGuardHz
+        sibilanceCutDb = if (sibilanceGuardEnabled) -3.5 else 0.0
+
+        val isHpPreset = EqCalculator.HeadphonePreset.entries.any { it.id == selectedPresetId }
+        val isSpkPreset = EqCalculator.UsePreset.entries.any { it.id == selectedPresetId }
+        if (selectedDeviceClass == "headphone" && !isHpPreset) {
+            selectedPresetId = EqCalculator.HeadphonePreset.HARMAN_SMOOTH.id
+        } else if (selectedDeviceClass != "headphone" && !isSpkPreset) {
+            selectedPresetId = EqCalculator.UsePreset.FLAT_TARGET.id
+        }
+
+        adaptiveLoudnessController.updateSpeakerFMin(chosen.specs.freqMinHz)
+        syncDeviceClassUi()
+        selectPlacementChip(selectedPlacement)
+        selectFitChip(selectedFit)
+        renderNotchUi()
     }
 
     private fun setupEnginesAndControllers() {
@@ -365,13 +447,36 @@ class MainActivity : AppCompatActivity(), AudioGlobalService.ServiceListener {
         btConnectedText = findViewById(R.id.btConnectedText)
         serviceToggleButton = findViewById(R.id.serviceToggleButton)
         testNoiseButton = findViewById(R.id.testNoiseButton)
+
+        speakerProfileHeading = findViewById(R.id.speakerProfileHeading)
+        deviceClassChipGroup = findViewById(R.id.deviceClassChipGroup)
+        headphoneCategoryScroll = findViewById(R.id.headphoneCategoryScroll)
+        headphoneCategoryChipGroup = findViewById(R.id.headphoneCategoryChipGroup)
         speakerSearchInput = findViewById(R.id.speakerSearchInput)
         speakerSpinner = findViewById(R.id.speakerSpinner)
         speakerSpinner.setPopupBackgroundResource(R.drawable.bg_card_oled)
         speakerDetailsText = findViewById(R.id.speakerDetailsText)
+
         presetChipGroup = findViewById(R.id.presetChipGroup)
+        presetChips = listOf(
+            findViewById(R.id.chipFlat),
+            findViewById(R.id.chipMusic),
+            findViewById(R.id.chipVoice),
+            findViewById(R.id.chipCinema),
+            findViewById(R.id.chipBassSafe),
+            findViewById(R.id.chipNightDialogue)
+        )
+
+        placementCard = findViewById(R.id.placementCard)
         placementChipGroup = findViewById(R.id.placementChipGroup)
         placementMetaText = findViewById(R.id.placementMetaText)
+
+        headphoneFitCard = findViewById(R.id.headphoneFitCard)
+        fitChipGroup = findViewById(R.id.fitChipGroup)
+        fitMetaText = findViewById(R.id.fitMetaText)
+        crossfeedSwitch = findViewById(R.id.crossfeedSwitch)
+        sibilanceGuardSwitch = findViewById(R.id.sibilanceGuardSwitch)
+        headphoneSafetyMetaText = findViewById(R.id.headphoneSafetyMetaText)
 
         eqTelemetryText = findViewById(R.id.eqTelemetryText)
         eqCurveView = findViewById(R.id.eqCurveView)
@@ -398,6 +503,11 @@ class MainActivity : AppCompatActivity(), AudioGlobalService.ServiceListener {
         stereoWidthMetaText = findViewById(R.id.stereoWidthMetaText)
         adaptiveLoudnessSwitch = findViewById(R.id.adaptiveLoudnessSwitch)
         adaptiveLoudnessMetaText = findViewById(R.id.adaptiveLoudnessMetaText)
+        sibilanceSlidersLayout = findViewById(R.id.sibilanceSlidersLayout)
+        sibilanceHzSlider = findViewById(R.id.sibilanceHzSlider)
+        sibilanceHzValueText = findViewById(R.id.sibilanceHzValueText)
+        sibilanceCutSlider = findViewById(R.id.sibilanceCutSlider)
+        sibilanceCutValueText = findViewById(R.id.sibilanceCutValueText)
         hpfSwitch = findViewById(R.id.hpfSwitch)
         limiterSwitch = findViewById(R.id.limiterSwitch)
 
@@ -436,8 +546,8 @@ class MainActivity : AppCompatActivity(), AudioGlobalService.ServiceListener {
                 if (resolvedSpeakerId != null) {
                     val matched = allSpeakers.firstOrNull { it.id == resolvedSpeakerId }
                     if (matched != null && matched.id != activeSpeaker.id) {
-                        activeSpeaker = matched
-                        adaptiveLoudnessController.updateSpeakerFMin(matched.specs.freqMinHz)
+                        applySelectedProfileDefaults(matched)
+                        applyCatalogFilter()
                         populateSpeakerSpinner()
                         syncDspState()
                         Toast.makeText(
@@ -460,7 +570,7 @@ class MainActivity : AppCompatActivity(), AudioGlobalService.ServiceListener {
         btConnectedText.text = if (deviceName != null) {
             "Bluetooth conectado: $deviceName"
         } else {
-            "Bluetooth: sin bocina conectada"
+            "Bluetooth: sin dispositivo externo conectado"
         }
     }
 
@@ -507,11 +617,16 @@ class MainActivity : AppCompatActivity(), AudioGlobalService.ServiceListener {
                     if (!fromUser || isProgrammaticBandUpdate) return@addOnChangeListener
                     val basePlusPreset = EqCalculator.calculateDspProfile(
                         speaker = activeSpeaker,
-                        preset = selectedPreset,
+                        presetId = selectedPresetId,
                         userOffsetsDb = DoubleArray(10),
                         micOffsetsDb = micBandOffsets,
                         placementMode = selectedPlacement,
-                        notchFilters = activeNotches
+                        notchFilters = activeNotches,
+                        fitMode = selectedFit,
+                        crossfeedEnabled = crossfeedEnabled,
+                        sibilanceGuardEnabled = sibilanceGuardEnabled,
+                        sibilanceGuardHz = sibilanceGuardHz,
+                        sibilanceCutDb = sibilanceCutDb
                     ).finalGains[i]
                     userBandOffsets[i] = round((value.toDouble() - basePlusPreset) * 2.0) / 2.0
                     syncDspState()
@@ -600,13 +715,51 @@ class MainActivity : AppCompatActivity(), AudioGlobalService.ServiceListener {
             }
         }
 
+        deviceClassChipGroup.setOnCheckedStateChangeListener { _, checkedIds ->
+            if (isProgrammaticClassUpdate) return@setOnCheckedStateChangeListener
+            val id = checkedIds.firstOrNull() ?: return@setOnCheckedStateChangeListener
+            selectedDeviceClass = if (id == R.id.chipClassHeadphone) "headphone" else "speaker"
+            if (selectedDeviceClass == "headphone") {
+                selectedHeadphoneCategory = "all"
+                selectCategoryChip("all")
+            }
+            applyCatalogFilter()
+            val candidate = filteredSpeakers.firstOrNull()
+            if (candidate != null) {
+                applySelectedProfileDefaults(candidate)
+            } else {
+                syncDeviceClassUi()
+            }
+            populateSpeakerSpinner()
+            syncDspState()
+        }
+
+        headphoneCategoryChipGroup.setOnCheckedStateChangeListener { _, checkedIds ->
+            if (isProgrammaticCategoryUpdate) return@setOnCheckedStateChangeListener
+            val id = checkedIds.firstOrNull() ?: return@setOnCheckedStateChangeListener
+            selectedHeadphoneCategory = when (id) {
+                R.id.chipHpCatOverEar -> "over_ear_closed"
+                R.id.chipHpCatOnEar -> "on_ear_portable"
+                R.id.chipHpCatIem -> "iem_wired"
+                R.id.chipHpCatTws -> "tws_in_ear"
+                R.id.chipHpCatGaming -> "gaming_headset"
+                R.id.chipHpCatOpenEar -> "open_ear_bone"
+                else -> "all"
+            }
+            applyCatalogFilter()
+            if (filteredSpeakers.isNotEmpty() && filteredSpeakers.none { it.id == activeSpeaker.id }) {
+                applySelectedProfileDefaults(filteredSpeakers.first())
+            }
+            populateSpeakerSpinner()
+            syncDspState()
+        }
+
         speakerSearchInput.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
-                filteredSpeakers = EqCalculator.searchSpeakers(allSpeakers, s?.toString() ?: "")
+                applyCatalogFilter()
                 if (filteredSpeakers.isNotEmpty() && filteredSpeakers.none { it.id == activeSpeaker.id }) {
-                    activeSpeaker = filteredSpeakers.first()
-                    adaptiveLoudnessController.updateSpeakerFMin(activeSpeaker.specs.freqMinHz)
+                    applySelectedProfileDefaults(filteredSpeakers.first())
                 }
                 populateSpeakerSpinner()
                 syncDspState()
@@ -619,13 +772,7 @@ class MainActivity : AppCompatActivity(), AudioGlobalService.ServiceListener {
                 if (position in filteredSpeakers.indices) {
                     val chosen = filteredSpeakers[position]
                     if (chosen.id != activeSpeaker.id) {
-                        activeSpeaker = chosen
-                        userBandOffsets.fill(0.0)
-                        activeNotches.clear()
-                        selectedPlacement = EqCalculator.PlacementMode.fromId(chosen.recommendedPlacement)
-                        selectPlacementChip(selectedPlacement)
-                        renderNotchUi()
-                        adaptiveLoudnessController.updateSpeakerFMin(chosen.specs.freqMinHz)
+                        applySelectedProfileDefaults(chosen)
                         syncDspState()
                     }
                 }
@@ -636,14 +783,17 @@ class MainActivity : AppCompatActivity(), AudioGlobalService.ServiceListener {
         presetChipGroup.setOnCheckedStateChangeListener { _, checkedIds ->
             if (isProgrammaticPresetUpdate) return@setOnCheckedStateChangeListener
             val id = checkedIds.firstOrNull() ?: return@setOnCheckedStateChangeListener
+            val idx = presetChips.indexOfFirst { it.id == id }
+            if (idx !in 0..5) return@setOnCheckedStateChangeListener
             pushUndoSnapshot()
-            selectedPreset = when (id) {
-                R.id.chipMusic -> EqCalculator.UsePreset.MUSIC
-                R.id.chipVoice -> EqCalculator.UsePreset.VOICE
-                R.id.chipCinema -> EqCalculator.UsePreset.CINEMA
-                R.id.chipBassSafe -> EqCalculator.UsePreset.BASS_SAFE
-                R.id.chipNightDialogue -> EqCalculator.UsePreset.NIGHT_DIALOGUE
-                else -> EqCalculator.UsePreset.FLAT_TARGET
+            selectedPresetId = if (selectedDeviceClass == "headphone") {
+                EqCalculator.HeadphonePreset.entries[idx].id
+            } else {
+                EqCalculator.UsePreset.entries[idx].id
+            }
+            if (selectedPresetId == EqCalculator.HeadphonePreset.ANTI_FATIGUE.id && selectedDeviceClass == "headphone") {
+                sibilanceGuardEnabled = true
+                if (sibilanceCutDb > -2.0) sibilanceCutDb = -3.5
             }
             syncDspState()
         }
@@ -657,6 +807,49 @@ class MainActivity : AppCompatActivity(), AudioGlobalService.ServiceListener {
                 R.id.chipPlaceCorner -> EqCalculator.PlacementMode.CORNER
                 R.id.chipPlaceOutdoor -> EqCalculator.PlacementMode.OUTDOOR
                 else -> EqCalculator.PlacementMode.FREE
+            }
+            syncDspState()
+        }
+
+        fitChipGroup.setOnCheckedStateChangeListener { _, checkedIds ->
+            if (isProgrammaticFitUpdate) return@setOnCheckedStateChangeListener
+            val id = checkedIds.firstOrNull() ?: return@setOnCheckedStateChangeListener
+            pushUndoSnapshot()
+            selectedFit = when (id) {
+                R.id.chipFitLoose -> EqCalculator.FitMode.LOOSE
+                R.id.chipFitFabric -> EqCalculator.FitMode.FABRIC_OPEN
+                R.id.chipFitCommute -> EqCalculator.FitMode.COMMUTE
+                else -> EqCalculator.FitMode.SEALED
+            }
+            syncDspState()
+        }
+
+        crossfeedSwitch.setOnCheckedChangeListener { _, checked ->
+            if (isProgrammaticSwitchUpdate) return@setOnCheckedChangeListener
+            crossfeedEnabled = checked
+            syncDspState()
+        }
+
+        sibilanceGuardSwitch.setOnCheckedChangeListener { _, checked ->
+            if (isProgrammaticSwitchUpdate) return@setOnCheckedChangeListener
+            sibilanceGuardEnabled = checked
+            if (checked && sibilanceCutDb >= -0.05) {
+                sibilanceCutDb = -3.5
+            }
+            syncDspState()
+        }
+
+        sibilanceHzSlider.addOnChangeListener { _, value, fromUser ->
+            if (!fromUser) return@addOnChangeListener
+            sibilanceGuardHz = value.toDouble()
+            syncDspState()
+        }
+
+        sibilanceCutSlider.addOnChangeListener { _, value, fromUser ->
+            if (!fromUser) return@addOnChangeListener
+            sibilanceCutDb = value.toDouble()
+            if (sibilanceCutDb < -0.05 && !sibilanceGuardEnabled) {
+                sibilanceGuardEnabled = true
             }
             syncDspState()
         }
@@ -680,7 +873,13 @@ class MainActivity : AppCompatActivity(), AudioGlobalService.ServiceListener {
             micBandOffsets.fill(0.0)
             activeNotches.clear()
             selectedPlacement = EqCalculator.PlacementMode.fromId(activeSpeaker.recommendedPlacement)
+            selectedFit = EqCalculator.FitMode.fromId(activeSpeaker.recommendedFit)
+            crossfeedEnabled = activeSpeaker.crossfeedDefault
+            sibilanceGuardEnabled = activeSpeaker.sibilanceGuardDefault
+            sibilanceGuardHz = activeSpeaker.sibilanceGuardHz
+            sibilanceCutDb = if (sibilanceGuardEnabled) -3.5 else 0.0
             selectPlacementChip(selectedPlacement)
+            selectFitChip(selectedFit)
             renderNotchUi()
             bassBoostPct = 0
             vocalClarityPct = 0
@@ -770,14 +969,14 @@ class MainActivity : AppCompatActivity(), AudioGlobalService.ServiceListener {
             if (btName == null) {
                 Toast.makeText(
                     this,
-                    "Conecta primero una bocina Bluetooth para asociarla.",
+                    "Conecta primero una bocina o audífonos Bluetooth para asociarlos.",
                     Toast.LENGTH_SHORT
                 ).show()
             } else {
                 btManager.associateSpeakerWithDevice(btName, activeSpeaker.id)
                 Toast.makeText(
                     this,
-                    "Bocina '$btName' asociada a ${activeSpeaker.modelName}",
+                    "Dispositivo '$btName' asociado a ${activeSpeaker.modelName}",
                     Toast.LENGTH_LONG
                 ).show()
             }
@@ -853,14 +1052,19 @@ class MainActivity : AppCompatActivity(), AudioGlobalService.ServiceListener {
     private fun computeCurrentDspProfile(): EqCalculator.DspProfile {
         return EqCalculator.calculateDspProfile(
             speaker = activeSpeaker,
-            preset = selectedPreset,
+            presetId = selectedPresetId,
             userOffsetsDb = userBandOffsets,
             micOffsetsDb = micBandOffsets,
             bassBoostPct = bassBoostPct,
             vocalClarityPct = vocalClarityPct,
             safeLoudnessPct = safeLoudnessPct,
             placementMode = selectedPlacement,
-            notchFilters = activeNotches
+            notchFilters = activeNotches,
+            fitMode = selectedFit,
+            crossfeedEnabled = crossfeedEnabled,
+            sibilanceGuardEnabled = sibilanceGuardEnabled,
+            sibilanceGuardHz = sibilanceGuardHz,
+            sibilanceCutDb = sibilanceCutDb
         )
     }
 
@@ -873,8 +1077,9 @@ class MainActivity : AppCompatActivity(), AudioGlobalService.ServiceListener {
     private fun pushUndoSnapshot() {
         undoStack.addLast(
             EqSnapshot(
-                preset = selectedPreset,
+                presetId = selectedPresetId,
                 placement = selectedPlacement,
+                fit = selectedFit,
                 userOffsets = userBandOffsets.copyOf(),
                 notches = activeNotches.toList()
             )
@@ -885,13 +1090,15 @@ class MainActivity : AppCompatActivity(), AudioGlobalService.ServiceListener {
     }
 
     private fun applyEqSnapshot(snap: EqSnapshot) {
-        selectedPreset = snap.preset
+        selectedPresetId = snap.presetId
         selectedPlacement = snap.placement
+        selectedFit = snap.fit
         for (i in 0 until 10) userBandOffsets[i] = snap.userOffsets[i]
         activeNotches.clear()
         activeNotches.addAll(EqCalculator.normalizeNotchFilters(snap.notches, activeSpeaker.specs.freqMaxHz))
-        selectPresetChip(selectedPreset)
+        selectPresetChipById(selectedPresetId)
         selectPlacementChip(selectedPlacement)
+        selectFitChip(selectedFit)
         renderNotchUi()
         syncDspState()
     }
@@ -899,7 +1106,7 @@ class MainActivity : AppCompatActivity(), AudioGlobalService.ServiceListener {
     private fun performUndo() {
         if (undoStack.isEmpty()) return
         redoStack.addLast(
-            EqSnapshot(selectedPreset, selectedPlacement, userBandOffsets.copyOf(), activeNotches.toList())
+            EqSnapshot(selectedPresetId, selectedPlacement, selectedFit, userBandOffsets.copyOf(), activeNotches.toList())
         )
         val snap = undoStack.removeLast()
         applyEqSnapshot(snap)
@@ -909,7 +1116,7 @@ class MainActivity : AppCompatActivity(), AudioGlobalService.ServiceListener {
     private fun performRedo() {
         if (redoStack.isEmpty()) return
         undoStack.addLast(
-            EqSnapshot(selectedPreset, selectedPlacement, userBandOffsets.copyOf(), activeNotches.toList())
+            EqSnapshot(selectedPresetId, selectedPlacement, selectedFit, userBandOffsets.copyOf(), activeNotches.toList())
         )
         val snap = redoStack.removeLast()
         applyEqSnapshot(snap)
@@ -1051,17 +1258,61 @@ class MainActivity : AppCompatActivity(), AudioGlobalService.ServiceListener {
         }
     }
 
-    private fun selectPresetChip(preset: EqCalculator.UsePreset) {
-        isProgrammaticPresetUpdate = true
-        val chipId = when (preset) {
-            EqCalculator.UsePreset.MUSIC -> R.id.chipMusic
-            EqCalculator.UsePreset.VOICE -> R.id.chipVoice
-            EqCalculator.UsePreset.CINEMA -> R.id.chipCinema
-            EqCalculator.UsePreset.BASS_SAFE -> R.id.chipBassSafe
-            EqCalculator.UsePreset.NIGHT_DIALOGUE -> R.id.chipNightDialogue
-            EqCalculator.UsePreset.FLAT_TARGET -> R.id.chipFlat
+    private fun syncDeviceClassUi() {
+        val isHeadphone = selectedDeviceClass == "headphone"
+        isProgrammaticClassUpdate = true
+        deviceClassChipGroup.check(if (isHeadphone) R.id.chipClassHeadphone else R.id.chipClassSpeaker)
+        isProgrammaticClassUpdate = false
+
+        speakerProfileHeading.text = if (isHeadphone) "Perfil de Audífono" else "Perfil de Bocina"
+        speakerSearchInput.hint = if (isHeadphone) {
+            "Buscar (IEM, Chi-Fi, TWS, Over-Ear, Gaming, Óseo...)"
+        } else {
+            "Buscar (Echo Show, HM 805, Soundbar, Trolley...)"
         }
-        presetChipGroup.check(chipId)
+
+        headphoneCategoryScroll.visibility = if (isHeadphone) View.VISIBLE else View.GONE
+        placementCard.visibility = if (isHeadphone) View.GONE else View.VISIBLE
+        headphoneFitCard.visibility = if (isHeadphone) View.VISIBLE else View.GONE
+        sibilanceSlidersLayout.visibility = if (isHeadphone) View.VISIBLE else View.GONE
+
+        isProgrammaticPresetUpdate = true
+        if (isHeadphone) {
+            EqCalculator.HeadphonePreset.entries.forEachIndexed { idx, preset ->
+                presetChips[idx].text = preset.label
+            }
+        } else {
+            EqCalculator.UsePreset.entries.forEachIndexed { idx, preset ->
+                presetChips[idx].text = preset.label
+            }
+        }
+        isProgrammaticPresetUpdate = false
+        selectPresetChipById(selectedPresetId)
+    }
+
+    private fun selectCategoryChip(categoryId: String) {
+        isProgrammaticCategoryUpdate = true
+        val chipId = when (categoryId) {
+            "over_ear_closed" -> R.id.chipHpCatOverEar
+            "on_ear_portable" -> R.id.chipHpCatOnEar
+            "iem_wired" -> R.id.chipHpCatIem
+            "tws_in_ear" -> R.id.chipHpCatTws
+            "gaming_headset" -> R.id.chipHpCatGaming
+            "open_ear_bone" -> R.id.chipHpCatOpenEar
+            else -> R.id.chipHpCatAll
+        }
+        headphoneCategoryChipGroup.check(chipId)
+        isProgrammaticCategoryUpdate = false
+    }
+
+    private fun selectPresetChipById(presetId: String) {
+        isProgrammaticPresetUpdate = true
+        val idx = if (selectedDeviceClass == "headphone") {
+            EqCalculator.HeadphonePreset.entries.indexOfFirst { it.id == presetId }.takeIf { it >= 0 } ?: 0
+        } else {
+            EqCalculator.UsePreset.entries.indexOfFirst { it.id == presetId }.takeIf { it >= 0 } ?: 0
+        }
+        presetChipGroup.check(presetChips[idx].id)
         isProgrammaticPresetUpdate = false
     }
 
@@ -1077,44 +1328,55 @@ class MainActivity : AppCompatActivity(), AudioGlobalService.ServiceListener {
         isProgrammaticPlacementUpdate = false
     }
 
+    private fun selectFitChip(fit: EqCalculator.FitMode) {
+        isProgrammaticFitUpdate = true
+        val chipId = when (fit) {
+            EqCalculator.FitMode.LOOSE -> R.id.chipFitLoose
+            EqCalculator.FitMode.FABRIC_OPEN -> R.id.chipFitFabric
+            EqCalculator.FitMode.COMMUTE -> R.id.chipFitCommute
+            EqCalculator.FitMode.SEALED -> R.id.chipFitSealed
+        }
+        fitChipGroup.check(chipId)
+        isProgrammaticFitUpdate = false
+    }
+
     private fun restoreStateFromWidgetPrefs() {
         val prefs = getSharedPreferences(OpenSpeakerWidgetProvider.WIDGET_PREFS, Context.MODE_PRIVATE)
         if (!prefs.contains(OpenSpeakerWidgetProvider.KEY_BYPASSED)) return
 
         isBypassed = prefs.getBoolean(OpenSpeakerWidgetProvider.KEY_BYPASSED, isBypassed)
-        val presetId = prefs.getString(OpenSpeakerWidgetProvider.KEY_PRESET_ID, selectedPreset.id)
-        if (presetId != null && presetId != selectedPreset.id) {
-            val matched = EqCalculator.UsePreset.entries.firstOrNull { it.id == presetId }
-            if (matched != null) {
-                selectedPreset = matched
-                selectPresetChip(matched)
-            }
-        }
         val savedSpeakerId = prefs.getString(OpenSpeakerWidgetProvider.KEY_SPEAKER_ID, null)
         if (savedSpeakerId != null && savedSpeakerId != activeSpeaker.id) {
             val matchedSpeaker = allSpeakers.firstOrNull { it.id == savedSpeakerId }
             if (matchedSpeaker != null) {
-                activeSpeaker = matchedSpeaker
-                selectedPlacement = EqCalculator.PlacementMode.fromId(matchedSpeaker.recommendedPlacement)
-                selectPlacementChip(selectedPlacement)
-                renderNotchUi()
-                adaptiveLoudnessController.updateSpeakerFMin(matchedSpeaker.specs.freqMinHz)
+                applySelectedProfileDefaults(matchedSpeaker)
+                applyCatalogFilter()
                 populateSpeakerSpinner()
             }
+        }
+        val presetId = prefs.getString(OpenSpeakerWidgetProvider.KEY_PRESET_ID, selectedPresetId)
+        if (presetId != null && presetId != selectedPresetId) {
+            selectedPresetId = EqCalculator.resolvePreset(presetId).id
+            selectPresetChipById(selectedPresetId)
         }
     }
 
     private fun applyImportedDspState(state: BackupManager.DspBackupState) {
         allSpeakers.firstOrNull { it.id == state.activeSpeakerId }?.let { matched ->
-            activeSpeaker = matched
-            adaptiveLoudnessController.updateSpeakerFMin(matched.specs.freqMinHz)
+            applySelectedProfileDefaults(matched)
         }
-        selectedPreset = EqCalculator.UsePreset.entries.firstOrNull { it.id == state.presetId }
-            ?: EqCalculator.UsePreset.FLAT_TARGET
-        selectPresetChip(selectedPreset)
-
+        selectedDeviceClass = if (state.deviceClass == "headphone" || activeSpeaker.isHeadphone) "headphone" else "speaker"
+        selectedPresetId = EqCalculator.resolvePreset(state.presetId).id
         selectedPlacement = EqCalculator.PlacementMode.fromId(state.placementMode)
+        selectedFit = EqCalculator.FitMode.fromId(state.fitMode)
+        crossfeedEnabled = state.crossfeedEnabled
+        sibilanceGuardEnabled = state.sibilanceGuardEnabled
+        sibilanceGuardHz = state.sibilanceGuardHz
+        sibilanceCutDb = state.sibilanceCutDb
+
+        syncDeviceClassUi()
         selectPlacementChip(selectedPlacement)
+        selectFitChip(selectedFit)
 
         activeNotches.clear()
         activeNotches.addAll(EqCalculator.normalizeNotchFilters(state.notchFilters, activeSpeaker.specs.freqMaxHz))
@@ -1143,10 +1405,15 @@ class MainActivity : AppCompatActivity(), AudioGlobalService.ServiceListener {
         limiterSwitch.isChecked = limiterEnabled
         globalModeSwitch.isChecked = globalModeEnabled
         adaptiveLoudnessSwitch.isChecked = state.adaptiveLoudnessEnabled
+        crossfeedSwitch.isChecked = crossfeedEnabled
+        sibilanceGuardSwitch.isChecked = sibilanceGuardEnabled
+        sibilanceHzSlider.value = sibilanceGuardHz.toFloat().coerceIn(4500f, 10000f)
+        sibilanceCutSlider.value = sibilanceCutDb.toFloat().coerceIn(-8.0f, 0.0f)
         isProgrammaticSwitchUpdate = false
 
         adaptiveLoudnessController.setEnabled(state.adaptiveLoudnessEnabled)
         adaptiveLoudnessMetaText.text = adaptiveLoudnessController.getStatusSummary()
+        applyCatalogFilter()
         populateSpeakerSpinner()
     }
 
@@ -1154,6 +1421,7 @@ class MainActivity : AppCompatActivity(), AudioGlobalService.ServiceListener {
         val dsp = computeCurrentDspProfile()
         val adaptiveOffsets = adaptiveLoudnessController.getCurrentOffsets()
         val loudnessTrimDb = computeCurrentLoudnessTrimDb(dsp)
+        val isHeadphone = dsp.deviceClass == "headphone"
 
         val activeColor = ContextCompat.getColor(
             this,
@@ -1178,7 +1446,7 @@ class MainActivity : AppCompatActivity(), AudioGlobalService.ServiceListener {
             context = this,
             speakerId = activeSpeaker.id,
             speakerName = activeSpeaker.modelName,
-            presetId = selectedPreset.id,
+            presetId = selectedPresetId,
             bypassed = isBypassed
         )
 
@@ -1207,7 +1475,7 @@ class MainActivity : AppCompatActivity(), AudioGlobalService.ServiceListener {
         }
 
         speakerDetailsText.text = buildString {
-            appendLine("Confianza: ${activeSpeaker.confidenceLevel} · ${activeSpeaker.specs.powerRmsWatts.toInt()} W RMS (${activeSpeaker.specs.freqMinHz.toInt()}–${activeSpeaker.specs.freqMaxHz.toInt()} Hz)")
+            appendLine("Confianza: ${activeSpeaker.confidenceLevel} · ${EqCalculator.formatPowerAndImpedance(activeSpeaker)} (${activeSpeaker.specs.freqMinHz.toInt()}–${activeSpeaker.specs.freqMaxHz.toInt()} Hz)")
             activeSpeaker.claimedPmpoLabel?.let { appendLine("Caja: $it") }
             append(activeSpeaker.notes)
         }
@@ -1215,23 +1483,43 @@ class MainActivity : AppCompatActivity(), AudioGlobalService.ServiceListener {
         val recLabel = EqCalculator.PlacementMode.fromId(activeSpeaker.recommendedPlacement).shortLabel
         placementMetaText.text = "${selectedPlacement.label} · Recomendado: $recLabel"
 
+        val recFitLabel = EqCalculator.FitMode.fromId(activeSpeaker.recommendedFit).shortLabel
+        fitMetaText.text = "${dsp.fit.label} · Recomendado: $recFitLabel"
+        headphoneSafetyMetaText.text = "Limitador: ${dsp.limiter.thresholdDb} dBFS · Crossfeed: ${if (dsp.crossfeed.enabled) "ON (<700 Hz)" else "OFF"} · De-Ess: ${if (dsp.sibilanceGuard.enabled) "${dsp.sibilanceGuard.freqHz.toInt()} Hz (${dsp.sibilanceGuard.gainDb} dB)" else "OFF"}"
+
+        isProgrammaticSwitchUpdate = true
+        crossfeedSwitch.isChecked = crossfeedEnabled
+        sibilanceGuardSwitch.isChecked = sibilanceGuardEnabled
+        sibilanceHzSlider.value = dsp.sibilanceGuard.freqHz.toFloat().coerceIn(4500f, 10000f)
+        sibilanceCutSlider.value = sibilanceCutDb.toFloat().coerceIn(-8.0f, 0.0f)
+        isProgrammaticSwitchUpdate = false
+
+        sibilanceHzValueText.text = "${dsp.sibilanceGuard.freqHz.toInt()} Hz"
+        sibilanceCutValueText.text = String.format(Locale.US, "%+.1f dB", sibilanceCutDb)
+
         val fx = dsp.effects
         val trimInfo = if (loudnessMatchEnabled) String.format(Locale.US, " · ≡dB %+.1f dB", loudnessTrimDb) else ""
-        eqTelemetryText.text = "Pre-Ganancia: ${dsp.preGainDb} dB · HPF: ${if (hpfEnabled) "${dsp.hpfHz} Hz" else "Off"} · Lim: ${if (limiterEnabled) "${dsp.limiter.thresholdDb} dBFS" else "Off"}$trimInfo"
+        val extraInfo = if (isHeadphone && dsp.sibilanceGuard.enabled) " · De-Ess ${dsp.sibilanceGuard.freqHz.toInt()} Hz" else ""
+        eqTelemetryText.text = "Pre: ${dsp.preGainDb} dB · HPF: ${if (hpfEnabled) "${dsp.hpfHz} Hz" else "Off"} · Lim: ${if (limiterEnabled) "${dsp.limiter.thresholdDb} dBFS" else "Off"}$extraInfo$trimInfo"
 
         safeBassValueText.text = "${fx.bassBoostPct}%"
-        safeBassMetaText.text = "Centrado en ${fx.safeBassHz} Hz · +${fx.safeBassGainDb} dB (protege 20–40 Hz)"
+        safeBassMetaText.text = "Centrado en ${fx.safeBassHz} Hz · +${fx.safeBassGainDb} dB (protege bajo ${dsp.hpfHz} Hz)"
         vocalClarityValueText.text = "${fx.vocalClarityPct}%"
         vocalClarityMetaText.text = "Presencia 1–3 kHz: +${fx.vocalClarityBoostDb} dB · Limpieza 250 Hz: ${fx.vocalClarityCutDb} dB"
         safeLoudnessValueText.text = "${fx.safeLoudnessPct}%"
-        safeLoudnessMetaText.text = "Compresión MBC + ganancia: +${fx.safeLoudnessGainDb} dB (máx. +6.0 dB)"
+        safeLoudnessMetaText.text = "Compresión MBC + ganancia: +${fx.safeLoudnessGainDb} dB (máx. +5.0 dB)"
         adaptiveLoudnessMetaText.text = adaptiveLoudnessController.getStatusSummary()
 
         val virtSupported = audioService?.isVirtualizerSupported() ?: true
-        stereoWidthSlider.isEnabled = virtSupported
-        stereoWidthValueText.text = if (virtSupported) "$stereoWidthPct%" else "N/D"
+        stereoWidthSlider.isEnabled = virtSupported && !dsp.crossfeed.enabled
+        stereoWidthValueText.text = when {
+            !virtSupported -> "N/D"
+            dsp.crossfeed.enabled -> "CF"
+            else -> "$stereoWidthPct%"
+        }
         stereoWidthMetaText.text = when {
             !virtSupported -> "Este dispositivo no soporta Virtualizer; control deshabilitado"
+            dsp.crossfeed.enabled -> "Crossfeed activo (<700 Hz): Virtualizer pausado para escena natural sin fatiga"
             activeSpeaker.channelMode == "mono" || activeSpeaker.monoRecommended ->
                 "Dispositivo MONO: mantén en 100% (neutro) para evitar cancelación de fase"
             else -> "Ajuste espacial seguro dentro de la sesión activa"

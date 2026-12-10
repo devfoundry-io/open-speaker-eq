@@ -9,11 +9,10 @@ import java.time.Instant
 
 /**
  * BackupManager.kt
- * Exporta e importa respaldos universales .json compatibles con Web PWA (sin permisos de almacenamiento):
- *  - Perfiles personalizados de bocinas (esquema data/speakers.json)
- *  - Asociaciones de dispositivos Bluetooth -> perfil de bocina
- *  - Ajustes DSP actuales (preset, 10 bandas, efectos, HPF, limitador, loudness adaptativo)
- *  - También importa archivos individuales de bocina exportados desde Web PWA.
+ * Exporta e importa respaldos universales .json compatibles con Web PWA v2.1 (sin permisos de almacenamiento):
+ *  - Perfiles personalizados de bocinas y audífonos (esquema data/speakers.json v2.1)
+ *  - Asociaciones de dispositivos Bluetooth -> perfil de bocina o audífono
+ *  - Ajustes DSP actuales (preset, 10 bandas, efectos, HPF, limitador, Fit & Seal, Crossfeed, Anti-Sibilancia)
  */
 object BackupManager {
 
@@ -37,7 +36,13 @@ object BackupManager {
         val globalModeEnabled: Boolean,
         val placementMode: String = "free",
         val notchFilters: List<EqCalculator.NotchFilter> = emptyList(),
-        val loudnessMatchEnabled: Boolean = true
+        val loudnessMatchEnabled: Boolean = true,
+        val deviceClass: String = "speaker",
+        val fitMode: String = "sealed",
+        val crossfeedEnabled: Boolean = false,
+        val sibilanceGuardEnabled: Boolean = false,
+        val sibilanceGuardHz: Double = 6800.0,
+        val sibilanceCutDb: Double = -3.5
     )
 
     data class ImportResult(
@@ -82,11 +87,12 @@ object BackupManager {
             val btBindings = loadBluetoothBindings(context)
 
             val root = JSONObject().apply {
-                put("schema_version", "2.0.0")
+                put("schema_version", "2.1.0")
                 put("app", "OpenSpeaker EQ")
                 put("platform", "android")
                 put("exported_at", Instant.now().toString())
                 put("active_speaker_id", state.activeSpeakerId)
+                put("device_class", state.deviceClass)
                 put("dsp_settings", JSONObject().apply {
                     put("preset_id", state.presetId)
                     put("user_band_offsets_db", doubleArrayToJson(state.userBandOffsets))
@@ -101,6 +107,11 @@ object BackupManager {
                     put("global_mode_enabled", state.globalModeEnabled)
                     put("placement_mode", state.placementMode)
                     put("loudness_match_enabled", state.loudnessMatchEnabled)
+                    put("fit_mode", state.fitMode)
+                    put("crossfeed_enabled", state.crossfeedEnabled)
+                    put("sibilance_guard_enabled", state.sibilanceGuardEnabled)
+                    put("sibilance_guard_hz", state.sibilanceGuardHz)
+                    put("sibilance_cut_db", state.sibilanceCutDb)
                     put("notch_filters", JSONArray().apply {
                         state.notchFilters.forEach { nf ->
                             put(JSONObject().apply {
@@ -125,7 +136,7 @@ object BackupManager {
             } ?: return Result.failure(IllegalStateException("No se pudo abrir el archivo de destino."))
 
             Result.success(
-                "Respaldo guardado (${customSpeakers.size} bocinas personalizadas, ${btBindings.size} enlaces Bluetooth)."
+                "Respaldo guardado (${customSpeakers.size} perfiles personalizados, ${btBindings.size} enlaces Bluetooth)."
             )
         } catch (ex: Exception) {
             Result.failure(ex)
@@ -142,7 +153,6 @@ object BackupManager {
             val existingCustom = loadCustomSpeakers(context).associateBy { it.id }.toMutableMap()
             var addedSpeakers = 0
 
-            // 1. Respaldo completo (custom_speakers) o catálogo (speakers)
             val arrayCandidates = root.optJSONArray("custom_speakers") ?: root.optJSONArray("speakers")
             if (arrayCandidates != null) {
                 for (i in 0 until arrayCandidates.length()) {
@@ -153,7 +163,6 @@ object BackupManager {
                     }
                 }
             } else if (root.has("specs") && root.has("model_name")) {
-                // Archivo individual exportado desde Web PWA
                 val parsed = parseSpeakerJson(root)
                 if (parsed != null) {
                     existingCustom[parsed.id] = parsed
@@ -165,7 +174,6 @@ object BackupManager {
                 saveCustomSpeakers(context, existingCustom.values.toList())
             }
 
-            // 2. Asociaciones Bluetooth
             var addedBt = 0
             val btObj = root.optJSONObject("bluetooth_bindings")
             if (btObj != null) {
@@ -182,7 +190,6 @@ object BackupManager {
                 btEditor.apply()
             }
 
-            // 3. Estado DSP opcional
             val dspObj = root.optJSONObject("dsp_settings")
             val importedDsp = if (dspObj != null) {
                 val notchArr = dspObj.optJSONArray("notch_filters")
@@ -217,7 +224,13 @@ object BackupManager {
                     globalModeEnabled = dspObj.optBoolean("global_mode_enabled", false),
                     placementMode = dspObj.optString("placement_mode", "free"),
                     notchFilters = EqCalculator.normalizeNotchFilters(importedNotches),
-                    loudnessMatchEnabled = dspObj.optBoolean("loudness_match_enabled", true)
+                    loudnessMatchEnabled = dspObj.optBoolean("loudness_match_enabled", true),
+                    deviceClass = root.optString("device_class", "speaker"),
+                    fitMode = dspObj.optString("fit_mode", "sealed"),
+                    crossfeedEnabled = dspObj.optBoolean("crossfeed_enabled", false),
+                    sibilanceGuardEnabled = dspObj.optBoolean("sibilance_guard_enabled", false),
+                    sibilanceGuardHz = dspObj.optDouble("sibilance_guard_hz", 6800.0).coerceIn(4500.0, 10000.0),
+                    sibilanceCutDb = dspObj.optDouble("sibilance_cut_db", -3.5).coerceIn(-8.0, 0.0)
                 )
             } else {
                 null
@@ -274,13 +287,26 @@ object BackupManager {
             null
         }
 
+        val category = obj.optString("category", "compact_portable")
+        val formFactor = if (specsObj.isNull("form_factor")) null else specsObj.optString("form_factor").ifBlank { null }
+        val rawClass = obj.optString("deviceClass", obj.optString("device_class", "")).trim().lowercase()
+        val isHeadphone = rawClass == "headphone" || rawClass == "headphones" ||
+            category.lowercase() in EqCalculator.HEADPHONE_CATEGORY_IDS ||
+            (formFactor != null && EqCalculator.HEADPHONE_FORM_FACTOR_KEYWORDS.any { formFactor.lowercase().contains(it) })
+        val resolvedClass = if (isHeadphone) "headphone" else "speaker"
+
         val specs = EqCalculator.SpeakerSpecs(
-            freqMinHz = specsObj.optDouble("freq_min_hz", 100.0).coerceIn(30.0, 300.0),
-            freqMaxHz = specsObj.optDouble("freq_max_hz", 15000.0).coerceIn(8000.0, 24000.0),
-            impedanceOhms = specsObj.optDouble("impedance_ohms", 4.0).coerceIn(1.0, 32.0),
-            powerRmsWatts = specsObj.optDouble("power_rms_watts", 6.0).coerceIn(1.0, 500.0),
-            driverType = specsObj.optString("driver_type", "full_range"),
-            enclosureType = specsObj.optString("enclosure_type", "passive_radiator_compact")
+            freqMinHz = specsObj.optDouble("freq_min_hz", if (isHeadphone) 22.0 else 100.0)
+                .coerceIn(if (isHeadphone) 18.0 else 30.0, 300.0),
+            freqMaxHz = specsObj.optDouble("freq_max_hz", if (isHeadphone) 20000.0 else 15000.0)
+                .coerceIn(8000.0, if (isHeadphone) 40000.0 else 24000.0),
+            impedanceOhms = specsObj.optDouble("impedance_ohms", if (isHeadphone) 32.0 else 4.0)
+                .coerceIn(1.0, if (isHeadphone) 600.0 else 32.0),
+            powerRmsWatts = specsObj.optDouble("power_rms_watts", if (isHeadphone) 0.03 else 6.0)
+                .coerceIn(if (isHeadphone) 0.01 else 1.0, 500.0),
+            driverType = specsObj.optString("driver_type", if (isHeadphone) "dynamic_headphone" else "full_range"),
+            enclosureType = specsObj.optString("enclosure_type", if (isHeadphone) "closed_back_plastic" else "passive_radiator_compact"),
+            formFactor = formFactor
         )
 
         val notchHints = mutableListOf<Double>()
@@ -297,7 +323,7 @@ object BackupManager {
             id = id,
             modelName = modelName,
             brand = obj.optString("brand", "Personalizada"),
-            category = obj.optString("category", "compact_portable"),
+            category = category,
             confidenceLevel = obj.optString("confidence_level", "estimado"),
             dataSource = obj.optString("data_source", "Respaldo JSON importado"),
             claimedPmpoLabel = if (obj.isNull("claimed_pmpo_label")) null else obj.optString("claimed_pmpo_label"),
@@ -309,13 +335,19 @@ object BackupManager {
             baseEqGains = baseGains,
             recommendedPlacement = obj.optString("recommendedPlacement", "free").ifBlank { "free" },
             monoRecommended = obj.optBoolean("monoRecommended", channelMode == "mono"),
-            notchHintsHz = notchHints
+            notchHintsHz = notchHints,
+            deviceClass = resolvedClass,
+            recommendedFit = obj.optString("recommendedFit", "sealed").ifBlank { "sealed" },
+            crossfeedDefault = obj.optBoolean("crossfeedDefault", isHeadphone),
+            sibilanceGuardDefault = obj.optBoolean("sibilanceGuardDefault", false),
+            sibilanceGuardHz = obj.optDouble("sibilanceGuardHz", 6800.0).coerceIn(4500.0, 10000.0)
         )
     }
 
     private fun speakerToJson(spk: EqCalculator.SpeakerProfile): JSONObject {
         return JSONObject().apply {
             put("id", spk.id)
+            put("deviceClass", spk.deviceClass)
             put("model_name", spk.modelName)
             put("brand", spk.brand)
             put("category", spk.category)
@@ -330,12 +362,17 @@ object BackupManager {
                 put("power_rms_watts", spk.specs.powerRmsWatts)
                 put("driver_type", spk.specs.driverType)
                 put("enclosure_type", spk.specs.enclosureType)
+                spk.specs.formFactor?.let { put("form_factor", it) }
             })
             if (spk.channelMode != null) put("channel_mode", spk.channelMode)
             if (spk.bluetoothKeywords.isNotEmpty()) put("bluetooth_keywords", JSONArray(spk.bluetoothKeywords))
             if (spk.baseEqGains != null) put("base_eq_gains", doubleArrayToJson(spk.baseEqGains))
             put("recommendedPlacement", spk.recommendedPlacement)
+            put("recommendedFit", spk.recommendedFit)
             put("monoRecommended", spk.monoRecommended)
+            put("crossfeedDefault", spk.crossfeedDefault)
+            put("sibilanceGuardDefault", spk.sibilanceGuardDefault)
+            put("sibilanceGuardHz", spk.sibilanceGuardHz)
             if (spk.notchHintsHz.isNotEmpty()) put("notchHintsHz", JSONArray(spk.notchHintsHz))
             put("notes", spk.notes)
         }

@@ -4,9 +4,9 @@
  *
  * Cadena exacta de procesamiento:
  *   Entrada -> Pre-Ganancia Segura -> HPF 24 dB/oct
- *   -> EQ 10 Bandas ISO + 4 Filtros Notch + Compensación de Posición Acústica
- *   -> Safe Bass Boost + Claridad Vocal + Shelves
- *   -> Graves Psicoacústicos (AudioWorklet) -> Nivelador Seguro
+ *   -> EQ 10 Bandas ISO + 4 Filtros Notch + Compensación Posición/Ajuste (Fit)
+ *   -> Guardia Anti-Sibilancia + Safe Bass Boost + Claridad Vocal + Shelves
+ *   -> Graves Psicoacústicos (AudioWorklet) -> Nivelador Seguro -> Crossfeed (<700 Hz)
  *   -> Matriz Estéreo Mid-Side + Enrutamiento L/R (Mono -3 dB / Balance / Swap / Polaridad 180°)
  *   -> Limitador Protector -> Trim Loudness-Match / Sleep Fade -> Analizador RTA/VU
  */
@@ -60,6 +60,9 @@
       this.eqFilters = [];
       this.notchFilters = [];
       this.placementFilter = null;
+      this.fitLowFilter = null;
+      this.fitMidHighFilter = null;
+      this.sibilanceFilter = null;
       this.safeBassFilter = null;
       this.vocalCutFilter = null;
       this.vocalBoostFilter = null;
@@ -77,6 +80,16 @@
       // Nivelador Seguro (Safe Loudness)
       this.loudnessCompressor = null;
       this.loudnessMakeupGain = null;
+
+      // Crossfeed natural para audífonos (< 700 Hz)
+      this.cfSplitter = null;
+      this.cfMerger = null;
+      this.cfDirectL = null;
+      this.cfDirectR = null;
+      this.cfLowL = null;
+      this.cfLowR = null;
+      this.cfCrossLtoR = null;
+      this.cfCrossRtoL = null;
 
       // Matriz Mid-Side con compensación de energía
       this.msSplitter = null;
@@ -188,12 +201,31 @@
         this.notchFilters.push(nf);
       }
 
-      // 3c. Compensación de posición acústica (Boundary Gain)
+      // 3c. Compensación de posición acústica (Boundary Gain) y Ajuste/Sello (Audífonos)
       this.placementFilter = this.ctx.createBiquadFilter();
       this.placementFilter.type = 'lowshelf';
       this.placementFilter.frequency.value = 180;
       this.placementFilter.Q.value = 0.707;
       this.placementFilter.gain.value = 0;
+
+      this.fitLowFilter = this.ctx.createBiquadFilter();
+      this.fitLowFilter.type = 'lowshelf';
+      this.fitLowFilter.frequency.value = 110;
+      this.fitLowFilter.Q.value = 0.707;
+      this.fitLowFilter.gain.value = 0;
+
+      this.fitMidHighFilter = this.ctx.createBiquadFilter();
+      this.fitMidHighFilter.type = 'peaking';
+      this.fitMidHighFilter.frequency.value = 6000;
+      this.fitMidHighFilter.Q.value = 1.2;
+      this.fitMidHighFilter.gain.value = 0;
+
+      // 3d. Guardia Anti-Sibilancia (4.5 - 10 kHz, Q=2.6)
+      this.sibilanceFilter = this.ctx.createBiquadFilter();
+      this.sibilanceFilter.type = 'peaking';
+      this.sibilanceFilter.frequency.value = 6800;
+      this.sibilanceFilter.Q.value = 2.6;
+      this.sibilanceFilter.gain.value = 0;
 
       // 4. Efectos DSP seguros (Safe Bass Boost + Claridad Vocal + Shelves finos)
       this.safeBassFilter = this.ctx.createBiquadFilter();
@@ -242,6 +274,26 @@
 
       this.loudnessMakeupGain = this.ctx.createGain();
       this.loudnessMakeupGain.gain.value = 1.0;
+
+      // 5b. Etapa Crossfeed natural (< 700 Hz) para audífonos
+      this.cfSplitter = this.ctx.createChannelSplitter(2);
+      this.cfMerger = this.ctx.createChannelMerger(2);
+      this.cfDirectL = this.ctx.createGain();
+      this.cfDirectR = this.ctx.createGain();
+      this.cfDirectL.gain.value = 1.0;
+      this.cfDirectR.gain.value = 1.0;
+      this.cfLowL = this.ctx.createBiquadFilter();
+      this.cfLowL.type = 'lowpass';
+      this.cfLowL.frequency.value = 700;
+      this.cfLowL.Q.value = 0.707;
+      this.cfLowR = this.ctx.createBiquadFilter();
+      this.cfLowR.type = 'lowpass';
+      this.cfLowR.frequency.value = 700;
+      this.cfLowR.Q.value = 0.707;
+      this.cfCrossLtoR = this.ctx.createGain();
+      this.cfCrossRtoL = this.ctx.createGain();
+      this.cfCrossLtoR.gain.value = 0.0;
+      this.cfCrossRtoL.gain.value = 0.0;
 
       // 6. Matriz Estéreo Mid-Side con compensación de volumen
       this.msSplitter = this.ctx.createChannelSplitter(2);
@@ -320,19 +372,35 @@
         prevNode = nf;
       }
       prevNode.connect(this.placementFilter);
-      this.placementFilter.connect(this.safeBassFilter);
+      this.placementFilter.connect(this.fitLowFilter);
+      this.fitLowFilter.connect(this.fitMidHighFilter);
+      this.fitMidHighFilter.connect(this.sibilanceFilter);
+      this.sibilanceFilter.connect(this.safeBassFilter);
       this.safeBassFilter.connect(this.vocalCutFilter);
       this.vocalCutFilter.connect(this.vocalBoostFilter);
       this.vocalBoostFilter.connect(this.bassShelf);
       this.bassShelf.connect(this.trebleShelf);
 
-      // Graves Psicoacústicos -> Nivelador -> Mid-Side -> Enrutamiento L/R -> Limitador
+      // Graves Psicoacústicos -> Nivelador -> Crossfeed -> Mid-Side -> Enrutamiento L/R -> Limitador
       this.trebleShelf.connect(this.psychoStageIn);
       this.psychoStageIn.connect(this.psychoBypassGain);
       this.psychoBypassGain.connect(this.psychoStageOut);
       this.psychoStageOut.connect(this.loudnessCompressor);
       this.loudnessCompressor.connect(this.loudnessMakeupGain);
-      this.loudnessMakeupGain.connect(this.msSplitter);
+      this.loudnessMakeupGain.connect(this.cfSplitter);
+
+      this.cfSplitter.connect(this.cfDirectL, 0);
+      this.cfDirectL.connect(this.cfMerger, 0, 0);
+      this.cfSplitter.connect(this.cfDirectR, 1);
+      this.cfDirectR.connect(this.cfMerger, 0, 1);
+      this.cfSplitter.connect(this.cfLowL, 0);
+      this.cfLowL.connect(this.cfCrossLtoR);
+      this.cfCrossLtoR.connect(this.cfMerger, 0, 1);
+      this.cfSplitter.connect(this.cfLowR, 1);
+      this.cfLowR.connect(this.cfCrossRtoL);
+      this.cfCrossRtoL.connect(this.cfMerger, 0, 0);
+
+      this.cfMerger.connect(this.msSplitter);
 
       this.msSplitter.connect(lToMid, 0);
       this.msSplitter.connect(rToMid, 1);
@@ -576,6 +644,19 @@
         this.placementFilter.gain.setTargetAtTime(0, now, tau);
       }
 
+      // Ajuste / Sello (audífonos) y Guardia Anti-Sibilancia
+      const isHeadphone = dsp.deviceClass === 'headphone';
+      const fit = dsp.fit || { freqHz: 110, gainDb: 0, secondaryFreqHz: 6000, secondaryGainDb: 0 };
+      this.fitLowFilter.frequency.setTargetAtTime(Number(fit.freqHz) || 110, now, tau);
+      this.fitLowFilter.gain.setTargetAtTime(isHeadphone ? (Number(fit.gainDb) || 0) : 0, now, tau);
+      this.fitMidHighFilter.frequency.setTargetAtTime(Number(fit.secondaryFreqHz) || 6000, now, tau);
+      this.fitMidHighFilter.gain.setTargetAtTime(isHeadphone ? (Number(fit.secondaryGainDb) || 0) : 0, now, tau);
+
+      const sib = dsp.sibilanceGuard || { enabled: false, freqHz: 6800, gainDb: 0, q: 2.6 };
+      this.sibilanceFilter.frequency.setTargetAtTime(Number(sib.freqHz) || 6800, now, tau);
+      this.sibilanceFilter.Q.setTargetAtTime(Number(sib.q) || 2.6, now, tau);
+      this.sibilanceFilter.gain.setTargetAtTime(sib.enabled ? (Number(sib.gainDb) || 0) : 0, now, tau);
+
       // Efectos seguros calculados
       const fx = dsp.effects || {
         safeBassHz: 135,
@@ -586,7 +667,8 @@
         safeLoudnessGainDb: 0
       };
 
-      const effectiveSafeBassFc = Math.max(Number(fx.safeBassHz) || 135, 85, this.hpfEnabled ? dsp.hpfHz : 0);
+      const minSafeBassFloor = isHeadphone ? 45 : 85;
+      const effectiveSafeBassFc = Math.max(Number(fx.safeBassHz) || 135, minSafeBassFloor, this.hpfEnabled ? dsp.hpfHz : 0);
       this.safeBassFilter.frequency.setTargetAtTime(effectiveSafeBassFc, now, tau);
       this.safeBassFilter.gain.setTargetAtTime(fx.safeBassGainDb || 0, now, tau);
 
@@ -603,11 +685,12 @@
       this.loudnessCompressor.ratio.setTargetAtTime(loudRatio, now, tau);
       this.loudnessMakeupGain.gain.setTargetAtTime(makeupLinear, now, tau);
 
-      // Enrutamiento L/R (Mono -3 dB / Balance / Swap / Polaridad)
+      // Enrutamiento L/R (Mono -3 dB / Balance / Swap / Polaridad) y Crossfeed (< 700 Hz)
       if (dsp.routing) {
         this.routing = { ...dsp.routing };
-        this.applyRoutingNodes(now, tau);
       }
+      this.applyCrossfeedNodes(dsp.crossfeed, now, tau);
+      this.applyRoutingNodes(now, tau);
 
       // Limitador final
       const limThreshold = this.limiterEnabled ? dsp.limiter.thresholdDb : 0;
@@ -624,6 +707,22 @@
         this.psychoBassFMinHz = Number(dsp.psychoBass.fMinHz) || 100;
         this.updatePsychoWorkletParams();
       }
+    }
+
+    applyCrossfeedNodes(crossfeed, now, tau) {
+      if (!this.ctx || !this.cfDirectL) return;
+      const cf = crossfeed || { enabled: false, cutoffHz: 700, directGain: 1.0, crossGain: 0.0 };
+      const active = Boolean(cf.enabled) && !this.routing.monoMode;
+      const cutoff = Math.max(250, Math.min(1200, Number(cf.cutoffHz) || 700));
+      const direct = active ? Math.max(0.5, Math.min(1.0, Number(cf.directGain) ?? 1.0)) : 1.0;
+      const cross = active ? Math.max(0.0, Math.min(0.45, Number(cf.crossGain) ?? 0.0)) : 0.0;
+
+      this.cfLowL.frequency.setTargetAtTime(cutoff, now, tau);
+      this.cfLowR.frequency.setTargetAtTime(cutoff, now, tau);
+      this.cfDirectL.gain.setTargetAtTime(direct, now, tau);
+      this.cfDirectR.gain.setTargetAtTime(direct, now, tau);
+      this.cfCrossLtoR.gain.setTargetAtTime(cross, now, tau);
+      this.cfCrossRtoL.gain.setTargetAtTime(cross, now, tau);
     }
 
     applyRoutingNodes(now, tau) {
@@ -1050,6 +1149,9 @@
           accumulateFilter(nf);
         }
         accumulateFilter(this.placementFilter);
+        accumulateFilter(this.fitLowFilter);
+        accumulateFilter(this.fitMidHighFilter);
+        accumulateFilter(this.sibilanceFilter);
         accumulateFilter(this.safeBassFilter);
         accumulateFilter(this.vocalCutFilter);
         accumulateFilter(this.vocalBoostFilter);

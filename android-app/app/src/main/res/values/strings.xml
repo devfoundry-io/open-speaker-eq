@@ -34,4 +34,11 @@
     <string name="widget_preset_base">Base</string>
     <string name="widget_preset_voice">Voz</string>
     <string name="widget_preset_bass">Graves Seguros</string>
+    <string name="fit_section">AJUSTE Y SELLO / PROTECCIÓN AUDITIVA (FIT)</string>
+    <string name="fit_sealed">Sellado</string>
+    <string name="fit_loose">Suelto</string>
+    <string name="fit_fabric">Tela/Abierto</string>
+    <string name="fit_commute">Transporte</string>
+    <string name="crossfeed_switch_title">Crossfeed suave (&lt; 700 Hz, anti-fatiga)</string>
+    <string name="sibilance_switch_title">Guardia Anti-Sibilancia (4.5–10 kHz)</string>
 </resources>

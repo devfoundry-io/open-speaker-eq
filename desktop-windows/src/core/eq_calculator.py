@@ -250,6 +250,11 @@ _PERCEPTUAL_WEIGHTS: tuple[float, ...] = tuple(
 )
 _PERCEPTUAL_WEIGHT_SUM: float = sum(_PERCEPTUAL_WEIGHTS)
 
+# Rejilla logarítmica de 256 puntos (20 Hz - 20 kHz) para evaluación exacta de |H(e^{j\omega})| en pre-gain
+_PREGAIN_FREQS_HZ: tuple[float, ...] = tuple(
+    20.0 * ((20000.0 / 20.0) ** (i / 255.0)) for i in range(256)
+)
+
 
 def safe_float(value: Any, fallback: float = 0.0) -> float:
     """Convierte a float finito de forma segura evitando NaN, Inf o None."""
@@ -641,70 +646,57 @@ def calculate_dsp_profile(
         for i in range(len(ISO_BANDS_HZ))
     ]
 
-    # 9. Pre-Ganancia segura anti-clipping
-    max_band_boost = max([0.0, *final_gains])
-    outdoor_boost_db = placement_gain_db if placement_key == "outdoor" else 0.0
-    fit_pos_low_db = max(0.0, fit_gain_db) if is_headphone else 0.0
-    fit_pos_mid_db = max(0.0, fit_sec_gain_db) if is_headphone else 0.0
-    if (
-        safe_bass_gain_db > 0
-        or vocal_clarity_boost_db > 0
-        or psycho_headroom_db > 0
-        or bass_shelf_db > 0
-        or treble_shelf_db > 0
-        or outdoor_boost_db > 0
-        or fit_pos_low_db > 0
-        or fit_pos_mid_db > 0
-    ):
-        nearest_idx = 0
-        min_bass_dist = float("inf")
-        for idx, freq in enumerate(ISO_BANDS_HZ):
-            dist = abs(float(freq) - float(safe_bass_hz))
-            if dist < min_bass_dist:
-                min_bass_dist = dist
-                nearest_idx = idx
-
-        nearest_outdoor_idx = 0
-        min_outdoor_dist = float("inf")
-        for idx, freq in enumerate(ISO_BANDS_HZ):
-            dist = abs(float(freq) - float(placement_freq_hz))
-            if dist < min_outdoor_dist:
-                min_outdoor_dist = dist
-                nearest_outdoor_idx = idx
-
-        peak_at_safe_bass = (
-            safe_bass_gain_db
-            + max(0.0, final_gains[nearest_idx])
-            + max(0.0, bass_shelf_db)
-            + outdoor_boost_db
-            + fit_pos_low_db
+    # 9. Pre-Ganancia segura calculada por respuesta compleja exacta |H(e^{j\omega})| (256 pts, 20 Hz - 20 kHz)
+    candidate_biquads: list[tuple[float, float, float, float, float]] = []
+    if hpf_hz > 10.0:
+        hpf_c = design_biquad_highpass(float(hpf_hz), q=0.7071, fs=DEFAULT_SAMPLE_RATE_HZ)
+        candidate_biquads.append(hpf_c)
+        candidate_biquads.append(hpf_c)
+    for idx, band_f in enumerate(ISO_BANDS_HZ):
+        candidate_biquads.append(
+            design_biquad_peaking(float(band_f), EQ_FILTER_Q, final_gains[idx], DEFAULT_SAMPLE_RATE_HZ)
         )
-        peak_at_outdoor = (
-            outdoor_boost_db + max(0.0, final_gains[nearest_outdoor_idx]) + max(0.0, bass_shelf_db)
-            if outdoor_boost_db > 0
-            else 0.0
+    min_safe_bass = 45.0 if is_headphone else 85.0
+    eff_bass_hz = max(float(safe_bass_hz), min_safe_bass, float(hpf_hz))
+    candidate_biquads.append(design_biquad_peaking(eff_bass_hz, 1.05, safe_bass_gain_db, DEFAULT_SAMPLE_RATE_HZ))
+    candidate_biquads.append(design_biquad_peaking(250.0, 1.40, vocal_clarity_cut_db, DEFAULT_SAMPLE_RATE_HZ))
+    candidate_biquads.append(design_biquad_peaking(2500.0, 1.00, vocal_clarity_boost_db * 0.78, DEFAULT_SAMPLE_RATE_HZ))
+    candidate_biquads.append(design_biquad_peaking(4500.0, 1.10, vocal_clarity_boost_db * 0.35, DEFAULT_SAMPLE_RATE_HZ))
+    candidate_biquads.append(design_biquad_low_shelf(140.0, 0.7071, bass_shelf_db, DEFAULT_SAMPLE_RATE_HZ))
+    candidate_biquads.append(design_biquad_high_shelf(6000.0, 0.7071, treble_shelf_db, DEFAULT_SAMPLE_RATE_HZ))
+    if placement_cfg["kind"] == "low_shelf" and abs(placement_gain_db) >= 0.01:
+        candidate_biquads.append(
+            design_biquad_low_shelf(placement_freq_hz, 0.7071, placement_gain_db, DEFAULT_SAMPLE_RATE_HZ)
         )
-        peak_at_psycho = (
-            psycho_headroom_db + max(0.0, combined_gains[2], combined_gains[3])
-            if psycho_headroom_db > 0
-            else 0.0
+    elif placement_cfg["kind"] == "safe_boost" and abs(placement_gain_db) >= 0.01:
+        safe_out_fc = max(placement_freq_hz, 85.0, float(hpf_hz))
+        candidate_biquads.append(
+            design_biquad_peaking(safe_out_fc, 1.05, placement_gain_db, DEFAULT_SAMPLE_RATE_HZ)
         )
-        peak_at_vocal = vocal_clarity_boost_db + fit_pos_mid_db + max(0.0, final_gains[5], final_gains[6])
-        peak_at_shelf_low = max(0.0, bass_shelf_db) + fit_pos_low_db + max(0.0, final_gains[0], final_gains[1], final_gains[2])
-        peak_at_shelf_high = max(0.0, treble_shelf_db) + max(0.0, final_gains[8], final_gains[9])
+    for notch in clean_notches:
+        candidate_biquads.append(
+            design_biquad_peaking(notch["fc"], notch["q"], notch["gain_db"], DEFAULT_SAMPLE_RATE_HZ)
+        )
+    if is_headphone and abs(fit_gain_db) >= 0.01:
+        candidate_biquads.append(
+            design_biquad_low_shelf(fit_freq_hz, 0.7071, fit_gain_db, DEFAULT_SAMPLE_RATE_HZ)
+        )
+    if is_headphone and abs(fit_sec_gain_db) >= 0.01:
+        candidate_biquads.append(
+            design_biquad_peaking(fit_sec_freq_hz, 1.2, fit_sec_gain_db, DEFAULT_SAMPLE_RATE_HZ)
+        )
+    if sib_enabled and abs(sib_cut_db) >= 0.01:
+        candidate_biquads.append(design_biquad_peaking(sib_hz, 2.6, sib_cut_db, DEFAULT_SAMPLE_RATE_HZ))
 
-        max_band_boost = max(
-            max_band_boost,
-            *combined_gains,
-            peak_at_safe_bass,
-            peak_at_outdoor,
-            peak_at_psycho,
-            peak_at_vocal,
-            peak_at_shelf_low,
-            peak_at_shelf_high,
-        )
+    peak_mag_db = _estimate_exact_peak_boost_db(candidate_biquads, fs=DEFAULT_SAMPLE_RATE_HZ)
+    outdoor_margin_db = placement_gain_db if (placement_key == "outdoor" and placement_gain_db > 0.0) else 0.0
+    psycho_margin_db = psycho_headroom_db * 0.5 if psycho_headroom_db > 0.0 else 0.0
+    effective_peak_boost_db = max(0.0, peak_mag_db) + outdoor_margin_db + psycho_margin_db
 
-    pre_gain_db = -round_to_half_db(max_band_boost + 1.0)
+    if effective_peak_boost_db > 0.01:
+        pre_gain_db = round(-clamp(effective_peak_boost_db + 0.5, 0.0, 9.0), 2)
+    else:
+        pre_gain_db = 0.0
     if abs(pre_gain_db) < 1e-6:
         pre_gain_db = 0.0
     pre_gain_linear = 10.0 ** (pre_gain_db / 20.0)
@@ -1165,7 +1157,7 @@ def build_biquad_chain(
 
     limiter_info = dsp.get("limiter") or {}
     comp_info = dsp.get("compressor") or {}
-    ceiling_db = -0.5
+    ceiling_db = -0.8
     if limiter_enabled:
         ceiling_db = min(ceiling_db, safe_float(limiter_info.get("threshold_db"), -1.0))
         if is_headphone and fit_ceil is not None:
@@ -1254,6 +1246,24 @@ def _eval_biquad_magnitude_db(
     num_mag_sq = num_re * num_re + num_im * num_im
     mag_sq = max(1e-8, num_mag_sq / den_mag_sq)
     return 10.0 * math.log10(mag_sq)
+
+
+def _estimate_exact_peak_boost_db(
+    biquad_coeffs: Sequence[tuple[float, float, float, float, float]],
+    fs: float = DEFAULT_SAMPLE_RATE_HZ,
+) -> float:
+    """Evalúa |H(e^{j\omega})| complejo en 256 puntos (20 Hz - 20 kHz) y devuelve el pico máximo >= 0 dB."""
+    active = [c for c in biquad_coeffs if c != IDENTITY_BIQUAD]
+    if not active:
+        return 0.0
+    max_db = 0.0
+    for f in _PREGAIN_FREQS_HZ:
+        total_db = 0.0
+        for coeffs in active:
+            total_db += _eval_biquad_magnitude_db(f, fs, *coeffs)
+        if total_db > max_db:
+            max_db = total_db
+    return max_db
 
 
 def eval_peaking_db(

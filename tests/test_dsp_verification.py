@@ -388,7 +388,7 @@ class DspVerificationTests(unittest.TestCase):
         with mock.patch.object(
             session_isolator,
             "_enumerate_sessions_all_endpoints",
-            return_value=[("Altavoces (Realtek)", fake_sess_chrome), ("Altavoces (Realtek)", fake_sess_vlc)],
+            return_value=[("Altavoces (Realtek)", fake_sess_chrome)],
         ), mock.patch.object(session_isolator, "AudioUtilities", object()):
             scanned = session_isolator.scan_browser_sessions()
         self.assertEqual(len(scanned), 1)

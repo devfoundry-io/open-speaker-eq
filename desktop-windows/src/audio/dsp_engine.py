@@ -36,7 +36,9 @@ from audio.device_manager import (
     com_thread_scope,
     configure_audio_logger,
     find_loopback_for_endpoint_name,
+    find_non_colliding_capture_device,
     get_audio_engine_log_path,
+    is_single_output_environment,
     list_input_devices,
     list_output_devices,
     log_audio,
@@ -69,6 +71,7 @@ from core.eq_calculator import (
 
 NUMPY_IMPORT_ERROR_DETAIL: str = ""
 NUMPY_IMPORT_TRACEBACK: str = ""
+SCIPY_IMPORT_ERROR_DETAIL: str = ""
 PYAUDIO_IMPORT_ERROR_DETAIL: str = ""
 PYAUDIO_IMPORT_TRACEBACK: str = ""
 
@@ -81,6 +84,12 @@ except Exception as exc:  # pragma: no cover - respaldo para validación sin num
     configure_audio_logger().exception(
         "Fallo importando numpy en dsp_engine (%s)", NUMPY_IMPORT_ERROR_DETAIL
     )
+
+try:
+    from scipy import signal as scipy_signal  # type: ignore[import-not-found]
+except Exception as exc:  # pragma: no cover - respaldo FIR sinc puro en NumPy si falta scipy
+    scipy_signal = None  # type: ignore[assignment]
+    SCIPY_IMPORT_ERROR_DETAIL = f"{type(exc).__name__}: {exc}"
 
 try:
     import pyaudiowpatch as pyaudio  # type: ignore[import-not-found]
@@ -107,18 +116,22 @@ IMPORT_ERROR_DETAIL: str = " | ".join(_engine_import_parts)
 SUBBLOCK_SIZE = 128
 RTA_FFT_SIZE = 1024
 RTA_BIN_COUNT = 32
+MAX_OUTPUT_BUFFER_MS = 75.0
 
 __all__ = [
     "BiquadBlockProcessor",
     "IMPORT_ERROR_DETAIL",
+    "MAX_OUTPUT_BUFFER_MS",
     "NUMPY_IMPORT_ERROR_DETAIL",
     "NativeDspEngine",
     "PYAUDIO_IMPORT_ERROR_DETAIL",
     "RTA_BIN_COUNT",
     "RTA_FFT_SIZE",
+    "SCIPY_IMPORT_ERROR_DETAIL",
     "SUBBLOCK_SIZE",
     "get_audio_engine_log_path",
     "log_audio",
+    "resample_audio_block",
 ]
 
 
@@ -194,21 +207,156 @@ def _stereo_float32_to_output_bytes(stereo: Any, out_channels: int, is_float32: 
     return np.ascontiguousarray(scaled).tobytes()
 
 
-def _resample_stereo(stereo: Any, in_sr: int, out_sr: int, scratch: Any = None) -> Any:
-    """Remuestreo lineal rápido por canal cuando captura y salida usan frecuencias distintas."""
-    if np is None or stereo is None or in_sr == out_sr or stereo.shape[0] == 0:
+def _build_lowpass_sinc_kernel(ratio: float, num_taps: int = 49) -> Any:
+    """Construye un kernel FIR paso-bajo Hamming-sinc normalizado para anti-aliasing al submuestrear."""
+    half = num_taps // 2
+    n = np.arange(num_taps, dtype=np.float64) - float(half)
+    fc = max(0.02, min(0.45, 0.45 * float(ratio)))
+    kernel = np.where(n == 0.0, 2.0 * fc, np.sin(2.0 * math.pi * fc * n) / (math.pi * n))
+    win = np.hamming(num_taps)
+    kernel = kernel * win
+    total = float(np.sum(kernel))
+    if abs(total) > 1e-9:
+        kernel = kernel / total
+    return kernel.astype(np.float64)
+
+
+def resample_audio_block(stereo: Any, in_sr: int, out_sr: int, scratch: Any = None) -> Any:
+    """
+    Remuestreo polifásico de alta fidelidad (scipy.signal.resample_poly reducido con gcd)
+    con respaldo FIR Sinc anti-aliasing puro en NumPy cuando scipy no está presente.
+    """
+    if np is None or stereo is None or stereo.shape[0] == 0:
         return stereo
-    n_in = stereo.shape[0]
-    n_out = max(1, int(round(n_in * out_sr / in_sr)))
-    x_in = np.linspace(0.0, 1.0, num=n_in, endpoint=False, dtype=np.float32)
-    x_out = np.linspace(0.0, 1.0, num=n_out, endpoint=False, dtype=np.float32)
+    src_sr = max(8000, int(in_sr or 48000))
+    dst_sr = max(8000, int(out_sr or 48000))
+    if src_sr == dst_sr:
+        return np.ascontiguousarray(stereo, dtype=np.float32)
+
+    g = math.gcd(src_sr, dst_sr)
+    up = dst_sr // g
+    down = src_sr // g
+    n_in = int(stereo.shape[0])
+    n_out = max(1, int(math.ceil((n_in * up) / down))) if (n_in * up) % down == 0 else max(
+        1, int(round((n_in * up) / down))
+    )
+
+    if scipy_signal is not None:
+        arr_f32 = np.ascontiguousarray(stereo, dtype=np.float32)
+        resampled = scipy_signal.resample_poly(
+            arr_f32, up, down, axis=0, window=("kaiser", 5.0), padtype="line"
+        )
+        if not np.all(np.isfinite(resampled)):
+            resampled = np.nan_to_num(resampled, nan=0.0, posinf=1.0, neginf=-1.0)
+        resampled = np.clip(resampled, -1.0, 1.0).astype(np.float32, copy=False)
+        m = int(resampled.shape[0])
+        if scratch is not None and scratch.shape[0] >= m:
+            np.copyto(scratch[:m], resampled)
+            return scratch[:m]
+        return np.ascontiguousarray(resampled, dtype=np.float32)
+
+    # Respaldo puro NumPy: filtro anti-aliasing paso-bajo cuando down > up + interpolación/diezmado exacto
+    work = np.ascontiguousarray(stereo, dtype=np.float64)
+    if down > up and n_in >= 8:
+        taps = min(49, n_in if n_in % 2 == 1 else n_in - 1)
+        if taps >= 5:
+            kernel = _build_lowpass_sinc_kernel(float(dst_sr) / float(src_sr), num_taps=taps)
+            pad = taps // 2
+            filt = np.empty_like(work)
+            for ch in range(2):
+                padded = np.pad(work[:, ch], (pad, pad), mode="edge")
+                filt[:, ch] = np.convolve(padded, kernel, mode="valid")
+            work = filt
+
+    if up == 1 and n_in % down == 0:
+        decimated = work[::down, :]
+        out_f32 = np.clip(decimated, -1.0, 1.0).astype(np.float32, copy=False)
+        m = int(out_f32.shape[0])
+        if scratch is not None and scratch.shape[0] >= m:
+            np.copyto(scratch[:m], out_f32)
+            return scratch[:m]
+        return np.ascontiguousarray(out_f32, dtype=np.float32)
+
+    x_in = np.arange(n_in, dtype=np.float64)
+    x_out = np.arange(n_out, dtype=np.float64) * (float(n_in) / float(n_out))
+    r_l = np.interp(x_out, x_in, work[:, 0])
+    r_r = np.interp(x_out, x_in, work[:, 1])
     if scratch is not None and scratch.shape[0] >= n_out:
-        scratch[:n_out, 0] = np.interp(x_out, x_in, stereo[:, 0])
-        scratch[:n_out, 1] = np.interp(x_out, x_in, stereo[:, 1])
+        scratch[:n_out, 0] = np.clip(r_l, -1.0, 1.0).astype(np.float32)
+        scratch[:n_out, 1] = np.clip(r_r, -1.0, 1.0).astype(np.float32)
         return scratch[:n_out]
-    r_l = np.interp(x_out, x_in, stereo[:, 0])
-    r_r = np.interp(x_out, x_in, stereo[:, 1])
-    return np.column_stack((r_l, r_r)).astype(np.float32)
+    return np.ascontiguousarray(np.clip(np.column_stack((r_l, r_r)), -1.0, 1.0), dtype=np.float32)
+
+
+def _resample_stereo(stereo: Any, in_sr: int, out_sr: int, scratch: Any = None) -> Any:
+    """Alias compatible hacia resample_audio_block."""
+    return resample_audio_block(stereo, in_sr, out_sr, scratch=scratch)
+
+
+class _StereoByteFifoBuffer:
+    """
+    Búfer FIFO acotado (< 80 ms) para desacoplar la captura del playback WASAPI sin
+    deriva acumulada, cámara lenta ni chasquidos.
+    """
+
+    def __init__(self, max_latency_ms: float = MAX_OUTPUT_BUFFER_MS) -> None:
+        self._lock = threading.Lock()
+        self._buf = bytearray()
+        self._max_latency_ms = clamp(float(max_latency_ms), 25.0, 79.0)
+        self._sample_rate = 48000
+        self._channels = 2
+        self._sample_width = 4
+        self._frame_bytes = 8
+        self._max_bytes = self._compute_max_bytes()
+
+    def _compute_max_bytes(self) -> int:
+        max_frames = max(1024, int((self._max_latency_ms / 1000.0) * self._sample_rate))
+        return max_frames * self._frame_bytes
+
+    def configure(self, sample_rate_hz: int, channels: int, is_float32: bool, max_latency_ms: float = MAX_OUTPUT_BUFFER_MS) -> None:
+        with self._lock:
+            self._sample_rate = max(8000, int(sample_rate_hz or 48000))
+            self._channels = max(1, int(channels or 2))
+            self._sample_width = 4 if is_float32 else 2
+            self._frame_bytes = self._channels * self._sample_width
+            self._max_latency_ms = clamp(float(max_latency_ms), 25.0, 79.0)
+            self._max_bytes = self._compute_max_bytes()
+            self._buf.clear()
+
+    def clear(self) -> None:
+        with self._lock:
+            self._buf.clear()
+
+    def write(self, data: bytes) -> None:
+        if not data:
+            return
+        with self._lock:
+            self._buf.extend(data)
+            excess = len(self._buf) - self._max_bytes
+            if excess > 0:
+                # Alinear descarte a límites exactos de trama para no desfasar canales L/R
+                aligned = ((excess + self._frame_bytes - 1) // self._frame_bytes) * self._frame_bytes
+                del self._buf[: min(len(self._buf), aligned)]
+
+    def read(self, expected_bytes: int) -> bytes:
+        with self._lock:
+            avail = len(self._buf)
+            if avail >= expected_bytes:
+                chunk = bytes(self._buf[:expected_bytes])
+                del self._buf[:expected_bytes]
+                return chunk
+            if avail > 0:
+                have = bytes(self._buf)
+                self._buf.clear()
+                return have + (b"\x00" * (expected_bytes - avail))
+            return b"\x00" * expected_bytes
+
+    def get_latency_ms(self) -> float:
+        with self._lock:
+            if self._frame_bytes <= 0 or self._sample_rate <= 0:
+                return 0.0
+            frames = len(self._buf) / float(self._frame_bytes)
+            return round((frames * 1000.0) / float(self._sample_rate), 2)
 
 
 def _generate_pink_noise_stereo(
@@ -500,7 +648,7 @@ class BiquadBlockProcessor:
             z_states=(),
             pre_gain_linear=1.0,
             limiter_enabled=True,
-            limiter_ceiling=10.0 ** (-0.5 / 20.0),
+            limiter_ceiling=10.0 ** (-0.8 / 20.0),
             comp_enabled=False,
             comp_threshold_lin=10.0 ** (-22.0 / 20.0),
             comp_ratio=1.0,
@@ -1122,12 +1270,13 @@ class NativeDspEngine:
         self._delay_line = RingBufferDelayLine(sample_rate_hz=48000, max_block=max(4096, self.block_frames * 4))
         self._drift_lock = DriftLockController(target_fill_frames=2048.0, sample_rate_hz=48000)
 
-        # Colas y búferes para callback no bloqueante
+        # Colas y búferes FIFO acotados (<80 ms) para callback no bloqueante
         self._audio_queue: queue.Queue[bytes] = queue.Queue(maxsize=6)
         self._audio_b_queue: queue.Queue[bytes] = queue.Queue(maxsize=10)
+        self._out_a_fifo = _StereoByteFifoBuffer(max_latency_ms=MAX_OUTPUT_BUFFER_MS)
         self._out_carry = bytearray()
         self._out_b_carry = bytearray()
-        self._resample_a_scratch: Any = np.zeros((4096, 2), dtype=np.float32) if np is not None else None
+        self._resample_a_scratch: Any = np.zeros((8192, 2), dtype=np.float32) if np is not None else None
 
         # Parámetros de los streams abiertos
         self._in_sr: int = 48000
@@ -1185,6 +1334,9 @@ class NativeDspEngine:
         self._peak_level: float = 0.0
         self._rms_db: float = -60.0
         self._last_rms_linear: float = 0.0
+        self._in_rms_db: float = -60.0
+        self._last_in_rms_linear: float = 0.0
+        self._last_in_audio_ts: float = 0.0
         self._limiter_engaged: bool = False
         self._last_audio_ts: float = 0.0
         self._frames_captured: int = 0
@@ -1192,6 +1344,7 @@ class NativeDspEngine:
         self._last_error: str = ""
         self._last_error_details: str = ""
         self._same_endpoint_conflict: bool = False
+        self._route_conflict: bool = False
         self._is_testing_speaker: bool = False
         self._startup_probe_delta_db: float = 0.0
         self._browser_diagnostics: dict[str, Any] = diagnose_browser_routing("", "", sessions=[])
@@ -1237,7 +1390,7 @@ class NativeDspEngine:
         self._last_sibilance_guard_hz = sibilance_guard_hz
         self._dsp_revision += 1
 
-        active_fs = float(self._in_sr or DEFAULT_SAMPLE_RATE_HZ)
+        active_fs = float(self._out_sr or DEFAULT_SAMPLE_RATE_HZ)
         self.processor.sample_rate_hz = active_fs
         chain = build_biquad_chain(
             dsp=dsp,
@@ -1258,7 +1411,7 @@ class NativeDspEngine:
             self.processor_b.sample_rate_hz = active_fs
             self.processor_b.update_chain(chain, bypassed=self._bypassed)
 
-        if self.is_running and not self._same_endpoint_conflict:
+        if self.is_running and not self._same_endpoint_conflict and not self._route_conflict:
             if self._bypassed and not was_bypassed:
                 self._set_status("bypass", "BYPASS A/B (Sonido original sin EQ)")
             elif not self._bypassed and was_bypassed:
@@ -1281,7 +1434,7 @@ class NativeDspEngine:
         target_dsp = dsp_b if (self._dual_independent_eq and dsp_b is not None) else self._last_dsp
         if target_dsp is None:
             return
-        active_fs = float(self._in_sr or DEFAULT_SAMPLE_RATE_HZ)
+        active_fs = float(self._out_sr or DEFAULT_SAMPLE_RATE_HZ)
         self.processor_b.sample_rate_hz = active_fs
         chain = build_biquad_chain(
             dsp=target_dsp,
@@ -1311,7 +1464,7 @@ class NativeDspEngine:
         self._input_device_name = input_device_name
 
         if changed and restart_if_running and (
-            self.is_running or self._state in ("error", "same_endpoint")
+            self.is_running or self._state in ("error", "same_endpoint", "route_conflict")
         ):
             self.restart()
 
@@ -1356,7 +1509,7 @@ class NativeDspEngine:
             self._dual_error = ""
 
         if needs_restart and restart_if_running and (
-            self.is_running or self._state in ("error", "same_endpoint")
+            self.is_running or self._state in ("error", "same_endpoint", "route_conflict")
         ):
             self.restart()
 
@@ -1510,7 +1663,7 @@ class NativeDspEngine:
         self._rta_fft_scratch *= self._rta_window
         spec = np.fft.rfft(self._rta_fft_scratch)
         mags = np.abs(spec) / (RTA_FFT_SIZE * 0.5)
-        sr = max(8000.0, float(self._in_sr or 48000))
+        sr = max(8000.0, float(self._out_sr or 48000))
         hz_per_bin = sr / float(RTA_FFT_SIZE)
         n_fft_bins = len(mags)
 
@@ -1618,18 +1771,24 @@ class NativeDspEngine:
         self.stop()
         return self.start()
 
+    def _compute_origin_has_signal(self, now: float) -> bool:
+        return (now - self._last_in_audio_ts) < 0.75 and self._in_rms_db > -59.5
+
     def refresh_browser_diagnostics(self) -> dict[str, Any]:
-        """Inspecciona sesiones de navegadores web en Windows (COM seguro + caché sin abrir PyAudio)."""
+        """Inspecciona sesiones de navegadores/apps en Windows (COM seguro + caché sin abrir PyAudio)."""
+        now = time.monotonic()
         with self._telemetry_lock:
             cap_name = self._active_capture_label or self._input_device_name
             out_name = self._active_output_label or self._output_device_name
-            same_ep = self._same_endpoint_conflict
+            conflict = self._same_endpoint_conflict or self._route_conflict
+            origin_sig = self._compute_origin_has_signal(now)
         inputs = list_input_devices(include_loopbacks=True, force_refresh=False)
         outputs = list_output_devices(force_refresh=False)
         diag = self.isolator.get_browser_diagnostics(
             cap_name,
             out_name,
-            same_endpoint_conflict=same_ep,
+            same_endpoint_conflict=conflict,
+            origin_has_signal=origin_sig,
             available_inputs=inputs,
             available_outputs=outputs,
         )
@@ -1637,10 +1796,37 @@ class NativeDspEngine:
             self._browser_diagnostics = diag
         return diag
 
+    def auto_fix_routing(self) -> tuple[bool, str]:
+        """
+        Corrige automáticamente una colisión Origen == Salida buscando VB-Cable u otro
+        dispositivo [Loopback] distinto a Salida Física A y B.
+        """
+        out_dev = resolve_output_device(self._output_device_name)
+        out_b_dev = (
+            resolve_secondary_output_device(self._secondary_device_name, primary_device=out_dev)
+            if (self._dual_enabled and self._secondary_device_name)
+            else None
+        )
+        inputs = list_input_devices(include_loopbacks=True, force_refresh=False)
+        safe_cap = find_non_colliding_capture_device(out_dev, out_b_dev, inputs=inputs)
+        if safe_cap is None:
+            return (
+                False,
+                "Solo hay 1 salida física activa. Conecta una 2.ª bocina/audífono o instala VB-Cable.",
+            )
+        self.configure_routing(
+            audio_mode="device_bridge",
+            output_device_name=out_dev.name if out_dev is not None else self._output_device_name,
+            input_device_name=safe_cap.name,
+            restart_if_running=True,
+        )
+        log_audio(f"Ruta corregida automáticamente: Origen -> {safe_cap.name}", "INFO")
+        return True, f"Ruta corregida: Origen -> {safe_cap.name}"
+
     def sync_capture_to_browser_endpoint(self) -> tuple[bool, str]:
         """
-        Sincroniza el dispositivo Origen WASAPI con el endpoint donde reproduce el navegador activo
-        (solo cuando ese endpoint es distinto a la salida física final).
+        Sincroniza el dispositivo Origen WASAPI con el endpoint donde reproduce el navegador activo,
+        PROHIBIENDO estrictamente elegir el loopback del mismo dispositivo que Salida Física A.
         """
         diag = self.refresh_browser_diagnostics()
         rec_cap = str(diag.get("recommended_capture_name") or "").strip()
@@ -1649,8 +1835,15 @@ class NativeDspEngine:
                 diag.get("detail")
                 or "No hay otro origen loopback disponible para sincronizar el navegador."
             )
+        out_dev = resolve_output_device(self._output_device_name)
         inputs = list_input_devices(include_loopbacks=True, force_refresh=False)
         matched = find_loopback_for_endpoint_name(rec_cap, inputs=inputs)
+        if matched is not None and out_dev is not None and are_same_physical_endpoint(matched, out_dev):
+            return (
+                False,
+                f"Evitada auto-colisión: el navegador suena directo en '{out_dev.name}'. "
+                "Redirígelo en Mezclador de Apps de Windows o usa VB-Cable.",
+            )
         target_name = matched.name if matched is not None else rec_cap
         self.configure_routing(
             audio_mode="device_bridge",
@@ -1679,6 +1872,7 @@ class NativeDspEngine:
                     q_obj.get_nowait()
                 except queue.Empty:
                     break
+        self._out_a_fifo.clear()
         with self._carry_lock:
             self._out_carry.clear()
         with self._carry_b_lock:
@@ -1689,11 +1883,15 @@ class NativeDspEngine:
             self._peak_level = 0.0
             self._rms_db = -60.0
             self._last_rms_linear = 0.0
+            self._in_rms_db = -60.0
+            self._last_in_rms_linear = 0.0
+            self._last_in_audio_ts = 0.0
             self._limiter_engaged = False
             self._last_audio_ts = 0.0
             self._frames_captured = 0
             self._frames_played = 0
             self._same_endpoint_conflict = False
+            self._route_conflict = False
             self._dual_active = False
             self._dual_degraded = False
             self._dual_b_disconnected_flag = False
@@ -1703,8 +1901,10 @@ class NativeDspEngine:
         now = time.monotonic()
         headroom_db, lim_red_db = self.processor.get_headroom_metrics()
         eq_delta_db, eq_rms_delta_db, eq_verified = self.processor.get_eq_verification_metrics()
+        buf_latency_ms = self._out_a_fifo.get_latency_ms()
         with self._telemetry_lock:
             has_signal = (now - self._last_audio_ts) < 0.75 and self._last_rms_linear > 1e-5
+            origin_has_signal = self._compute_origin_has_signal(now)
             sleep_rem = max(0.0, self._sleep_end_ts - now) if self._sleep_end_ts > 0.0 else 0.0
             return {
                 "state": self._state,
@@ -1720,6 +1920,9 @@ class NativeDspEngine:
                 "audio_mode": self._audio_mode,
                 "peak_level": self._peak_level if has_signal else 0.0,
                 "rms_db": self._rms_db if has_signal else -60.0,
+                "in_rms_db": self._in_rms_db if origin_has_signal else -60.0,
+                "origin_has_signal": origin_has_signal,
+                "buffer_latency_ms": buf_latency_ms,
                 "headroom_db": headroom_db if has_signal else 24.0,
                 "limiter_reduction_db": lim_red_db if has_signal else 0.0,
                 "limiter_engaged": self._limiter_engaged and has_signal,
@@ -1733,6 +1936,7 @@ class NativeDspEngine:
                 "frames_played": self._frames_played,
                 "isolated_sessions": 0,
                 "same_endpoint": self._same_endpoint_conflict,
+                "route_conflict": self._route_conflict,
                 "driver_blocks_loopback": False,
                 "has_signal": has_signal,
                 "last_error": self._last_error,
@@ -1768,7 +1972,17 @@ class NativeDspEngine:
 
     def _resolve_stream_devices(self) -> tuple[AudioDeviceInfo | None, AudioDeviceInfo | None]:
         out_dev = resolve_output_device(self._output_device_name)
-        in_dev = resolve_capture_device(self._input_device_name, preferred_output=out_dev)
+        out_b_dev = (
+            resolve_secondary_output_device(self._secondary_device_name, primary_device=out_dev)
+            if (self._dual_enabled and self._secondary_device_name)
+            else None
+        )
+        in_dev = resolve_capture_device(
+            self._input_device_name,
+            preferred_output=out_dev,
+            secondary_output=out_b_dev,
+            avoid_collision=True,
+        )
         return in_dev, out_dev
 
     @staticmethod
@@ -1801,20 +2015,35 @@ class NativeDspEngine:
             return (None, pyaudio.paContinue)
 
         try:
-            stereo = _bytes_to_stereo_float32(in_data, self._in_ch, self._in_is_float32)
-            if stereo is None or stereo.shape[0] == 0:
+            stereo_raw = _bytes_to_stereo_float32(in_data, self._in_ch, self._in_is_float32)
+            if stereo_raw is None or stereo_raw.shape[0] == 0:
                 return (None, pyaudio.paContinue)
 
-            n_frames = int(stereo.shape[0])
+            n_frames = int(stereo_raw.shape[0])
+            # Remuestrear ANTES de BiquadBlockProcessor para operar siempre el DSP a out_sr exacto
+            if self._in_sr != self._out_sr:
+                stereo = resample_audio_block(
+                    stereo_raw, self._in_sr, self._out_sr, self._resample_a_scratch
+                )
+            else:
+                stereo = stereo_raw
+
+            in_rms = float(np.sqrt(np.mean(stereo * stereo)))
+            in_rms_db = max(-60.0, 20.0 * math.log10(max(1e-4, in_rms)))
+
             proc_a, peak, rms, lim_hit = self.processor.process_block_numpy(stereo)
 
-            # Alimentar el buffer circular del RTA sin calcular FFT aquí
+            # Alimentar el buffer circular del RTA sin calcular FFT aquí (a out_sr)
             self._push_rta_mono(proc_a)
 
             rms_db = max(-60.0, 20.0 * math.log10(max(1e-4, rms)))
             now = time.monotonic()
             with self._telemetry_lock:
                 self._frames_captured += n_frames
+                self._in_rms_db = in_rms_db
+                self._last_in_rms_linear = in_rms
+                if in_rms_db > -59.5:
+                    self._last_in_audio_ts = now
                 self._peak_level = 0.45 * self._peak_level + 0.55 * peak
                 self._rms_db = rms_db
                 self._last_rms_linear = rms
@@ -1847,22 +2076,19 @@ class NativeDspEngine:
                     trim_db=self._dual_trim_b_db,
                 )
 
-                out_a_stereo = _resample_stereo(sig_a, self._in_sr, self._out_sr, self._resample_a_scratch)
-                out_b_stereo = self._drift_lock.resample_block(sig_b, self._in_sr, self._out_b_sr)
-
-                bytes_a = _stereo_float32_to_output_bytes(out_a_stereo, self._out_ch, self._out_is_float32)
+                out_b_stereo = self._drift_lock.resample_block(sig_b, self._out_sr, self._out_b_sr)
+                bytes_a = _stereo_float32_to_output_bytes(sig_a, self._out_ch, self._out_is_float32)
                 bytes_b = _stereo_float32_to_output_bytes(out_b_stereo, self._out_b_ch, self._out_b_is_float32)
                 if bytes_a:
-                    self._push_queue_drop_oldest(self._audio_queue, bytes_a)
+                    self._out_a_fifo.write(bytes_a)
                 if bytes_b:
                     self._push_queue_drop_oldest(self._audio_b_queue, bytes_b)
             else:
-                out_stereo = _resample_stereo(proc_a, self._in_sr, self._out_sr, self._resample_a_scratch)
                 out_bytes = _stereo_float32_to_output_bytes(
-                    out_stereo, self._out_ch, self._out_is_float32
+                    proc_a, self._out_ch, self._out_is_float32
                 )
                 if out_bytes:
-                    self._push_queue_drop_oldest(self._audio_queue, out_bytes)
+                    self._out_a_fifo.write(out_bytes)
 
             return (None, pyaudio.paContinue)
         except Exception as exc:
@@ -1890,25 +2116,9 @@ class NativeDspEngine:
             return (b"\x00" * expected_bytes, pyaudio.paContinue)
 
         try:
-            with self._carry_lock:
-                while len(self._out_carry) < expected_bytes:
-                    try:
-                        blk = self._audio_queue.get_nowait()
-                        self._out_carry.extend(blk)
-                    except queue.Empty:
-                        break
-
-                if len(self._out_carry) >= expected_bytes:
-                    chunk = bytes(self._out_carry[:expected_bytes])
-                    del self._out_carry[:expected_bytes]
-                else:
-                    have = bytes(self._out_carry)
-                    self._out_carry.clear()
-                    chunk = have + (b"\x00" * (expected_bytes - len(have)))
-
+            chunk = self._out_a_fifo.read(expected_bytes)
             with self._telemetry_lock:
                 self._frames_played += int(frame_count)
-
             return (chunk, pyaudio.paContinue)
         except Exception as exc:
             tb = traceback.format_exc()
@@ -2012,15 +2222,28 @@ class NativeDspEngine:
                 )
 
                 if are_same_physical_endpoint(in_dev, out_dev):
-                    with self._telemetry_lock:
-                        self._same_endpoint_conflict = True
-                    msg = (
-                        f"EN ESPERA (1 SALIDA): Origen '{in_dev.name}' y Salida '{out_dev.name}' comparten hardware. "
-                        "Conecta una 2.ª bocina/audífono o usa VB-Cable y pulsa 'Actualizar dispositivos'. "
-                        "Puedes probar la EQ ahora con Ruido Rosa o Detector de Resonancias."
-                    )
-                    log_audio(msg, "WARN")
-                    self._set_status("same_endpoint", msg)
+                    single_env = is_single_output_environment()
+                    if single_env:
+                        with self._telemetry_lock:
+                            self._same_endpoint_conflict = True
+                            self._route_conflict = False
+                        msg = (
+                            f"EN ESPERA (1 SALIDA): Origen '{in_dev.name}' y Salida '{out_dev.name}' comparten hardware. "
+                            "Conecta una 2.ª bocina/audífono o usa VB-Cable y pulsa 'Actualizar dispositivos'. "
+                            "Puedes probar la EQ ahora con Ruido Rosa o Detector de Resonancias."
+                        )
+                        log_audio(msg, "WARN")
+                        self._set_status("same_endpoint", msg)
+                    else:
+                        with self._telemetry_lock:
+                            self._same_endpoint_conflict = False
+                            self._route_conflict = True
+                        msg = (
+                            f"CONFLICTO DE RUTA (MISMO DISPOSITIVO): Origen '{in_dev.name}' y Salida '{out_dev.name}' "
+                            "comparten hardware pese a existir otras salidas. Pulsa 'Corregir ruta automáticamente'."
+                        )
+                        log_audio(msg, "WARN")
+                        self._set_status("route_conflict", msg)
                     while not self._stop_event.wait(0.25):
                         pass
                     return
@@ -2088,7 +2311,7 @@ class NativeDspEngine:
                                 is_input=False,
                                 frames_per_buffer=self.block_frames,
                                 stream_callback=self._on_output_b_data,
-                                in_rate=actual_in_sr,
+                                in_rate=actual_out_sr,
                             )
                             lat_b_sec = _safe_stream_output_latency(out_b_stream, 0.025)
                             dual_ready = True
@@ -2108,8 +2331,14 @@ class NativeDspEngine:
                                 self._dual_error = f"Error abriendo Bocina B: {b_exc}"
                                 self._dual_degraded = True
 
+                self._out_a_fifo.configure(
+                    sample_rate_hz=actual_out_sr,
+                    channels=actual_out_ch,
+                    is_float32=out_is_f32,
+                    max_latency_ms=MAX_OUTPUT_BUFFER_MS,
+                )
                 self._delay_line = RingBufferDelayLine(
-                    sample_rate_hz=actual_in_sr,
+                    sample_rate_hz=actual_out_sr,
                     max_block=max(4096, self.block_frames * 4),
                 )
                 self._drift_lock = DriftLockController(
@@ -2153,13 +2382,19 @@ class NativeDspEngine:
                     if dual_ready:
                         self._dual_error = ""
 
-                # Reconstruir cadenas DSP usando la frecuencia real negociada
-                self.processor.sample_rate_hz = float(actual_in_sr)
-                self.processor_b.sample_rate_hz = float(actual_in_sr)
+                # Reconstruir cadenas DSP siempre a out_sr (remuestreo ocurre ANTES de Biquad)
+                self.processor.sample_rate_hz = float(actual_out_sr)
+                self.processor_b.sample_rate_hz = float(actual_out_sr)
+                if actual_in_sr != actual_out_sr:
+                    rs_kind = "scipy.resample_poly" if scipy_signal is not None else "FIR Sinc NumPy"
+                    log_audio(
+                        f"Remuestreo previo al DSP activo ({rs_kind}): {actual_in_sr} Hz -> {actual_out_sr} Hz (DSP a {actual_out_sr} Hz)",
+                        "INFO",
+                    )
                 if self._last_dsp is not None:
                     chain = build_biquad_chain(
                         dsp=self._last_dsp,
-                        fs=float(actual_in_sr),
+                        fs=float(actual_out_sr),
                         hpf_enabled=self._last_hpf_enabled,
                         limiter_enabled=self._last_limiter_enabled,
                         bass_db=self._last_bass_db,
@@ -2175,9 +2410,9 @@ class NativeDspEngine:
                         self.processor_b.update_chain(chain, bypassed=self._bypassed)
 
                     if np is not None:
-                        probe_proc = BiquadBlockProcessor(sample_rate_hz=float(actual_in_sr), max_block_frames=1024)
+                        probe_proc = BiquadBlockProcessor(sample_rate_hz=float(actual_out_sr), max_block_frames=1024)
                         probe_proc.update_chain(chain, bypassed=False)
-                        t_arr = np.arange(1024, dtype=np.float32) / float(actual_in_sr)
+                        t_arr = np.arange(1024, dtype=np.float32) / float(actual_out_sr)
                         probe_sig = (
                             0.22 * np.sin(2.0 * math.pi * 80.0 * t_arr)
                             + 0.22 * np.sin(2.0 * math.pi * 2400.0 * t_arr)
@@ -2191,9 +2426,9 @@ class NativeDspEngine:
                         with self._telemetry_lock:
                             self._startup_probe_delta_db = p_delta
                         log_audio(
-                            f"Verificación DSP Biquad al iniciar ({actual_in_sr} Hz): "
+                            f"Verificación DSP Biquad al iniciar ({actual_out_sr} Hz): "
                             f"{active_slots}/{len(probe_proc._snapshot.stages)} etapas activas | "
-                            f"pre_gain={chain.get('pre_gain_db', 0.0):.1f} dB | "
+                            f"pre_gain={chain.get('pre_gain_db', 0.0):.2f} dB | "
                             f"crossfeed={bool((chain.get('crossfeed') or {}).get('enabled', False))} | "
                             f"delta={p_delta:.2f} dB (rms_delta={p_rms_delta:.2f} dB, verified={p_ok})",
                             "INFO",

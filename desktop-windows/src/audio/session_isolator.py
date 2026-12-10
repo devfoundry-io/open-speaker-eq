@@ -98,6 +98,7 @@ BROWSER_PROCESS_MAP: dict[str, str] = {
     "brave.exe": "Brave",
     "opera.exe": "Opera",
     "opera_gx.exe": "Opera GX",
+    "operagx.exe": "Opera GX",
     "vivaldi.exe": "Vivaldi",
     "arc.exe": "Arc",
     "waterfox.exe": "Waterfox",
@@ -105,7 +106,64 @@ BROWSER_PROCESS_MAP: dict[str, str] = {
     "librewolf.exe": "LibreWolf",
     "chromium.exe": "Chromium",
     "thorium.exe": "Thorium",
+    "spotify.exe": "Spotify",
+    "vlc.exe": "VLC Media Player",
 }
+
+
+def _resolve_friendly_app_name(proc: Any, session: Any, low_name: str) -> str:
+    """
+    Resuelve el nombre amigable de navegador o reproductor multimedia.
+    Distingue Opera GX de Opera normal inspeccionando proc.exe(), proc.cmdline() y DisplayName
+    de manera totalmente segura frente a AccessDenied o mocks simples.
+    """
+    friendly = BROWSER_PROCESS_MAP.get(low_name, low_name)
+    if low_name != "opera.exe":
+        return friendly
+
+    probes: list[str] = []
+    try:
+        exe_attr = getattr(proc, "exe", None)
+        if callable(exe_attr):
+            exe_val = str(exe_attr() or "")
+            if exe_val:
+                probes.append(exe_val)
+        elif isinstance(exe_attr, str) and exe_attr:
+            probes.append(exe_attr)
+    except Exception:
+        pass
+
+    try:
+        cmd_attr = getattr(proc, "cmdline", None)
+        if callable(cmd_attr):
+            cmd_val = cmd_attr()
+            if isinstance(cmd_val, (list, tuple)):
+                probes.append(" ".join(str(x) for x in cmd_val))
+            elif cmd_val:
+                probes.append(str(cmd_val))
+    except Exception:
+        pass
+
+    try:
+        disp = getattr(session, "DisplayName", None)
+        if disp:
+            probes.append(str(disp))
+    except Exception:
+        pass
+
+    ctl = getattr(session, "_ctl", None)
+    if ctl is not None and hasattr(ctl, "GetDisplayName"):
+        try:
+            ctl_disp = ctl.GetDisplayName()
+            if ctl_disp:
+                probes.append(str(ctl_disp))
+        except Exception:
+            pass
+
+    joined = " ".join(probes).lower()
+    if "opera gx" in joined or "operagx" in joined or "opera_gx" in joined:
+        return "Opera GX"
+    return "Opera"
 
 _ACTIVE_ISOLATORS_LOCK = threading.Lock()
 _ACTIVE_ISOLATORS: list["SessionIsolator"] = []
@@ -237,9 +295,11 @@ def _extract_session_record(session: Any, endpoint_name: str, own_pid: int) -> d
         except Exception:
             pass
 
+    friendly_name = _resolve_friendly_app_name(proc, session, low_name)
+
     return {
         "process_name": low_name,
-        "browser_name": BROWSER_PROCESS_MAP[low_name],
+        "browser_name": friendly_name,
         "pid": pid,
         "endpoint_name": str(endpoint_name or "Dispositivo predeterminado"),
         "state": state_int,
@@ -364,13 +424,15 @@ def diagnose_browser_routing(
     output_name: str,
     *,
     same_endpoint_conflict: bool = False,
+    origin_has_signal: bool | None = None,
     sessions: list[dict[str, Any]] | None = None,
     available_inputs: list[Any] | None = None,
     available_outputs: list[Any] | None = None,
 ) -> dict[str, Any]:
     """
-    Compara los dispositivos donde suenan los navegadores web frente al Origen Loopback y la Salida DSP.
-    Detecta de forma precisa por qué un navegador sale sin ecualización y propone acciones concretas.
+    Compara los dispositivos donde suenan navegadores/reproductores (Chrome, Edge, Firefox,
+    Brave, Opera GX, Vivaldi, Arc, Spotify, VLC) frente al Origen y Salida DSP.
+    Detecta de forma precisa por qué una app sale sin ecualización y propone acciones concretas.
     """
     norm_cap = normalize_endpoint_name(capture_name)
     norm_out = normalize_endpoint_name(output_name)
@@ -437,14 +499,16 @@ def diagnose_browser_routing(
         if lbl not in unique_labels:
             unique_labels.append(lbl)
 
+    detected_apps = sorted({str(s.get("browser_name") or "") for s in active_browsers if s.get("browser_name")})
+
     if same_endpoint_conflict:
         status = "bypassing_eq_same_endpoint"
-        headline = "Bucle bloqueado: Origen y Salida son el mismo dispositivo"
+        headline = "Conflicto de ruta: Origen y Salida son el mismo dispositivo"
         if browsers_direct_to_output:
             names = ", ".join(sorted({s["browser_name"] for s in browsers_direct_to_output}))
             detail = (
                 f"{names} suena directo en '{output_name}'. El motor no procesa para evitar eco infinito. "
-                "Usa Cable Virtual (VB-Cable) o pon el navegador en otra salida y elige la tuya como Salida."
+                "Usa Cable Virtual (VB-Cable) o pon el navegador en otra salida y elige tu salida aquí."
             )
         else:
             detail = (
@@ -454,42 +518,46 @@ def diagnose_browser_routing(
     elif browsers_direct_to_output:
         status = "bypassing_eq_direct_output"
         names = ", ".join(sorted({s["browser_name"] for s in browsers_direct_to_output}))
-        headline = f"{names} sale directo sin EQ"
+        ep_list = ", ".join(sorted({str(s["endpoint_name"]) for s in browsers_direct_to_output}))
+        signal_prefix = "Sin señal en el Origen — " if origin_has_signal is False else ""
+        headline = f"{signal_prefix}{names} está saliendo por {ep_list} (sin EQ)"
         if has_virtual_cable:
             detail = (
-                f"{names} reproduce directo en '{output_name}', saltándose OpenSpeaker EQ. "
-                "En 'Sonido de Windows por app', envía ese navegador a CABLE Input (VB-Cable) y pon Origen = CABLE Output."
+                f"{signal_prefix}{names} está saliendo directo por '{ep_list}' en lugar del Origen '{capture_name}'. "
+                "Abre el Mezclador de Apps de Windows y envía la app a CABLE Input (VB-Cable)."
             )
         else:
             detail = (
-                f"{names} envía audio directo a '{output_name}' (sin pasar por el filtro). "
-                "Elige como Predeterminado de Windows otra salida (ej. Realtek/VB-Cable) y usa tu bocina/audífono aquí como Salida."
+                f"{signal_prefix}{names} está saliendo por '{ep_list}' (directo al hardware, sin pasar por el filtro). "
+                "Envía la app a Realtek/otro dispositivo en 'Mezclador de Apps de Windows' o instala VB-Cable."
             )
     elif browsers_other_endpoint and not browsers_on_capture:
         status = "device_mismatch"
         ep_list = ", ".join(sorted({str(s["endpoint_name"]) for s in browsers_other_endpoint}))
         names = ", ".join(sorted({s["browser_name"] for s in browsers_other_endpoint}))
-        headline = f"{names} suena en otro dispositivo ({ep_list})"
+        signal_prefix = "Sin señal en el Origen — " if origin_has_signal is False else ""
+        headline = f"{signal_prefix}{names} está saliendo por {ep_list}"
         if can_sync_capture and recommended_capture_name:
             detail = (
-                f"Tu navegador envía audio a '{ep_list}', pero el Origen del motor es '{capture_name}'. "
-                f"Pulsa 'Sincronizar Origen con Navegador' para capturar '{recommended_capture_name}'."
+                f"{signal_prefix}{names} envía audio a '{ep_list}', pero el Origen del motor es '{capture_name}'. "
+                f"Pulsa 'Sincronizar Navegador' para capturar '{recommended_capture_name}'."
             )
         else:
             detail = (
-                f"Tu navegador envía audio a '{ep_list}', distinto al Origen '{capture_name}'. "
-                "Cambia el Origen WASAPI al dispositivo donde suena el navegador o usa Sonido de Windows por app."
+                f"{signal_prefix}{names} envía audio a '{ep_list}', distinto al Origen '{capture_name}'. "
+                "Cambia el Origen WASAPI al dispositivo donde suena la app o usa Mezclador de Apps de Windows."
             )
     elif browsers_on_capture:
         status = "ok"
         names = ", ".join(sorted({s["browser_name"] for s in browsers_on_capture}))
-        headline = f"Navegador ecualizado: {names}"
+        headline = f"Audio web ecualizado: {names}"
         detail = f"Capturando {names} desde '{capture_name}' y enviando EQ en vivo hacia '{output_name}'."
     else:
         status = "no_browser_audio"
-        headline = "Sin reproducción activa en navegadores"
+        headline = "Sin señal activa en navegadores/apps detectadas"
         detail = (
-            "Abre Chrome/Edge/Firefox con audio o verifica que el navegador no apunte directo a la salida física final."
+            "Reproduce audio en Chrome, Edge, Firefox, Brave, Opera GX, Spotify o VLC. "
+            "Si ya suena sin EQ, redirige la app en 'Mezclador de Apps de Windows' hacia CABLE Input o la salida de Origen."
         )
 
     return {
@@ -503,6 +571,8 @@ def diagnose_browser_routing(
         "has_virtual_cable": has_virtual_cable,
         "can_sync_capture": can_sync_capture,
         "recommended_capture_name": recommended_capture_name,
+        "origin_has_signal": origin_has_signal,
+        "detected_apps": detected_apps,
         "active_browser_count": len(active_browsers),
         "browsers_on_capture_count": len(browsers_on_capture),
         "browsers_direct_output_count": len(browsers_direct_to_output),
@@ -571,6 +641,7 @@ class SessionIsolator:
         output_name: str,
         *,
         same_endpoint_conflict: bool = False,
+        origin_has_signal: bool | None = None,
         available_inputs: list[Any] | None = None,
         available_outputs: list[Any] | None = None,
     ) -> dict[str, Any]:
@@ -582,6 +653,7 @@ class SessionIsolator:
             capture_name,
             output_name,
             same_endpoint_conflict=same_endpoint_conflict,
+            origin_has_signal=origin_has_signal,
             sessions=sessions,
             available_inputs=available_inputs,
             available_outputs=available_outputs,

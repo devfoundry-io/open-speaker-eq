@@ -19,6 +19,7 @@ import sys
 import threading
 import traceback
 from typing import Any
+import webbrowser
 
 from core.speaker_repository import get_app_data_dir
 
@@ -870,11 +871,60 @@ def find_loopback_for_output(output_device: AudioDeviceInfo | None = None) -> Au
     return loopbacks[0]
 
 
-def list_virtual_cables() -> dict[str, list[AudioDeviceInfo]]:
+def list_virtual_cables(
+    outputs: list[AudioDeviceInfo] | None = None,
+    inputs: list[AudioDeviceInfo] | None = None,
+) -> dict[str, list[AudioDeviceInfo]]:
     """Lista entradas y salidas WASAPI pertenecientes a cables virtuales (VB-Cable / Voicemeeter)."""
-    outputs = [dev for dev in list_output_devices() if is_virtual_audio_cable(dev.name)]
-    inputs = [dev for dev in list_input_devices(include_loopbacks=True) if is_virtual_audio_cable(dev.name)]
-    return {"inputs": inputs, "outputs": outputs}
+    outs_pool = list(outputs) if outputs is not None else list_output_devices(force_refresh=False)
+    ins_pool = list(inputs) if inputs is not None else list_input_devices(include_loopbacks=True, force_refresh=False)
+    v_outs = [dev for dev in outs_pool if is_virtual_audio_cable(dev.name)]
+    v_ins = [dev for dev in ins_pool if is_virtual_audio_cable(dev.name)]
+    return {"inputs": v_ins, "outputs": v_outs}
+
+
+def detect_vb_cable(
+    outputs: list[AudioDeviceInfo] | None = None,
+    inputs: list[AudioDeviceInfo] | None = None,
+) -> dict[str, Any]:
+    """Detecta si VB-Cable (CABLE Input / CABLE Output) u otro cable virtual está instalado en Windows."""
+    cables = list_virtual_cables(outputs=outputs, inputs=inputs)
+    v_ins = cables["inputs"]
+    v_outs = cables["outputs"]
+
+    cap_dev = next((d for d in v_ins if not d.is_loopback and "cable output" in d.name.lower()), None)
+    if cap_dev is None:
+        cap_dev = next((d for d in v_ins if not d.is_loopback), v_ins[0] if v_ins else None)
+
+    play_dev = next((d for d in v_outs if "cable input" in d.name.lower()), v_outs[0] if v_outs else None)
+    installed = cap_dev is not None or play_dev is not None
+    label = ""
+    if cap_dev is not None:
+        label = cap_dev.name
+    elif play_dev is not None:
+        label = play_dev.name
+
+    return {
+        "installed": installed,
+        "capture_device": cap_dev,
+        "playback_device": play_dev,
+        "label": label,
+    }
+
+
+def open_vb_cable_download() -> tuple[bool, str]:
+    """Abre la página oficial gratuita de VB-Audio Virtual Cable en el navegador del usuario."""
+    url = "https://vb-audio.com/Cable/"
+    try:
+        webbrowser.open(url, new=2)
+        log_audio(f"Abriendo descarga oficial de VB-Cable: {url}", "INFO")
+        return (
+            True,
+            "Abriendo vb-audio.com/Cable — descarga e instala VB-Cable, reinicia audio y pulsa 'Actualizar dispositivos'.",
+        )
+    except Exception as exc:
+        log_audio(f"No se pudo abrir {url}: {exc}", "ERROR", exc_info=True)
+        return False, f"Abre manualmente {url} para instalar VB-Cable ({exc})."
 
 
 def find_loopback_for_endpoint_name(
@@ -882,7 +932,7 @@ def find_loopback_for_endpoint_name(
     inputs: list[AudioDeviceInfo] | None = None,
 ) -> AudioDeviceInfo | None:
     """
-    Dado el nombre de un endpoint de reproducción (por ejemplo donde suena Chrome/Edge),
+    Dado el nombre de un endpoint de reproducción (por ejemplo donde suena Chrome/Edge/Opera GX),
     busca su dispositivo Loopback o Cable Virtual correspondiente.
     """
     target = normalize_endpoint_name(endpoint_name)
@@ -907,6 +957,56 @@ def find_loopback_for_endpoint_name(
         if norm and (target in norm or norm in target):
             return dev
     return None
+
+
+def find_non_colliding_capture_device(
+    primary_output: AudioDeviceInfo | None,
+    secondary_output: AudioDeviceInfo | None = None,
+    inputs: list[AudioDeviceInfo] | None = None,
+) -> AudioDeviceInfo | None:
+    """
+    Busca una fuente de captura segura (Cable Virtual o Loopback de OTRA salida física)
+    que JAMÁS comparta hardware con Salida Física A ni Salida Física B.
+    Prioridad estricta:
+      1) CABLE Output (VB-Audio Virtual Cable) / Cable virtual instalado
+      2) [Loopback] de otra salida física distinta a A y B (ej. Altavoces Realtek [Loopback])
+    """
+    pool = list(inputs) if inputs is not None else list_input_devices(include_loopbacks=True, force_refresh=False)
+    if not pool:
+        return None
+
+    safe_candidates: list[AudioDeviceInfo] = []
+    for cap in pool:
+        if not (cap.is_loopback or is_virtual_audio_cable(cap.name)):
+            continue
+        if primary_output is not None and are_same_physical_endpoint(cap, primary_output):
+            continue
+        if secondary_output is not None and are_same_physical_endpoint(cap, secondary_output):
+            continue
+        safe_candidates.append(cap)
+
+    if not safe_candidates:
+        return None
+
+    def _safe_rank(dev: AudioDeviceInfo) -> tuple[int, int, int, str]:
+        low = dev.name.lower()
+        is_vc = is_virtual_audio_cable(dev.name)
+        if is_vc:
+            if "cable output" in low and not dev.is_loopback:
+                return (0, 0, 0, low)
+            if not dev.is_loopback:
+                return (0, 1, 0, low)
+            return (0, 2, 0, low)
+        # Otro loopback físico disponible (priorizar cableado/Realtek estable sobre BT o hands-free)
+        return (
+            1,
+            1 if dev.is_hands_free else 0,
+            1 if is_likely_bluetooth_device(dev.name) else 0,
+            low,
+        )
+
+    safe_candidates.sort(key=_safe_rank)
+    return safe_candidates[0]
 
 
 def open_windows_app_volume_settings() -> tuple[bool, str]:
@@ -938,10 +1038,12 @@ def open_windows_app_volume_settings() -> tuple[bool, str]:
 def resolve_capture_device(
     preferred_name: str = "",
     preferred_output: AudioDeviceInfo | None = None,
+    secondary_output: AudioDeviceInfo | None = None,
+    avoid_collision: bool = True,
 ) -> AudioDeviceInfo | None:
     """
-    Resuelve la fuente de captura WASAPI (Loopback o Entrada/Cable Virtual).
-    Si preferred_name está vacío o en modo automático, prioriza el Loopback WASAPI predeterminado.
+    Resuelve la fuente de captura WASAPI (Loopback o Entrada/Cable Virtual) prohibiendo
+    auto-colisiones Origen == Salida cuando existen >=2 salidas o cable virtual.
     """
     clean = str(preferred_name or "").strip()
     is_auto = (
@@ -949,25 +1051,51 @@ def resolve_capture_device(
         or clean.lower().startswith("automático")
         or clean.lower() == "auto"
     )
+    inputs = list_input_devices(include_loopbacks=True, force_refresh=False)
 
     if not is_auto:
-        inputs = list_input_devices(include_loopbacks=True)
         low = clean.lower()
+        matched: AudioDeviceInfo | None = None
         for dev in inputs:
             if dev.name.lower() == low or dev.capture_label.lower() == low:
-                return dev
-        for dev in inputs:
-            if low in dev.name.lower():
-                return dev
+                matched = dev
+                break
+        if matched is None:
+            for dev in inputs:
+                if low in dev.name.lower():
+                    matched = dev
+                    break
+        if matched is not None:
+            collides = (
+                (preferred_output is not None and are_same_physical_endpoint(matched, preferred_output))
+                or (secondary_output is not None and are_same_physical_endpoint(matched, secondary_output))
+            )
+            if avoid_collision and collides:
+                alt = find_non_colliding_capture_device(
+                    preferred_output, secondary_output=secondary_output, inputs=inputs
+                )
+                if alt is not None:
+                    log_audio(
+                        f"Auto-colisión evitada: Origen '{matched.name}' coincidía con salida -> reasignado a '{alt.name}'.",
+                        "INFO",
+                    )
+                    return alt
+            return matched
 
-    loopbacks = list_loopback_devices()
+    if avoid_collision and preferred_output is not None:
+        safe_alt = find_non_colliding_capture_device(
+            preferred_output, secondary_output=secondary_output, inputs=inputs
+        )
+        if safe_alt is not None:
+            return safe_alt
+
+    loopbacks = list_loopback_devices(force_refresh=False)
     for lb in loopbacks:
         if lb.is_default_input:
             return lb
     if loopbacks:
         return loopbacks[0]
 
-    inputs = list_input_devices(include_loopbacks=True)
     if inputs:
         return inputs[0]
     return find_loopback_for_output(preferred_output)

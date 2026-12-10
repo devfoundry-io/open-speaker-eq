@@ -1230,11 +1230,19 @@
     self.EqCalc = EqCalc;
     self.OpenSpeakerEqCalculator = EqCalc;
   }
-  if (typeof globalScope !== 'undefined') {
+  if (typeof globalScope !== 'undefined' && globalScope) {
     globalScope.EqCalc = EqCalc;
     globalScope.OpenSpeakerEqCalculator = EqCalc;
   }
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = EqCalc;
   }
-})(typeof globalThis !== 'undefined' ? globalThis : (typeof self !== 'undefined' ? self : window));
+})(
+  typeof globalThis !== 'undefined'
+    ? globalThis
+    : (typeof self !== 'undefined'
+      ? self
+      : (typeof window !== 'undefined'
+        ? window
+        : (typeof global !== 'undefined' ? global : {})))
+);

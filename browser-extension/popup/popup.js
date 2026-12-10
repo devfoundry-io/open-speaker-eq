@@ -365,7 +365,9 @@
       showError('Error cargando el motor DSP local (EqCalc). Recarga la extensión.');
       return;
     }
-    const spk = getActiveSpeaker();
+    const spk = getActiveSpeaker() ||
+      (Array.isArray(eqCalc.EMBEDDED_SPEAKERS) && eqCalc.EMBEDDED_SPEAKERS[0]) ||
+      { id: 'cat-compact-passive-radiator', model_name: 'Genérica', specs: { freq_min_hz: 100, freq_max_hz: 14000, power_rms_watts: 6 } };
     const dsp = eqCalc.calculateDspProfile(spk, {
       presetId: state.settings.presetId,
       userOffsetsDb: state.settings.userOffsetsDb,
@@ -551,12 +553,14 @@
       freqs[i] = minHz * Math.pow(maxHz / minHz, i / (numPoints - 1));
     }
 
-    const curveDb = EqCalc.evaluateCombinedResponseDb
-      ? EqCalc.evaluateCombinedResponseDb(freqs, dsp, { hpfEnabled: state.settings.hpfEnabled })
+    const eqCalc = EqCalc || resolveEqCalc();
+    const hasCombinedEval = Boolean(eqCalc && typeof eqCalc.evaluateCombinedResponseDb === 'function');
+    const curveDb = hasCombinedEval
+      ? eqCalc.evaluateCombinedResponseDb(freqs, dsp, { hpfEnabled: state.settings.hpfEnabled })
       : dsp.bandsHz.map((_, i) => dsp.combinedGains[i] || 0);
 
     ctx.beginPath();
-    if (EqCalc.evaluateCombinedResponseDb) {
+    if (hasCombinedEval) {
       for (let i = 0; i < numPoints; i += 1) {
         const x = freqToX(freqs[i]);
         const y = dbToY(curveDb[i]);

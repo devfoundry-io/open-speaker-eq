@@ -109,8 +109,8 @@ jobs:
 
           node -e 'const c = require("./build-ext/firefox/shared/eqCalculator.js"); if (typeof c.calculateDspProfile !== "function" || typeof globalThis.EqCalc?.calculateDspProfile !== "function") { throw new Error("EqCalc.calculateDspProfile no exportado"); } console.log("EXT EQCALC VERIFIED OK");'
 
-          (cd build-ext/chromium && zip -r ../../dist-extensions/OpenSpeaker-EQ-Chromium.zip . -x "*.DS_Store" "__MACOSX/*" "*.bak" "*.git*" "node_modules/*" "manifests/*" "*.md")
-          (cd build-ext/firefox && zip -r ../../dist-extensions/OpenSpeaker-EQ-Firefox.zip . -x "*.DS_Store" "__MACOSX/*" "*.bak" "*.git*" "node_modules/*" "manifests/*" "*.md")
+          (cd build-ext/chromium && zip -r ../../dist-extensions/OpenSpeaker-EQ-Chromium.zip . -x "*.DS_Store" "__MACOSX/*" "*.bak" "*.git*" "node_modules/*" "manifests/*" "*.md" "*package.json")
+          (cd build-ext/firefox && zip -r ../../dist-extensions/OpenSpeaker-EQ-Firefox.zip . -x "*.DS_Store" "__MACOSX/*" "*.bak" "*.git*" "node_modules/*" "manifests/*" "*.md" "*package.json")
 
           test -f dist-extensions/OpenSpeaker-EQ-Chromium.zip
           test -f dist-extensions/OpenSpeaker-EQ-Firefox.zip

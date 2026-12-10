@@ -1,0 +1,61 @@
+name: Compilar iOS y Safari Extension
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "ios-app/**"
+      - "data/speakers.json"
+      - ".github/workflows/build-ios.yml"
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "ios-app/**"
+      - "data/speakers.json"
+      - ".github/workflows/build-ios.yml"
+  workflow_dispatch:
+
+jobs:
+  build-ios:
+    runs-on: macos-latest
+    steps:
+      - name: Descargar repositorio
+        uses: actions/checkout@v4
+
+      - name: Instalar XcodeGen
+        run: brew install xcodegen
+
+      - name: Copiar altavoz y base de datos de audífonos
+        run: |
+          mkdir -p ios-app/OpenSpeakerEQ/Resources
+          mkdir -p ios-app/SafariExtension/Resources/data
+          cp data/speakers.json ios-app/OpenSpeakerEQ/Resources/speakers.json
+          cp data/speakers.json ios-app/SafariExtension/Resources/data/speakers.json
+
+      - name: Generar proyecto Xcode con XcodeGen
+        run: |
+          cd ios-app
+          xcodegen generate
+
+      - name: Ejecutar Pruebas Unitarias de DSP en Simulador iOS
+        run: |
+          cd ios-app
+          xcodebuild test -project OpenSpeakerEQ.xcodeproj -scheme OpenSpeakerEQ -destination 'platform=iOS Simulator,name=iPhone 15' CODE_SIGNING_ALLOWED=NO
+
+      - name: Compilar IPA sin firmar para dispositivo
+        run: |
+          cd ios-app
+          xcodebuild archive -project OpenSpeakerEQ.xcodeproj -scheme OpenSpeakerEQ -configuration Release -archivePath build/OpenSpeakerEQ.xcarchive CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=""
+          mkdir -p Payload
+          cp -r build/OpenSpeakerEQ.xcarchive/Products/Applications/OpenSpeakerEQ.app Payload/
+          zip -r ../OpenSpeaker-EQ-iOS-unsigned.ipa Payload
+          rm -rf Payload build
+
+      - name: Subir artefacto IPA sin firmar
+        uses: actions/upload-artifact@v4
+        with:
+          name: OpenSpeaker-EQ-iOS-unsigned
+          path: OpenSpeaker-EQ-iOS-unsigned.ipa
+          retention-days: 90

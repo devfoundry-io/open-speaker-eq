@@ -1,0 +1,378 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>OpenSpeaker EQ</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <div class="popup-shell">
+    <!-- CABECERA COMPACTA CON INTERRUPTOR MAESTRO Y COMPARADOR A/B LOUDNESS-MATCHED -->
+    <header class="popup-header">
+      <div class="brand-lockup">
+        <div class="brand-logo-frame">
+          <img
+            id="brandLogoImg"
+            src="../icons/icon-192.png"
+            alt="Logo OpenSpeaker EQ"
+            class="brand-logo"
+            width="28"
+            height="28"
+          >
+        </div>
+        <div class="brand-copy">
+          <span class="brand-title">OpenSpeaker EQ</span>
+          <span id="engineBadge" class="engine-readout tabular">Motor Universal v2</span>
+        </div>
+      </div>
+
+      <div class="header-actions">
+        <button id="loudnessMatchBtn" type="button" class="btn-match is-active" aria-pressed="true" title="Igualar volumen RMS al comparar A/B">
+          ≡dB
+        </button>
+        <button id="bypassBtn" type="button" class="btn-bypass" aria-pressed="false" title="Comparar audio con o sin EQ">
+          A/B: EQ
+        </button>
+        <button id="tabToggleBtn" type="button" class="btn-power is-off" aria-pressed="false">
+          APAGADO
+        </button>
+      </div>
+    </header>
+
+    <!-- ESTADO EN LENGUAJE COTIDIANO -->
+    <div id="statusBanner" class="status-banner is-idle" role="status">
+      <span class="status-dot" aria-hidden="true"></span>
+      <span id="tabStatusLine" class="status-text">Listo para ecualizar esta pestaña</span>
+    </div>
+
+    <div id="corsNotice" class="cors-notice" role="status" hidden>
+      Este sitio protege su audio. Usa la app de Windows o PWA local para ecualizarlo sin límites.
+    </div>
+
+    <div id="popupError" class="error-notice" role="alert" hidden></div>
+
+    <main class="popup-body">
+      <!-- VOLUMEN INTELIGENTE DE PESTAÑA (0% - 150%) -->
+      <section class="panel-card volume-card" aria-label="Volumen inteligente de la pestaña">
+        <div class="card-head">
+          <div class="head-stack">
+            <label for="tabVolumeSlider" class="field-label">Volumen de esta pestaña</label>
+            <span class="sub-hint">Impulso seguro hasta 150% sin distorsión</span>
+          </div>
+          <span id="tabVolumeVal" class="metric-value tabular">100%</span>
+        </div>
+        <input id="tabVolumeSlider" type="range" class="h-slider" min="0" max="150" step="5" value="100">
+        <div class="scale-ticks tabular">
+          <span>0% Silencio</span>
+          <span>100% Normal</span>
+          <span>150% Impulso</span>
+        </div>
+      </section>
+
+      <!-- SELECTOR VISUAL DE DISPOSITIVO, POSICIÓN/AJUSTE Y AUTO-SITIO -->
+      <section class="panel-card speaker-card" aria-label="Selector de bocina o audífono, posición y memoria por sitio">
+        <div class="card-head">
+          <label for="speakerSelect" id="speakerSectionLabel" class="field-label">Tu bocina</label>
+          <span id="speakerBadgeLabel" class="type-tag">Compacta · HPF 100 Hz</span>
+        </div>
+
+        <div id="extDeviceClassSwitcher" class="device-class-switcher" role="group" aria-label="Tipo de dispositivo">
+          <button type="button" class="segment-btn is-selected" data-device-class="speaker" aria-pressed="true">Bocinas</button>
+          <button type="button" class="segment-btn" data-device-class="headphone" aria-pressed="false">Audífonos</button>
+        </div>
+
+        <div id="extHpCategoryRow" class="hp-category-row" role="group" aria-label="Categoría de audífono" hidden>
+          <button type="button" class="cat-filter-btn is-selected" data-hp-cat="all" aria-pressed="true">Todos</button>
+          <button type="button" class="cat-filter-btn" data-hp-cat="over_ear_closed" aria-pressed="false">Over-Ear</button>
+          <button type="button" class="cat-filter-btn" data-hp-cat="on_ear_portable" aria-pressed="false">On-Ear</button>
+          <button type="button" class="cat-filter-btn" data-hp-cat="iem_wired" aria-pressed="false">IEM / Chi-Fi</button>
+          <button type="button" class="cat-filter-btn" data-hp-cat="tws_in_ear" aria-pressed="false">TWS</button>
+          <button type="button" class="cat-filter-btn" data-hp-cat="gaming_headset" aria-pressed="false">Gaming</button>
+          <button type="button" class="cat-filter-btn" data-hp-cat="open_ear_bone" aria-pressed="false">Open-Ear</button>
+        </div>
+
+        <div class="speaker-controls">
+          <input
+            id="speakerSearch"
+            type="search"
+            class="text-input"
+            placeholder="Buscar modelo o alias (Echo Show 5, HM 805, barra, 360...)"
+            autocomplete="off"
+          >
+          <select id="speakerSelect" class="select-input" aria-label="Seleccionar perfil de bocina o audífono"></select>
+        </div>
+
+        <div class="specs-row tabular">
+          <span id="speakerSpecsLine">6 W RMS · 100–14000 Hz · HPF 100 Hz</span>
+          <span id="speakerConfidence" class="confidence-text">estimado</span>
+        </div>
+
+        <!-- POSICIÓN ACÚSTICA (BOUNDARY GAIN PARA BOCINAS) -->
+        <div id="placementBlock" class="placement-block">
+          <div class="card-head">
+            <span class="sub-hint">Posición física de la bocina</span>
+            <span id="placementReadout" class="sub-hint tabular">Libre</span>
+          </div>
+          <div id="placementChipRow" class="chip-grid-4" role="group" aria-label="Posición acústica">
+            <button type="button" class="chip-btn is-selected" data-placement="free">Libre</button>
+            <button type="button" class="chip-btn" data-placement="wall">Pared</button>
+            <button type="button" class="chip-btn" data-placement="corner">Esquina</button>
+            <button type="button" class="chip-btn" data-placement="outdoor">Exterior</button>
+          </div>
+        </div>
+
+        <!-- AJUSTE / SELLO + CONFORT PARA AUDÍFONOS -->
+        <div id="headphoneFitBlock" class="placement-block" hidden>
+          <div class="card-head">
+            <span class="sub-hint">Ajuste / Sello</span>
+            <span id="fitReadout" class="sub-hint tabular">Sellado</span>
+          </div>
+          <div id="fitChipRow" class="chip-grid-4" role="group" aria-label="Ajuste o sello del audífono">
+            <button type="button" class="chip-btn is-selected" data-fit="sealed">Sello</button>
+            <button type="button" class="chip-btn" data-fit="loose">Suelto</button>
+            <button type="button" class="chip-btn" data-fit="fabric-open">Tela</button>
+            <button type="button" class="chip-btn" data-fit="commute">Transp.</button>
+          </div>
+          <div class="hp-quick-toggles">
+            <label class="hp-toggle-chip" for="extCrossfeedToggle">
+              <span>Crossfeed (&lt;700 Hz)</span>
+              <input id="extCrossfeedToggle" type="checkbox" class="toggle-switch toggle-switch-sm">
+            </label>
+            <label class="hp-toggle-chip" for="extSibilanceToggle">
+              <span>Anti-Sibilancia</span>
+              <input id="extSibilanceToggle" type="checkbox" class="toggle-switch toggle-switch-sm">
+            </label>
+          </div>
+        </div>
+
+        <div class="site-memory-row">
+          <div class="site-memory-info">
+            <label for="siteMemoryToggle" class="site-memory-label">Recordar ajuste para este sitio</label>
+            <span id="siteHostLabel" class="site-host-text tabular">Pestaña web actual</span>
+          </div>
+          <input id="siteMemoryToggle" type="checkbox" class="toggle-switch">
+        </div>
+      </section>
+
+      <!-- 4 TARJETAS GRANDES DE ESCENA CON ÍCONOS -->
+      <section class="panel-card" aria-label="Escenas de audio rápidas">
+        <div class="card-head">
+          <span class="field-label">Elige cómo quieres escucharlo</span>
+          <button id="flatResetPresetBtn" type="button" class="link-btn" data-preset="flat_target">Perfil neutro</button>
+        </div>
+
+        <div id="presetRow" class="scene-grid" role="group" aria-label="Escenas acústicas">
+          <button type="button" class="scene-card" data-preset="music">
+            <svg class="scene-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <path d="M9 18V5l12-2v13"></path>
+              <circle cx="6" cy="18" r="3"></circle>
+              <circle cx="18" cy="16" r="3"></circle>
+            </svg>
+            <span class="scene-title">Música</span>
+            <span class="scene-sub">Cuerpo y brillo</span>
+          </button>
+
+          <button type="button" class="scene-card" data-preset="voice">
+            <svg class="scene-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"></path>
+              <path d="M19 10v2a7 7 0 0 1-14 0v-2"></path>
+              <line x1="12" y1="19" x2="12" y2="22"></line>
+            </svg>
+            <span class="scene-title">Voz y Clases</span>
+            <span class="scene-sub">Diálogo nítido</span>
+          </button>
+
+          <button type="button" class="scene-card" data-preset="bass_safe">
+            <svg class="scene-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <rect x="4" y="2" width="16" height="20" rx="3"></rect>
+              <circle cx="12" cy="14" r="4"></circle>
+              <circle cx="12" cy="6" r="1"></circle>
+            </svg>
+            <span class="scene-title">Graves Seguros</span>
+            <span class="scene-sub">Pegada sin daño</span>
+          </button>
+
+          <button type="button" class="scene-card" data-preset="night-dialogue">
+            <svg class="scene-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"></path>
+            </svg>
+            <span class="scene-title">Modo Noche</span>
+            <span class="scene-sub">Suave y claro</span>
+          </button>
+        </div>
+      </section>
+
+      <!-- 2 CONTROLES ESENCIALES -->
+      <section class="panel-card essentials-card" aria-label="Ajustes esenciales">
+        <div class="fx-row">
+          <div class="fx-head">
+            <div>
+              <label for="fxBassBoost" class="fx-label">Refuerzo de Bajos</label>
+              <span id="fxBassSub" class="fx-sub tabular">Centrado en 135 Hz · +0.0 dB</span>
+            </div>
+            <span id="fxBassVal" class="fx-val tabular">0%</span>
+          </div>
+          <input id="fxBassBoost" type="range" class="h-slider" min="0" max="100" step="5" value="0">
+        </div>
+
+        <div class="divider-line"></div>
+
+        <div class="fx-row">
+          <div class="fx-head">
+            <div>
+              <label for="fxVocalClarity" class="fx-label">Claridad Vocal</label>
+              <span id="fxVocalSub" class="fx-sub tabular">Voces +0.0 dB · Limpieza -0.0 dB</span>
+            </div>
+            <span id="fxVocalVal" class="fx-val tabular">0%</span>
+          </div>
+          <input id="fxVocalClarity" type="range" class="h-slider" min="0" max="100" step="5" value="0">
+        </div>
+      </section>
+
+      <!-- MODO AVANZADO DESPLEGABLE -->
+      <button id="toggleAdvancedBtn" type="button" class="btn-advanced-toggle" aria-expanded="false">
+        <span>Personalizar 10 bandas, Notch, Mono y Timer</span>
+        <span id="advancedChevron" class="chevron-icon" aria-hidden="true">▾</span>
+      </button>
+
+      <section id="advancedSection" class="panel-card advanced-section" hidden>
+        <div class="eq-topbar">
+          <div class="eq-telemetry tabular">
+            <span>Pre-Ganancia: <strong id="eqPreGainReadout">-3.0 dB</strong></span>
+            <span>·</span>
+            <span>HPF: <strong id="eqHpfReadout">100 Hz</strong></span>
+          </div>
+          <button id="resetEqBtn" type="button" class="btn-reset">Restablecer</button>
+        </div>
+
+        <div class="canvas-box">
+          <canvas id="popupEqCanvas" width="356" height="114" aria-label="Curva de respuesta DSP"></canvas>
+        </div>
+
+        <div id="popupEqGrid" class="eq-sliders-grid" role="group" aria-label="Bandas del ecualizador"></div>
+
+        <div class="fx-row">
+          <div class="fx-head">
+            <div>
+              <label for="fxSafeLoudness" class="fx-label">Volumen Inteligente (Nivelador)</label>
+              <span id="fxLoudSub" class="fx-sub tabular">Compensación: +0.0 dB</span>
+            </div>
+            <span id="fxLoudVal" class="fx-val tabular">0%</span>
+          </div>
+          <input id="fxSafeLoudness" type="range" class="h-slider" min="0" max="100" step="5" value="0">
+        </div>
+
+        <div class="fx-row">
+          <div class="fx-head">
+            <div>
+              <label for="fxStereoWidth" class="fx-label">Ancho Estéreo (Mid-Side)</label>
+              <span id="fxStereoSub" class="fx-sub">Con compensación RMS</span>
+            </div>
+            <span id="fxStereoVal" class="fx-val tabular">100%</span>
+          </div>
+          <input id="fxStereoWidth" type="range" class="h-slider" min="50" max="150" step="5" value="100">
+        </div>
+
+        <!-- CONFORT DE AUDÍFONOS (ANTI-SIBILANCIA FINA) -->
+        <div id="extHeadphoneComfortBlock" class="hp-comfort-block" hidden>
+          <div class="divider-line"></div>
+          <div class="fx-row">
+            <div class="fx-head">
+              <div>
+                <label for="extSibilanceFreqSlider" class="fx-label">Frecuencia Anti-Sibilancia</label>
+                <span id="extSibilanceReadout" class="fx-sub tabular">6800 Hz · Corte -3.5 dB (Q=2.6)</span>
+              </div>
+              <span id="extSibilanceFreqVal" class="fx-val tabular">6.8 kHz</span>
+            </div>
+            <input id="extSibilanceFreqSlider" type="range" class="h-slider" min="4500" max="10000" step="100" value="6800">
+          </div>
+          <div class="fx-row">
+            <div class="fx-head">
+              <label for="extSibilanceCutSlider" class="fx-label">Atenuación de Sibilancia</label>
+              <span id="extSibilanceCutVal" class="fx-val tabular">-3.5 dB</span>
+            </div>
+            <input id="extSibilanceCutSlider" type="range" class="h-slider" min="-8" max="0" step="0.5" value="-3.5">
+          </div>
+        </div>
+
+        <!-- FILTROS NOTCH DE RESONANCIA -->
+        <div class="divider-line"></div>
+        <div class="fx-row">
+          <div class="fx-head">
+            <div>
+              <span class="fx-label">Filtros Notch de Resonancia (-4 dB, Q=6)</span>
+              <span class="fx-sub">Sugerencias por bocina o corte manual (máx. 4)</span>
+            </div>
+          </div>
+          <div id="extNotchHintsRow" class="notch-chips-row"></div>
+          <div class="notch-add-row">
+            <input id="extNotchFreqInput" type="number" class="text-input notch-num-input tabular" min="40" max="4000" step="10" value="250" aria-label="Frecuencia de filtro Notch en Hz">
+            <button id="extAddNotchBtn" type="button" class="btn-reset">+ Notch (-4 dB)</button>
+          </div>
+          <div id="extNotchList" class="notch-active-list"></div>
+        </div>
+
+        <!-- ENRUTAMIENTO MONO -3 dB / BALANCE / SWAP / POLARIDAD -->
+        <div class="divider-line"></div>
+        <div class="switch-row-inline">
+          <div>
+            <label for="extMonoToggle" class="fx-label">Downmix Estéreo a Mono (-3 dB)</label>
+            <span id="extMonoHint" class="fx-sub">Suma segura (L + R) × 0.7071 sin saturación</span>
+          </div>
+          <input id="extMonoToggle" type="checkbox" class="toggle-switch">
+        </div>
+
+        <div class="fx-row">
+          <div class="fx-head">
+            <label for="extBalanceSlider" class="fx-label">Balance Estéreo (L / R)</label>
+            <span id="extBalanceVal" class="fx-val tabular">Centro</span>
+          </div>
+          <input id="extBalanceSlider" type="range" class="h-slider" min="-100" max="100" step="5" value="0">
+        </div>
+
+        <div class="switch-row-inline">
+          <label for="extSwapLrToggle" class="fx-label">Intercambiar canales (Swap L ↔ R)</label>
+          <input id="extSwapLrToggle" type="checkbox" class="toggle-switch">
+        </div>
+
+        <div class="switch-row-inline">
+          <label for="extPolarityToggle" class="fx-label">Invertir polaridad (180°)</label>
+          <input id="extPolarityToggle" type="checkbox" class="toggle-switch">
+        </div>
+
+        <div class="switch-row-inline">
+          <label for="fxHpfToggle" class="fx-label">Filtro Paso Alto (24 dB/oct)</label>
+          <input id="fxHpfToggle" type="checkbox" class="toggle-switch" checked>
+        </div>
+
+        <div class="switch-row-inline">
+          <label for="fxLimiterToggle" class="fx-label">Limitador Anti-Distorsión</label>
+          <input id="fxLimiterToggle" type="checkbox" class="toggle-switch" checked>
+        </div>
+
+        <!-- SLEEP TIMER -->
+        <div class="divider-line"></div>
+        <div class="fx-row">
+          <div class="fx-head">
+            <div>
+              <span class="fx-label">Temporizador de Sueño (Sleep Timer)</span>
+              <span id="extSleepStatus" class="fx-sub tabular">Desactivado (fade-out suave de 5 s)</span>
+            </div>
+            <button id="extSleepCancelBtn" type="button" class="btn-reset" hidden>Cancelar</button>
+          </div>
+          <div id="extSleepBtnsRow" class="chip-grid-4" role="group" aria-label="Duración de Sleep Timer">
+            <button type="button" class="chip-btn" data-sleep-min="15">15 min</button>
+            <button type="button" class="chip-btn" data-sleep-min="30">30 min</button>
+            <button type="button" class="chip-btn" data-sleep-min="60">60 min</button>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script src="../shared/browserApi.js"></script>
+  <script src="../shared/eqCalculator.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>

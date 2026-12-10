@@ -1,20 +1,21 @@
 <div align="center">
   <img src="web-pwa/icons/icon-192.png" alt="Logo de OpenSpeaker EQ" width="128" height="128" />
   <h1>OpenSpeaker EQ v2.1</h1>
-  <p><strong>Ecosistema abierto de optimización acústica, Salida Dual Sincronizada y protección física/auditiva DSP para bocinas Bluetooth, torres multimedia y audífonos genéricos de todo tipo.</strong></p>
+  <p><strong>Ecosistema abierto de optimización acústica, Salida Dual Sincronizada y protección física/auditiva DSP para bocinas Bluetooth, torres multimedia, audífonos genéricos de todo tipo e iPhone/iPad.</strong></p>
 
   <p>
     <a href="https://github.com/devfoundry-io/open-speaker-eq/actions/workflows/deploy-pages.yml"><img src="https://github.com/devfoundry-io/open-speaker-eq/actions/workflows/deploy-pages.yml/badge.svg" alt="Deploy Pages" /></a>
     <a href="https://github.com/devfoundry-io/open-speaker-eq/actions/workflows/build-windows-installer.yml"><img src="https://github.com/devfoundry-io/open-speaker-eq/actions/workflows/build-windows-installer.yml/badge.svg" alt="Build Windows Installer" /></a>
     <a href="https://github.com/devfoundry-io/open-speaker-eq/actions/workflows/build-browser-extensions.yml"><img src="https://github.com/devfoundry-io/open-speaker-eq/actions/workflows/build-browser-extensions.yml/badge.svg" alt="Build Browser Extensions" /></a>
     <a href="https://github.com/devfoundry-io/open-speaker-eq/actions/workflows/build-android-apk.yml"><img src="https://github.com/devfoundry-io/open-speaker-eq/actions/workflows/build-android-apk.yml/badge.svg" alt="Build Android APK" /></a>
+    <a href="https://github.com/devfoundry-io/open-speaker-eq/actions/workflows/build-ios.yml"><img src="https://github.com/devfoundry-io/open-speaker-eq/actions/workflows/build-ios.yml/badge.svg" alt="Build iOS App" /></a>
     <a href="https://github.com/devfoundry-io/open-speaker-eq/actions/workflows/validate-data.yml"><img src="https://github.com/devfoundry-io/open-speaker-eq/actions/workflows/validate-data.yml/badge.svg" alt="Validate Data" /></a>
   </p>
   <p>
     <a href="LICENSE"><img src="https://img.shields.io/badge/C%C3%B3digo-MIT-blue.svg" alt="Licencia de código: MIT" /></a>
     <a href="data/speakers.json"><img src="https://img.shields.io/badge/Datos-CC%20BY%204.0-22C55E.svg" alt="Licencia de datos: CC BY 4.0" /></a>
     <img src="https://img.shields.io/badge/Versi%C3%B3n-2.1.0-38BDF8.svg" alt="Versión 2.1.0" />
-    <img src="https://img.shields.io/badge/Plataformas-Web%20PWA%20%7C%20Windows%2010%2F11%20Aut%C3%B3nomo%20%7C%20Navegadores%20%7C%20Android%209--17-38BDF8.svg" alt="Plataformas soportadas" />
+    <img src="https://img.shields.io/badge/Plataformas-Web%20PWA%20%7C%20Windows%20%7C%20Browser%20Extensions%20%7C%20Android%20%7C%20iOS%2FiPadOS-38BDF8.svg" alt="Plataformas soportadas" />
     <img src="https://img.shields.io/badge/Privacidad-100%25%20Local%20%C2%B7%20%240-0EA5E9.svg" alt="100% local y gratuito" />
   </p>
 </div>
@@ -33,12 +34,12 @@
 2. **Motor WASAPI Windows Endurecido y Procesamiento Real en Navegadores (Chrome, Edge, Firefox, Brave, Opera):**
    * Enrutamiento loopback/render sin dependencia de cable virtual externo: selecciona automáticamente el dispositivo predeterminado, aísla el volumen de las sesiones fuente sin dejar navegadores en silencio gracias a `session_isolator` + manejo de procesos multi-sesión, y garantiza que la ecualización sea **100 % audible** tanto en **Bocina A** como en **Salida Dual Sincronizada (Bocina A + B, retardo `0.0–400.0 ms`)**.
    * Negociación automática de frecuencia (`48000 Hz`/`44100 Hz`) y formato (`float32`/`int16`), salida limpia en `--check-audio-deps` sin falsos avisos de `emergency_unmute_all`, y restauración inmediata al cerrar o pausar.
-3. **Motor DSP *Zero-Allocation*, Analizador RTA FFT + *Peak Hold*, Detector de Resonancias y Filtros *Notch*:** Búferes preasignados en Windows, biquads RBJ de 2.º orden en cascada y hasta 4 filtros *Notch* (`-4.0 dB`, `Q=6.0`) sincronizados entre escritorio, Web PWA, extensión MV3 y Android.
-4. **Comparador `Slot A / Slot B / Original` Igualado en Volumen (`≡dB`), Matriz Estéreo L/R y Asistente Auditivo:** Downmix Mono `-3 dB` (`0.7071`), Balance L/R, Swap L↔R, Polaridad `180°`, **Posición Acústica (*Boundary Gain*)**, **Modo Noche**, **Mini-Consola Flotante (`Ctrl+Shift+M`)**, **Temporizador de Sueño (`15 / 30 / 60 min`)** e historial Deshacer/Rehacer (`Ctrl+Z` / `Ctrl+Y`).
+3. **Motor DSP *Zero-Allocation*, Analizador RTA FFT + *Peak Hold*, Detector de Resonancias y Filtros *Notch*:** Búferes preasignados en Windows, biquads RBJ de 2.º orden en cascada y hasta 4 filtros *Notch* (`-4.0 dB`, `Q=6.0`) sincronizados entre escritorio, Web PWA, extensión MV3, Android e iOS.
+4. **Comparador `Slot A / Slot B / Original` Igualado en Volumen (`≡dB`), Matriz Estéreo L/R y App Nativa iOS (*AVAudioEngine* + *Safari Web Extension*):** Downmix Mono `-3 dB` (`0.7071`), Balance L/R, Swap L↔R, Polaridad `180°`, **Posición Acústica (*Boundary Gain*)**, **Modo Noche**, **Temporizador de Sueño (`15 / 30 / 60 min`)**, **Reproductor Hi-Fi local en iOS** y **Extensión de Safari para iOS** (`SafariWebExtension`).
 
 ---
 
-## Ecosistema Multiplataforma (4 Pilares)
+## Ecosistema Multiplataforma (5 Pilares)
 
 | Plataforma | Carpeta | Enfoque principal | Capacidades clave v2.1 |
 | :--- | :--- | :--- | :--- |
@@ -46,6 +47,7 @@
 | **App Web (PWA)** | [`web-pwa/`](web-pwa/) | Uso inmediato en navegador (computadoras y teléfonos, incluso sin conexión) | Reproductor local (`MP3`, `WAV`, `FLAC`, `OGG`, `M4A`, `AAC`, `OPUS`) con cola *gapless* y `Media Session API`, modo **Bocinas \| Audífonos** con filtros por categoría, Fit & Seal, Crossfeed `<700 Hz`, Anti-Sibilancia, graves psicoacústicos (`AudioWorklet`), RTA FFT + *Peak Hold*, comparador `Slot A / Slot B / Original` (`≡dB`), *Notch*, Matriz L/R, importador AutoEQ/REW, *Sleep Timer*, Modo Ligero (`4 GB RAM`) y exportadores (Equalizer APO, EasyEffects, CamillaDSP). |
 | **Extensión Multi-Navegador** | [`browser-extension/`](browser-extension/) | Ecualización directa por pestaña (YouTube, Spotify Web, Twitch, Netflix) | Manifest V3 v2.1 para Chromium (`tabCapture` + *offscreen*) y Firefox/Gecko (`audioHook.js`) con exportación universal `EqCalc`, conmutador **Bocinas \| Audífonos** + 6 filtros de categoría, Fit & Seal, Crossfeed `<700 Hz`, Anti-Sibilancia (`4.5–10 kHz`), curva analítica en vivo, igualación `≡dB`, Posición Acústica, *Notch*, Matriz L/R y *Sleep Timer* global. |
 | **App Nativa Android** | [`android-app/`](android-app/) | Ecualización global del sistema en Android 9 a 17 (API 28–35) | Arquitectura Dual-Stage `DynamicsProcessing` (`PreEQ` 12 bandas desde `18 Hz` + `MBC` 3 bandas + `PostEQ` 10 bandas + Limitador `-1.5`/`-2.5 dBFS`), conmutador **Bocinas \| Audífonos** + 6 categorías + 6 presets de audífono, Fit & Seal, Crossfeed y sintonía Anti-Sibilancia en vivo, Posición Acústica, hasta 4 *Notch*, `≡dB`, historial `↶`/`↷`, *Sleep Timer*, auto-perfil Bluetooth, widgets `1×1` y `4×1` y respaldos `.json` v2.1. |
+| **App Nativa iOS / iPadOS** | [`ios-app/`](ios-app/) | Reproductor Hi-Fi local y Extensión de Safari en iPhone y iPad | Proyecto XcodeGen nativo en Swift 5.9 + SwiftUI, motor DSP con `AVAudioEngine`, `AVAudioUnitEQ` (10 bandas ISO + HPF + Notch + Sibilance Guard), limitador estricto `-0.8 dBFS` (`AVAudioUnitDynamicsProcessor`), reproductor local con controles de pantalla de bloqueo (`MPNowPlayingInfoCenter`), generador de pruebas acústicas (ruido rosa, blanco, senoidal de resonancia) y **Extensión de Safari para iOS** (`SafariWebExtension`) para ecualizar YouTube y web audio en vivo. |
 
 ---
 
@@ -126,7 +128,7 @@ Todas las plataformas comparten exactamente la misma matemática de filtros RBJ 
 
 ### Opción B — App Web PWA (Directa en navegador, sin instalar)
 1. Abre **[https://devfoundry-io.github.io/open-speaker-eq/](https://devfoundry-io.github.io/open-speaker-eq/)**.
-2. Selecciona **Bocinas** o **Audífonos**, arrastra archivos o carpetas de audio locales, alterna entre **Slot A / Slot B / Original** con **Igualar Sonoridad (`≡dB`)** y activa el **Analizador RTA** o los controles de **Posición / Fit & Seal / Crossfeed / Anti-Sibilancia / Notch / Matriz L/R**.
+2. Selecciona **Bocinas** o **Audífonos**, arrastra archivos o carpetas de audio locales, alterna entre **Slot A / Slot B / Original** con **Igualار Sonoridad (`≡dB`)** y activa el **Analizador RTA** o los controles de **Posición / Fit & Seal / Crossfeed / Anti-Sibilancia / Notch / Matriz L/R**.
 3. Instala la PWA desde la cabecera para uso 100 % sin conexión (*Service Worker* `openspeaker-eq-v11`).
 
 ### Opción C — Extensión Multi-Navegador (YouTube, Spotify Web, Twitch, Netflix)
@@ -136,6 +138,11 @@ Todas las plataformas comparten exactamente la misma matemática de filtros RBJ 
 ### Opción D — Android 9 a 17 (`.apk` nativo)
 1. Descarga **`open-speaker-eq-debug-apk`** desde **[Build Android APK](https://github.com/devfoundry-io/open-speaker-eq/actions/workflows/build-android-apk.yml)**.
 2. Instala el `.apk`, activa el **Servicio Global** y selecciona **Bocinas | Audífonos**, categorías de audífono, Fit & Seal, Crossfeed, Anti-Sibilancia, Posición Acústica, filtros Notch, `≡dB` y *Sleep Timer* o añade los **widgets `1×1` / `4×1`**.
+
+### Opción E — iPhone y iPad (App Nativa iOS + Extensión de Safari)
+1. Descarga **`OpenSpeaker-EQ-iOS-unsigned.ipa`** desde **[Build iOS App](https://github.com/devfoundry-io/open-speaker-eq/actions/workflows/build-ios.yml)** e instálala mediante **AltStore / SideStore / Sideloadly**, o abre la carpeta `ios-app/` en Xcode con un Apple ID gratuito y pulsa Play.
+2. Abre **Ajustes de iOS > Safari > Extensiones** y activa **OpenSpeaker EQ** para ecualizar YouTube y audio web en Safari en vivo.
+3. Usa la app nativa para reproducir música local Hi-Fi con ecualización en segundo plano y controles de pantalla de bloqueo.
 
 ---
 
@@ -162,8 +169,9 @@ open-speaker-eq/
 ├── desktop/windows/vincular-openspeaker-apo.bat
 ├── browser-extension/                         # MV3 v2.1 (background, offscreen, audioHook, popup, shared/eqCalculator.js, manifests)
 ├── android-app/                               # Kotlin XML MD3 v2.1 (EqCalculator, SpeakerEqEngine, AudioGlobalService, SessionManager, BackupManager, EqCurveView, MainActivity, Widgets)
+├── ios-app/                                   # Swift 5.9 SwiftUI v2.1 (XcodeGen project.yml, Core, Audio AVAudioEngine, UI, SafariExtension)
 ├── tests/                                     # Pruebas automatizadas Python (unittest) y TypeScript (node:test)
-└── .github/workflows/                         # validate-data, deploy-pages, build-windows-installer, build-browser-extensions, build-android-apk
+└── .github/workflows/                         # validate-data, deploy-pages, build-windows-installer, build-browser-extensions, build-android-apk, build-ios
 ```
 
 ### Scripts y Pruebas de Verificación Local

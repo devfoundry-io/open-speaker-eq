@@ -1,0 +1,58 @@
+name: OpenSpeakerEQ
+options:
+  bundleIdPrefix: io.devfoundry.openspeaker
+  deploymentTarget:
+    iOS: "16.0"
+  xcodeVersion: "15.0"
+  createIntermediateGroups: true
+
+settings:
+  base:
+    INFOPLIST_FILE: OpenSpeakerEQ/Info.plist
+    PRODUCT_BUNDLE_IDENTIFIER: io.devfoundry.openspeaker.eq
+    SWIFT_VERSION: "5.9"
+    TARGETED_DEVICE_FAMILY: "1,2"
+    ENABLE_USER_SCRIPT_SANDBOXING: NO
+
+targets:
+  OpenSpeakerEQ:
+    type: application
+    platform: iOS
+    sources:
+      - path: OpenSpeakerEQ
+    resources:
+      - path: OpenSpeakerEQ/Resources/speakers.json
+    settings:
+      base:
+        CODE_SIGN_STYLE: Automatic
+        DEVELOPMENT_TEAM: ""
+        CODE_SIGNING_ALLOWED: NO
+        CODE_SIGNING_REQUIRED: NO
+        CODE_SIGN_IDENTITY: ""
+    dependencies:
+      - target: OpenSpeakerSafariExtension
+
+  OpenSpeakerEQTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: OpenSpeakerEQTests
+    dependencies:
+      - target: OpenSpeakerEQ
+    settings:
+      base:
+        CODE_SIGNING_ALLOWED: NO
+        CODE_SIGNING_REQUIRED: NO
+        CODE_SIGN_IDENTITY: ""
+
+  OpenSpeakerSafariExtension:
+    type: app-extension.safari-web-extension
+    platform: iOS
+    sources:
+      - path: SafariExtension
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.devfoundry.openspeaker.eq.SafariExtension
+        CODE_SIGNING_ALLOWED: NO
+        CODE_SIGNING_REQUIRED: NO
+        CODE_SIGN_IDENTITY: ""

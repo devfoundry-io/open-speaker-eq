@@ -1,0 +1,32 @@
+{
+  "manifest_version": 3,
+  "name": "OpenSpeaker EQ for Safari",
+  "version": "2.1.0",
+  "description": "Ecualizador de audio en tiempo real para YouTube, SoundCloud y web audio en Safari iOS.",
+  "permissions": [
+    "activeTab",
+    "storage",
+    "scripting"
+  ],
+  "action": {
+    "default_popup": "popup/popup.html"
+  },
+  "background": {
+    "scripts": [
+      "shared/eqCalculator.js",
+      "background.js"
+    ]
+  },
+  "content_scripts": [
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "js": ["shared/eqCalculator.js", "content/audioHook.js"],
+      "run_at": "document_start"
+    }
+  ],
+  "browser_specific_settings": {
+    "safari": {
+      "strict_min_version": "16.0"
+    }
+  }
+}

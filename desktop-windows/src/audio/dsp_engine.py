@@ -135,6 +135,24 @@ __all__ = [
 ]
 
 
+def _stereo_rms_zero_alloc(arr: Any) -> float:
+    """Calcula el valor RMS estéreo sin asignar arreglos temporales en el hilo de audio."""
+    if np is None or arr is None or arr.size == 0:
+        return 0.0
+    if arr.ndim == 2:
+        sq_sum = float(np.einsum("ij,ij->", arr, arr, dtype=np.float64))
+    else:
+        flat = arr.ravel()
+        sq_sum = float(np.einsum("i,i->", flat, flat, dtype=np.float64))
+    return math.sqrt(max(0.0, sq_sum / float(arr.size)))
+
+
+def _rms_to_dbfs(rms_linear: float, floor_db: float = -96.0) -> float:
+    """Convierte RMS lineal a dBFS con piso configurable (por defecto -96.0 dBFS)."""
+    min_lin = 10.0 ** (floor_db / 20.0)
+    return max(floor_db, 20.0 * math.log10(max(min_lin, float(rms_linear))))
+
+
 def _bytes_to_stereo_float32(raw_bytes: bytes, channels: int, is_float32: bool) -> Any:
     """Convierte audio PCM (float32 o int16) de N canales a matriz estéreo contigua (N, 2) float32."""
     if np is None or not raw_bytes:
@@ -778,6 +796,13 @@ class BiquadBlockProcessor:
     def get_eq_verification_metrics(self) -> tuple[float, float, bool]:
         return self._last_eq_delta_db, self._last_eq_rms_delta_db, self._eq_processing_verified
 
+    def process(self, block: Any) -> Any:
+        """Procesa un bloque estéreo por la cadena Biquad activa (NumPy o respaldo Python)."""
+        if np is not None and not isinstance(block, (list, tuple)):
+            out, _, _, _ = self.process_block_numpy(block)
+            return out
+        return self.process_block_python(block)
+
     def update_chain(self, chain_data: dict[str, Any], bypassed: bool = False) -> None:
         raw_biquads = chain_data.get("biquads")
         stages_raw = raw_biquads if raw_biquads is not None else (chain_data.get("stages") or [])
@@ -960,7 +985,7 @@ class BiquadBlockProcessor:
             if abs(extra_gain - 1.0) > 1e-4:
                 out_view *= extra_gain
             peak = float(np.max(np.abs(out_view)))
-            rms = float(np.sqrt(np.mean(out_view * out_view)))
+            rms = _stereo_rms_zero_alloc(out_view)
             self._last_headroom_db = round(max(0.0, -20.0 * math.log10(max(1e-5, peak))), 1)
             self._last_limiter_reduction_db = 0.0
             self._last_eq_delta_db = 0.0
@@ -1057,15 +1082,15 @@ class BiquadBlockProcessor:
         np.clip(work, -0.999, 0.999, out=work)
         np.copyto(out_view, work)
         peak = float(np.max(np.abs(out_view)))
-        rms = float(np.sqrt(np.mean(out_view * out_view)))
+        rms = _stereo_rms_zero_alloc(out_view)
         self._last_headroom_db = round(max(0.0, -20.0 * math.log10(max(1e-5, peak))), 1)
         self._last_limiter_reduction_db = round(reduction_db, 2)
 
-        in_rms = float(np.sqrt(np.mean(frames_stereo * frames_stereo)))
+        in_rms = _stereo_rms_zero_alloc(frames_stereo)
         if in_rms > 1e-5:
             diff_view = self._diff_buf[:total_frames]
             np.subtract(out_view, frames_stereo, out=diff_view, casting="unsafe")
-            diff_rms = float(np.sqrt(np.mean(diff_view * diff_view)))
+            diff_rms = _stereo_rms_zero_alloc(diff_view)
             waveform_delta_db = round(20.0 * math.log10(1.0 + diff_rms / in_rms), 2)
             rms_delta_db = round(abs(20.0 * math.log10(max(1e-6, rms) / in_rms)), 2)
             self._last_eq_delta_db = max(waveform_delta_db, rms_delta_db)
@@ -1208,12 +1233,14 @@ class NativeDspEngine:
         self.block_frames = int(block_frames)
         self.on_status_change = on_status_change
         self.processor = BiquadBlockProcessor(DEFAULT_SAMPLE_RATE_HZ, max_block_frames=max(4096, self.block_frames * 4))
+        self.dsp_processor = self.processor
         self.processor_b = BiquadBlockProcessor(DEFAULT_SAMPLE_RATE_HZ, max_block_frames=max(4096, self.block_frames * 4))
         self.isolator = SessionIsolator()
         self.dual_sync_store = DualSyncProfileStore()
 
         self._ctrl_lock = threading.RLock()
         self._telemetry_lock = threading.Lock()
+        self._dsp_cfg_lock = threading.Lock()
         self._carry_lock = threading.Lock()
         self._carry_b_lock = threading.Lock()
         self._test_lock = threading.Lock()
@@ -1229,6 +1256,7 @@ class NativeDspEngine:
         self._audio_mode: str = "smart_global"
         self._output_device_name: str = ""
         self._input_device_name: str = ""
+        self._device_class: str = "speaker"
         self._bypassed: bool = False
 
         self._dsp_revision: int = 0
@@ -1333,10 +1361,14 @@ class NativeDspEngine:
         self._active_capture_label: str = ""
         self._peak_level: float = 0.0
         self._rms_db: float = -60.0
+        self._out_rms_db: float = -96.0
         self._last_rms_linear: float = 0.0
-        self._in_rms_db: float = -60.0
+        self._in_rms_db: float = -96.0
         self._last_in_rms_linear: float = 0.0
         self._last_in_audio_ts: float = 0.0
+        self._last_input_cb_ts: float = 0.0
+        self._first_silent_in_ts: float = 0.0
+        self._stream_started_ts: float = 0.0
         self._limiter_engaged: bool = False
         self._last_audio_ts: float = 0.0
         self._frames_captured: int = 0
@@ -1346,6 +1378,7 @@ class NativeDspEngine:
         self._same_endpoint_conflict: bool = False
         self._route_conflict: bool = False
         self._is_testing_speaker: bool = False
+        self._active_test_proc: BiquadBlockProcessor | None = None
         self._startup_probe_delta_db: float = 0.0
         self._browser_diagnostics: dict[str, Any] = diagnose_browser_routing("", "", sessions=[])
 
@@ -1376,40 +1409,41 @@ class NativeDspEngine:
         sibilance_guard_enabled: bool | None = None,
         sibilance_guard_hz: float | None = None,
     ) -> None:
-        was_bypassed = self._bypassed
-        self._last_dsp = dsp
-        self._bypassed = bool(bypassed)
-        self._last_hpf_enabled = bool(hpf_enabled)
-        self._last_limiter_enabled = bool(limiter_enabled)
-        self._last_bass_db = float(bass_db)
-        self._last_treble_db = float(treble_db)
-        self._last_fit_mode = fit_mode
-        self._last_crossfeed_enabled = crossfeed_enabled
-        self._last_crossfeed_strength = crossfeed_strength
-        self._last_sibilance_guard_enabled = sibilance_guard_enabled
-        self._last_sibilance_guard_hz = sibilance_guard_hz
-        self._dsp_revision += 1
+        with self._dsp_cfg_lock:
+            was_bypassed = self._bypassed
+            self._last_dsp = dsp
+            self._bypassed = bool(bypassed)
+            self._last_hpf_enabled = bool(hpf_enabled)
+            self._last_limiter_enabled = bool(limiter_enabled)
+            self._last_bass_db = float(bass_db)
+            self._last_treble_db = float(treble_db)
+            self._last_fit_mode = fit_mode
+            self._last_crossfeed_enabled = crossfeed_enabled
+            self._last_crossfeed_strength = crossfeed_strength
+            self._last_sibilance_guard_enabled = sibilance_guard_enabled
+            self._last_sibilance_guard_hz = sibilance_guard_hz
+            self._dsp_revision += 1
 
-        active_fs = float(self._out_sr or DEFAULT_SAMPLE_RATE_HZ)
-        self.processor.sample_rate_hz = active_fs
-        chain = build_biquad_chain(
-            dsp=dsp,
-            fs=active_fs,
-            hpf_enabled=self._last_hpf_enabled,
-            limiter_enabled=self._last_limiter_enabled,
-            bass_db=self._last_bass_db,
-            treble_db=self._last_treble_db,
-            fit_mode=fit_mode,
-            crossfeed_enabled=crossfeed_enabled,
-            crossfeed_strength=crossfeed_strength,
-            sibilance_guard_enabled=sibilance_guard_enabled,
-            sibilance_guard_hz=sibilance_guard_hz,
-        )
-        self.processor.update_chain(chain, bypassed=self._bypassed)
+            active_fs = float(self._out_sr or DEFAULT_SAMPLE_RATE_HZ)
+            self.processor.sample_rate_hz = active_fs
+            chain = build_biquad_chain(
+                dsp=dsp,
+                fs=active_fs,
+                hpf_enabled=self._last_hpf_enabled,
+                limiter_enabled=self._last_limiter_enabled,
+                bass_db=self._last_bass_db,
+                treble_db=self._last_treble_db,
+                fit_mode=fit_mode,
+                crossfeed_enabled=crossfeed_enabled,
+                crossfeed_strength=crossfeed_strength,
+                sibilance_guard_enabled=sibilance_guard_enabled,
+                sibilance_guard_hz=sibilance_guard_hz,
+            )
+            self.processor.update_chain(chain, bypassed=self._bypassed)
 
-        if not self._dual_independent_eq:
-            self.processor_b.sample_rate_hz = active_fs
-            self.processor_b.update_chain(chain, bypassed=self._bypassed)
+            if not self._dual_independent_eq:
+                self.processor_b.sample_rate_hz = active_fs
+                self.processor_b.update_chain(chain, bypassed=self._bypassed)
 
         if self.is_running and not self._same_endpoint_conflict and not self._route_conflict:
             if self._bypassed and not was_bypassed:
@@ -1451,17 +1485,25 @@ class NativeDspEngine:
         audio_mode: str = "smart_global",
         output_device_name: str = "",
         input_device_name: str = "",
+        device_class: str | None = None,
         restart_if_running: bool = True,
     ) -> None:
         normalized_mode = "device_bridge" if audio_mode == "device_bridge" else "smart_global"
+        norm_cls = (
+            "headphone"
+            if device_class == "headphone"
+            else ("speaker" if device_class is not None else self._device_class)
+        )
         changed = (
             normalized_mode != self._audio_mode
             or output_device_name != self._output_device_name
             or input_device_name != self._input_device_name
+            or norm_cls != self._device_class
         )
         self._audio_mode = normalized_mode
         self._output_device_name = output_device_name
         self._input_device_name = input_device_name
+        self._device_class = norm_cls
 
         if changed and restart_if_running and (
             self.is_running or self._state in ("error", "same_endpoint", "route_conflict")
@@ -1772,7 +1814,25 @@ class NativeDspEngine:
         return self.start()
 
     def _compute_origin_has_signal(self, now: float) -> bool:
-        return (now - self._last_in_audio_ts) < 0.75 and self._in_rms_db > -59.5
+        return (now - self._last_in_audio_ts) < 0.75 and self._in_rms_db > -60.0
+
+    def _compute_silent_input_seconds(self, now: float) -> float:
+        if (
+            self._same_endpoint_conflict
+            or self._route_conflict
+            or self._is_testing_speaker
+            or self._tone_active
+            or self._state in ("stopped", "error", "same_endpoint", "route_conflict")
+        ):
+            return 0.0
+        if self._compute_origin_has_signal(now):
+            return 0.0
+        ref_ts = max(self._stream_started_ts, self._last_in_audio_ts)
+        if ref_ts <= 0.0:
+            ref_ts = self._first_silent_in_ts
+        if ref_ts <= 0.0:
+            return 0.0
+        return max(0.0, now - ref_ts)
 
     def refresh_browser_diagnostics(self) -> dict[str, Any]:
         """Inspecciona sesiones de navegadores/apps en Windows (COM seguro + caché sin abrir PyAudio)."""
@@ -1855,7 +1915,9 @@ class NativeDspEngine:
 
     def _browser_monitor_loop(self) -> None:
         with com_thread_scope():
-            while not self._browser_stop_event.wait(4.5):
+            first_wait = 0.8
+            while not self._browser_stop_event.wait(first_wait):
+                first_wait = 1.5
                 if self._stop_event.is_set():
                     break
                 if not self._ui_visible or self._is_testing_speaker or self._tone_active:
@@ -1882,10 +1944,14 @@ class NativeDspEngine:
         with self._telemetry_lock:
             self._peak_level = 0.0
             self._rms_db = -60.0
+            self._out_rms_db = -96.0
             self._last_rms_linear = 0.0
-            self._in_rms_db = -60.0
+            self._in_rms_db = -96.0
             self._last_in_rms_linear = 0.0
             self._last_in_audio_ts = 0.0
+            self._last_input_cb_ts = 0.0
+            self._first_silent_in_ts = 0.0
+            self._stream_started_ts = 0.0
             self._limiter_engaged = False
             self._last_audio_ts = 0.0
             self._frames_captured = 0
@@ -1899,12 +1965,21 @@ class NativeDspEngine:
 
     def get_telemetry(self) -> dict[str, Any]:
         now = time.monotonic()
-        headroom_db, lim_red_db = self.processor.get_headroom_metrics()
-        eq_delta_db, eq_rms_delta_db, eq_verified = self.processor.get_eq_verification_metrics()
+        active_proc = self._active_test_proc or self.dsp_processor
+        headroom_db, lim_red_db = active_proc.get_headroom_metrics()
+        eq_delta_db, eq_rms_delta_db, eq_verified = active_proc.get_eq_verification_metrics()
         buf_latency_ms = self._out_a_fifo.get_latency_ms()
         with self._telemetry_lock:
             has_signal = (now - self._last_audio_ts) < 0.75 and self._last_rms_linear > 1e-5
             origin_has_signal = self._compute_origin_has_signal(now)
+            silent_input_seconds = self._compute_silent_input_seconds(now)
+            cb_fresh = self._last_input_cb_ts > 0.0 and (now - self._last_input_cb_ts) < 1.0
+            live_in_rms_db = round(self._in_rms_db, 2) if cb_fresh else -96.0
+            live_out_rms_db = (
+                round(self._out_rms_db, 2)
+                if (cb_fresh or (now - self._last_audio_ts) < 1.0)
+                else -96.0
+            )
             sleep_rem = max(0.0, self._sleep_end_ts - now) if self._sleep_end_ts > 0.0 else 0.0
             return {
                 "state": self._state,
@@ -1918,10 +1993,15 @@ class NativeDspEngine:
                 "output_name": self._active_output_label,
                 "capture_name": self._active_capture_label,
                 "audio_mode": self._audio_mode,
+                "device_class": self._device_class,
                 "peak_level": self._peak_level if has_signal else 0.0,
-                "rms_db": self._rms_db if has_signal else -60.0,
-                "in_rms_db": self._in_rms_db if origin_has_signal else -60.0,
+                "rms_db": max(-60.0, self._rms_db) if has_signal else -60.0,
+                "input_rms_db": live_in_rms_db,
+                "output_rms_db": live_out_rms_db,
+                "in_rms_db": live_in_rms_db if origin_has_signal else -60.0,
                 "origin_has_signal": origin_has_signal,
+                "input_signal_active": origin_has_signal,
+                "silent_input_seconds": round(silent_input_seconds, 2),
                 "buffer_latency_ms": buf_latency_ms,
                 "headroom_db": headroom_db if has_signal else 24.0,
                 "limiter_reduction_db": lim_red_db if has_signal else 0.0,
@@ -1982,6 +2062,7 @@ class NativeDspEngine:
             preferred_output=out_dev,
             secondary_output=out_b_dev,
             avoid_collision=True,
+            prefer_virtual_cable=(self._device_class == "headphone"),
         )
         return in_dev, out_dev
 
@@ -2028,24 +2109,29 @@ class NativeDspEngine:
             else:
                 stereo = stereo_raw
 
-            in_rms = float(np.sqrt(np.mean(stereo * stereo)))
-            in_rms_db = max(-60.0, 20.0 * math.log10(max(1e-4, in_rms)))
+            in_rms = _stereo_rms_zero_alloc(stereo)
+            in_rms_db = _rms_to_dbfs(in_rms, floor_db=-96.0)
 
-            proc_a, peak, rms, lim_hit = self.processor.process_block_numpy(stereo)
+            proc_a, peak, rms, lim_hit = self.dsp_processor.process_block_numpy(stereo)
 
             # Alimentar el buffer circular del RTA sin calcular FFT aquí (a out_sr)
             self._push_rta_mono(proc_a)
 
-            rms_db = max(-60.0, 20.0 * math.log10(max(1e-4, rms)))
+            out_rms_db = _rms_to_dbfs(rms, floor_db=-96.0)
             now = time.monotonic()
             with self._telemetry_lock:
                 self._frames_captured += n_frames
+                self._last_input_cb_ts = now
                 self._in_rms_db = in_rms_db
                 self._last_in_rms_linear = in_rms
-                if in_rms_db > -59.5:
+                if in_rms_db > -60.0:
                     self._last_in_audio_ts = now
+                    self._first_silent_in_ts = 0.0
+                elif self._first_silent_in_ts <= 0.0:
+                    self._first_silent_in_ts = now
                 self._peak_level = 0.45 * self._peak_level + 0.55 * peak
-                self._rms_db = rms_db
+                self._rms_db = max(-60.0, out_rms_db)
+                self._out_rms_db = out_rms_db
                 self._last_rms_linear = rms
                 self._limiter_engaged = lim_hit
                 if rms > 1e-5:
@@ -2391,23 +2477,36 @@ class NativeDspEngine:
                         f"Remuestreo previo al DSP activo ({rs_kind}): {actual_in_sr} Hz -> {actual_out_sr} Hz (DSP a {actual_out_sr} Hz)",
                         "INFO",
                     )
-                if self._last_dsp is not None:
+                with self._dsp_cfg_lock:
+                    last_dsp_ref = self._last_dsp
+                    bypass_ref = self._bypassed
+                    hpf_ref = self._last_hpf_enabled
+                    lim_ref = self._last_limiter_enabled
+                    bass_ref = self._last_bass_db
+                    treble_ref = self._last_treble_db
+                    fit_ref = self._last_fit_mode
+                    cf_en_ref = self._last_crossfeed_enabled
+                    cf_str_ref = self._last_crossfeed_strength
+                    sib_en_ref = self._last_sibilance_guard_enabled
+                    sib_hz_ref = self._last_sibilance_guard_hz
+
+                if last_dsp_ref is not None:
                     chain = build_biquad_chain(
-                        dsp=self._last_dsp,
+                        dsp=last_dsp_ref,
                         fs=float(actual_out_sr),
-                        hpf_enabled=self._last_hpf_enabled,
-                        limiter_enabled=self._last_limiter_enabled,
-                        bass_db=self._last_bass_db,
-                        treble_db=self._last_treble_db,
-                        fit_mode=self._last_fit_mode,
-                        crossfeed_enabled=self._last_crossfeed_enabled,
-                        crossfeed_strength=self._last_crossfeed_strength,
-                        sibilance_guard_enabled=self._last_sibilance_guard_enabled,
-                        sibilance_guard_hz=self._last_sibilance_guard_hz,
+                        hpf_enabled=hpf_ref,
+                        limiter_enabled=lim_ref,
+                        bass_db=bass_ref,
+                        treble_db=treble_ref,
+                        fit_mode=fit_ref,
+                        crossfeed_enabled=cf_en_ref,
+                        crossfeed_strength=cf_str_ref,
+                        sibilance_guard_enabled=sib_en_ref,
+                        sibilance_guard_hz=sib_hz_ref,
                     )
-                    self.processor.update_chain(chain, bypassed=self._bypassed)
+                    self.processor.update_chain(chain, bypassed=bypass_ref)
                     if not self._dual_independent_eq:
-                        self.processor_b.update_chain(chain, bypassed=self._bypassed)
+                        self.processor_b.update_chain(chain, bypassed=bypass_ref)
 
                     if np is not None:
                         probe_proc = BiquadBlockProcessor(sample_rate_hz=float(actual_out_sr), max_block_frames=1024)
@@ -2452,6 +2551,9 @@ class NativeDspEngine:
                         out_b_stream.start_stream()
                     if hasattr(in_stream, "start_stream"):
                         in_stream.start_stream()
+
+                with self._telemetry_lock:
+                    self._stream_started_ts = time.monotonic()
 
                 if self._bypassed:
                     self._set_status("bypass", "BYPASS A/B (Sonido original sin EQ)")
@@ -2551,6 +2653,8 @@ class NativeDspEngine:
                             log_audio(f"Error cerrando PyAudioWPatch: {exc}", "WARN")
                     if pa_marked_active:
                         mark_portaudio_stream_inactive()
+                with self._telemetry_lock:
+                    self._stream_started_ts = 0.0
 
                 if self._sleep_stopped_by_timer:
                     pending_sleep_cb = self._sleep_completed_pending
@@ -2567,6 +2671,83 @@ class NativeDspEngine:
                                 pending_sleep_cb()
                             except Exception as exc:
                                 log_audio(f"Error en callback on_complete de Sleep Timer: {exc}", "ERROR", exc_info=True)
+
+    # ------------------------------------------------------------------
+    # Sincronización viva para Tono de Resonancia y Prueba de Ruido Rosa
+    # ------------------------------------------------------------------
+    def _current_dsp_signature(self) -> tuple[Any, ...]:
+        main_snap = self.processor._snapshot
+        with self._dsp_cfg_lock:
+            return (
+                self._dsp_revision,
+                self._bypassed,
+                self._last_hpf_enabled,
+                self._last_limiter_enabled,
+                self._last_bass_db,
+                self._last_treble_db,
+                self._last_fit_mode,
+                self._last_crossfeed_enabled,
+                self._last_crossfeed_strength,
+                self._last_sibilance_guard_enabled,
+                self._last_sibilance_guard_hz,
+                round(main_snap.loudness_trim_linear, 5),
+                round(main_snap.sleep_gain_linear, 5),
+            )
+
+    def _sync_aux_processor(self, proc: BiquadBlockProcessor, sample_rate_hz: float) -> tuple[Any, ...]:
+        main_snap = self.processor._snapshot
+        with self._dsp_cfg_lock:
+            rev_val = self._dsp_revision
+            dsp_ref = self._last_dsp
+            bypassed_val = self._bypassed
+            hpf_val = self._last_hpf_enabled
+            lim_val = self._last_limiter_enabled
+            bass_val = self._last_bass_db
+            treble_val = self._last_treble_db
+            fit_val = self._last_fit_mode
+            cf_en_val = self._last_crossfeed_enabled
+            cf_str_val = self._last_crossfeed_strength
+            sib_en_val = self._last_sibilance_guard_enabled
+            sib_hz_val = self._last_sibilance_guard_hz
+
+        target_dsp = dsp_ref if dsp_ref is not None else {
+            "final_gains": [0.0] * 10,
+            "pre_gain_db": 0.0,
+            "hpf_hz": 80,
+            "limiter": {"enabled": True, "threshold_db": -1.0},
+        }
+        proc.sample_rate_hz = float(sample_rate_hz)
+        chain = build_biquad_chain(
+            dsp=target_dsp,
+            fs=float(sample_rate_hz),
+            hpf_enabled=hpf_val,
+            limiter_enabled=lim_val,
+            bass_db=bass_val,
+            treble_db=treble_val,
+            fit_mode=fit_val,
+            crossfeed_enabled=cf_en_val,
+            crossfeed_strength=cf_str_val,
+            sibilance_guard_enabled=sib_en_val,
+            sibilance_guard_hz=sib_hz_val,
+        )
+        proc.update_chain(chain, bypassed=bypassed_val)
+        proc.set_loudness_trim_linear(main_snap.loudness_trim_linear)
+        proc.set_sleep_gain_linear(main_snap.sleep_gain_linear)
+        return (
+            rev_val,
+            bypassed_val,
+            hpf_val,
+            lim_val,
+            bass_val,
+            treble_val,
+            fit_val,
+            cf_en_val,
+            cf_str_val,
+            sib_en_val,
+            sib_hz_val,
+            round(main_snap.loudness_trim_linear, 5),
+            round(main_snap.sleep_gain_linear, 5),
+        )
 
     # ------------------------------------------------------------------
     # Generador de Tono Senoidal Continuo (Buscador de Resonancias)
@@ -2621,54 +2802,14 @@ class NativeDspEngine:
                             self._out_is_float32 = is_f32
                             self._active_output_label = out_dev.name
 
-                    tone_proc = BiquadBlockProcessor(sample_rate_hz=float(actual_sr))
-
-                    def _sync_tone_chain() -> tuple[Any, ...]:
-                        rev_val = self._dsp_revision
-                        dsp_ref = self._last_dsp
-                        bypassed_val = self._bypassed
-                        hpf_val = self._last_hpf_enabled
-                        lim_val = self._last_limiter_enabled
-                        bass_val = self._last_bass_db
-                        treble_val = self._last_treble_db
-                        fit_val = self._last_fit_mode
-                        cf_en_val = self._last_crossfeed_enabled
-                        cf_str_val = self._last_crossfeed_strength
-                        sib_en_val = self._last_sibilance_guard_enabled
-                        sib_hz_val = self._last_sibilance_guard_hz
-                        if dsp_ref is not None:
-                            chain = build_biquad_chain(
-                                dsp=dsp_ref,
-                                fs=float(actual_sr),
-                                hpf_enabled=hpf_val,
-                                limiter_enabled=lim_val,
-                                bass_db=bass_val,
-                                treble_db=treble_val,
-                                fit_mode=fit_val,
-                                crossfeed_enabled=cf_en_val,
-                                crossfeed_strength=cf_str_val,
-                                sibilance_guard_enabled=sib_en_val,
-                                sibilance_guard_hz=sib_hz_val,
-                            )
-                            tone_proc.update_chain(chain, bypassed=bypassed_val)
-                        else:
-                            tone_proc.set_bypassed(bypassed_val)
-                        return (
-                            rev_val,
-                            bypassed_val,
-                            hpf_val,
-                            lim_val,
-                            bass_val,
-                            treble_val,
-                            fit_val,
-                            cf_en_val,
-                            cf_str_val,
-                            sib_en_val,
-                            sib_hz_val,
-                        )
-
-                    last_cfg_sig = _sync_tone_chain()
+                    tone_proc = BiquadBlockProcessor(
+                        sample_rate_hz=float(actual_sr),
+                        max_block_frames=max(4096, self.block_frames * 2),
+                    )
+                    last_cfg_sig = self._sync_aux_processor(tone_proc, float(actual_sr))
                     tone_proc.reset_states()
+                    with self._telemetry_lock:
+                        self._active_test_proc = tone_proc
 
                     phase = 0.0
                     amp = 10.0 ** (self._tone_level_dbfs / 20.0)
@@ -2676,21 +2817,9 @@ class NativeDspEngine:
                     stereo_buf = np.zeros((self.block_frames, 2), dtype=np.float32)
 
                     while not self._tone_stop_event.is_set():
-                        current_sig = (
-                            self._dsp_revision,
-                            self._bypassed,
-                            self._last_hpf_enabled,
-                            self._last_limiter_enabled,
-                            self._last_bass_db,
-                            self._last_treble_db,
-                            self._last_fit_mode,
-                            self._last_crossfeed_enabled,
-                            self._last_crossfeed_strength,
-                            self._last_sibilance_guard_enabled,
-                            self._last_sibilance_guard_hz,
-                        )
+                        current_sig = self._current_dsp_signature()
                         if current_sig != last_cfg_sig:
-                            last_cfg_sig = _sync_tone_chain()
+                            last_cfg_sig = self._sync_aux_processor(tone_proc, float(actual_sr))
 
                         freq = clamp(self._tone_freq_hz, 40.0, min(6000.0, actual_sr * 0.42))
                         step = (2.0 * math.pi * freq) / float(actual_sr)
@@ -2704,15 +2833,20 @@ class NativeDspEngine:
                         out_bytes = _stereo_float32_to_output_bytes(processed, actual_ch, is_f32)
                         if out_bytes:
                             stream.write(out_bytes)
+                        out_db = _rms_to_dbfs(rms, floor_db=-96.0)
                         with self._telemetry_lock:
                             self._peak_level = 0.45 * self._peak_level + 0.55 * peak
-                            self._rms_db = max(-60.0, 20.0 * math.log10(max(1e-4, rms)))
+                            self._rms_db = max(-60.0, out_db)
+                            self._out_rms_db = out_db
                             self._last_rms_linear = rms
                             self._limiter_engaged = lim_hit
                             self._last_audio_ts = time.monotonic()
                 except Exception as exc:
                     log_audio(f"Error en generador de tono de resonancia: {exc}", "ERROR", exc_info=True)
                 finally:
+                    with self._telemetry_lock:
+                        if self._active_test_proc is not None:
+                            self._active_test_proc = None
                     with PORTAUDIO_LOCK:
                         if stream is not None:
                             try:
@@ -2730,6 +2864,8 @@ class NativeDspEngine:
                                 log_audio(f"Error cerrando PyAudio de tono: {exc}", "WARN")
                         if pa_marked_active:
                             mark_portaudio_stream_inactive()
+                    self._out_a_fifo.clear()
+                    self.dsp_processor.reset_states()
                     with self._telemetry_lock:
                         self._tone_active = False
 
@@ -2848,54 +2984,14 @@ class NativeDspEngine:
                             self._active_output_label = out_dev.name
 
                     total_frames = max(1024, int(round(duration_sec * actual_out_sr)))
-                    test_proc = BiquadBlockProcessor(sample_rate_hz=float(actual_out_sr))
-
-                    def _sync_test_chain() -> tuple[Any, ...]:
-                        rev_val = self._dsp_revision
-                        dsp_ref = self._last_dsp
-                        bypassed_val = self._bypassed
-                        hpf_val = self._last_hpf_enabled
-                        lim_val = self._last_limiter_enabled
-                        bass_val = self._last_bass_db
-                        treble_val = self._last_treble_db
-                        fit_val = self._last_fit_mode
-                        cf_en_val = self._last_crossfeed_enabled
-                        cf_str_val = self._last_crossfeed_strength
-                        sib_en_val = self._last_sibilance_guard_enabled
-                        sib_hz_val = self._last_sibilance_guard_hz
-                        if dsp_ref is not None:
-                            chain = build_biquad_chain(
-                                dsp=dsp_ref,
-                                fs=float(actual_out_sr),
-                                hpf_enabled=hpf_val,
-                                limiter_enabled=lim_val,
-                                bass_db=bass_val,
-                                treble_db=treble_val,
-                                fit_mode=fit_val,
-                                crossfeed_enabled=cf_en_val,
-                                crossfeed_strength=cf_str_val,
-                                sibilance_guard_enabled=sib_en_val,
-                                sibilance_guard_hz=sib_hz_val,
-                            )
-                            test_proc.update_chain(chain, bypassed=bypassed_val)
-                        else:
-                            test_proc.set_bypassed(bypassed_val)
-                        return (
-                            rev_val,
-                            bypassed_val,
-                            hpf_val,
-                            lim_val,
-                            bass_val,
-                            treble_val,
-                            fit_val,
-                            cf_en_val,
-                            cf_str_val,
-                            sib_en_val,
-                            sib_hz_val,
-                        )
-
-                    last_cfg_sig = _sync_test_chain()
+                    test_proc = BiquadBlockProcessor(
+                        sample_rate_hz=float(actual_out_sr),
+                        max_block_frames=max(4096, self.block_frames * 2),
+                    )
+                    last_cfg_sig = self._sync_aux_processor(test_proc, float(actual_out_sr))
                     test_proc.reset_states()
+                    with self._telemetry_lock:
+                        self._active_test_proc = test_proc
 
                     noise_stereo = _generate_pink_noise_stereo(
                         total_frames,
@@ -2906,21 +3002,9 @@ class NativeDspEngine:
 
                     idx = 0
                     while idx < total_frames and not self._closing_or_stopped():
-                        current_sig = (
-                            self._dsp_revision,
-                            self._bypassed,
-                            self._last_hpf_enabled,
-                            self._last_limiter_enabled,
-                            self._last_bass_db,
-                            self._last_treble_db,
-                            self._last_fit_mode,
-                            self._last_crossfeed_enabled,
-                            self._last_crossfeed_strength,
-                            self._last_sibilance_guard_enabled,
-                            self._last_sibilance_guard_hz,
-                        )
+                        current_sig = self._current_dsp_signature()
                         if current_sig != last_cfg_sig:
-                            last_cfg_sig = _sync_test_chain()
+                            last_cfg_sig = self._sync_aux_processor(test_proc, float(actual_out_sr))
 
                         end = min(total_frames, idx + self.block_frames)
                         block = noise_stereo[idx:end, :]
@@ -2932,9 +3016,11 @@ class NativeDspEngine:
                         if out_bytes:
                             stream.write(out_bytes)
 
+                        out_db = _rms_to_dbfs(rms, floor_db=-96.0)
                         with self._telemetry_lock:
                             self._peak_level = 0.45 * self._peak_level + 0.55 * peak
-                            self._rms_db = max(-60.0, 20.0 * math.log10(max(1e-4, rms)))
+                            self._rms_db = max(-60.0, out_db)
+                            self._out_rms_db = out_db
                             self._last_rms_linear = rms
                             self._limiter_engaged = lim_hit
                             self._last_audio_ts = time.monotonic()
@@ -2956,6 +3042,9 @@ class NativeDspEngine:
                         self._last_error_details = f"{exc}\n{tb}"
                     log_audio(f"{result_msg}\n{tb}", "ERROR")
                 finally:
+                    with self._telemetry_lock:
+                        if self._active_test_proc is not None:
+                            self._active_test_proc = None
                     with PORTAUDIO_LOCK:
                         if stream is not None:
                             try:
@@ -2973,6 +3062,8 @@ class NativeDspEngine:
                                 log_audio(f"Error cerrando PyAudio en prueba: {exc}", "WARN")
                         if pa_marked_active:
                             mark_portaudio_stream_inactive()
+                    self._out_a_fifo.clear()
+                    self.dsp_processor.reset_states()
                     with self._telemetry_lock:
                         self._is_testing_speaker = False
                     self._test_lock.release()

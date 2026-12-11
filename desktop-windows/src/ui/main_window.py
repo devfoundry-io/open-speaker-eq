@@ -45,18 +45,24 @@ except ImportError:  # pragma: no cover - entorno CLI headless sin python3-tk
 from audio.device_manager import (
     AudioDeviceInfo,
     DeviceProfileStore,
+    assess_headphone_bridge_routing,
     com_thread_scope,
     compute_device_signature,
+    find_preferred_virtual_capture_device,
+    get_mixer_target_name,
     is_autostart_enabled,
     is_likely_headphone_device,
+    is_virtual_audio_cable,
     list_input_devices,
     list_output_devices,
     log_audio,
+    open_vb_cable_download,
     open_windows_app_volume_settings,
     refresh_wasapi_device_cache,
     resolve_output_device,
     resolve_secondary_output_device,
     set_autostart_with_windows,
+    strip_loopback_suffix,
     validate_dual_device_routing,
 )
 from audio.dsp_engine import NativeDspEngine, get_audio_engine_log_path
@@ -195,6 +201,7 @@ class OpenSpeakerDesktopApp:
         self._input_devices: list[AudioDeviceInfo] = []
         self._last_device_sig: tuple[tuple[str, bool, int, bool], ...] = ()
         self._device_scan_inflight = False
+        self._manual_input_override = False
 
         self.audio_engine = NativeDspEngine(block_frames=1024)
         self.mini_window: OpenSpeakerMiniWindow | None = None
@@ -246,6 +253,7 @@ class OpenSpeakerDesktopApp:
             audio_mode="smart_global",
             output_device_name=str(self.settings.get("output_device_name", "")),
             input_device_name=str(self.settings.get("input_device_name", "")),
+            device_class=str(self.settings.get("active_device_class") or "speaker"),
             restart_if_running=False,
         )
         self._push_dual_config_to_engine(restart_if_running=False)
@@ -382,19 +390,20 @@ class OpenSpeakerDesktopApp:
         self.main_shell.pack(fill="both", expand=True, padx=14, pady=12)
 
         self._build_header(self.main_shell)
+        self._build_routing_alert_card(self.main_shell)
 
-        bento = tk.Frame(self.main_shell, bg=COLORS["bg_app"])
-        bento.pack(fill="both", expand=True, pady=(10, 0))
-        bento.columnconfigure(0, weight=34, uniform="bento_cols")
-        bento.columnconfigure(1, weight=66, uniform="bento_cols")
-        bento.rowconfigure(0, weight=1)
+        self.bento = tk.Frame(self.main_shell, bg=COLORS["bg_app"])
+        self.bento.pack(fill="both", expand=True, pady=(10, 0))
+        self.bento.columnconfigure(0, weight=34, uniform="bento_cols")
+        self.bento.columnconfigure(1, weight=66, uniform="bento_cols")
+        self.bento.rowconfigure(0, weight=1)
 
-        left_scroll = SmoothScrollFrame(bento, bg=COLORS["bg_app"])
+        left_scroll = SmoothScrollFrame(self.bento, bg=COLORS["bg_app"])
         left_scroll.grid(row=0, column=0, sticky="nsew", padx=(0, 6))
         left_col = left_scroll.inner
         left_col.columnconfigure(0, weight=1)
 
-        right_col = tk.Frame(bento, bg=COLORS["bg_app"])
+        right_col = tk.Frame(self.bento, bg=COLORS["bg_app"])
         right_col.grid(row=0, column=1, sticky="nsew", padx=(6, 0))
         right_col.columnconfigure(0, weight=1)
         right_col.rowconfigure(0, weight=42)
@@ -407,6 +416,81 @@ class OpenSpeakerDesktopApp:
         self._build_monitor_card(right_col)
         self._build_eq_card(right_col)
         self._build_effects_card(right_col)
+
+    def _build_routing_alert_card(self, parent: Any) -> None:
+        self.routing_alert_card = RoundedCard(
+            parent,
+            radius=12,
+            fill=COLORS["accent_amber_bg"],
+            border_color="#6B440C",
+            parent_bg=COLORS["bg_app"],
+            padding=(14, 8),
+            auto_height=True,
+        )
+        row = self.routing_alert_card.body
+
+        self.routing_alert_actions = tk.Frame(row, bg=COLORS["accent_amber_bg"])
+        self.routing_alert_actions.pack(side="right", padx=(12, 0))
+
+        self.routing_alert_mixer_btn = RoundedButton(
+            self.routing_alert_actions,
+            text="Abrir Mezclador de Windows",
+            command=self._open_win_app_volume,
+            radius=8,
+            height=28,
+            width=188,
+            font=get_font("small_bold"),
+            bg_normal=COLORS["accent_amber"],
+            bg_hover="#FBBF24",
+            fg_normal=COLORS["bg_app"],
+            border_color=COLORS["accent_amber"],
+            parent_bg=COLORS["accent_amber_bg"],
+        )
+        self.routing_alert_mixer_btn.pack(side="right")
+
+        self.routing_alert_sync_btn = RoundedButton(
+            self.routing_alert_actions,
+            text="Sincronizar Origen",
+            command=self._sync_browser_audio_endpoint,
+            radius=8,
+            height=28,
+            width=136,
+            font=get_font("small_bold"),
+            bg_normal=COLORS["bg_control"],
+            bg_hover=COLORS["bg_control_hover"],
+            fg_normal=COLORS["accent_cyan"],
+            border_color="#1A4463",
+            parent_bg=COLORS["accent_amber_bg"],
+        )
+
+        txt_col = tk.Frame(row, bg=COLORS["accent_amber_bg"])
+        txt_col.pack(side="left", fill="both", expand=True)
+
+        self.routing_alert_title_lbl = tk.Label(
+            txt_col,
+            text="ACTIVO (SIN SEÑAL EN ORIGEN)",
+            bg=COLORS["accent_amber_bg"],
+            fg=COLORS["accent_amber_text"],
+            font=get_font("small_bold"),
+            anchor="w",
+        )
+        self.routing_alert_title_lbl.pack(fill="x")
+
+        self.routing_alert_lbl = tk.Label(
+            txt_col,
+            text="",
+            bg=COLORS["accent_amber_bg"],
+            fg=COLORS["text_primary"],
+            font=FONTS["small"],
+            anchor="w",
+            justify="left",
+            wraplength=760,
+        )
+        self.routing_alert_lbl.pack(fill="x", pady=(1, 0))
+        txt_col.bind(
+            "<Configure>",
+            lambda ev: self.routing_alert_lbl.configure(wraplength=max(320, int(ev.width) - 8)),
+        )
 
     def _build_header(self, parent: Any) -> None:
         header_card = RoundedCard(
@@ -1135,15 +1219,67 @@ class OpenSpeakerDesktopApp:
             font=FONTS["small"],
         ).pack(side="left", padx=(6, 0))
 
+        self.hp_bridge_note_card = RoundedCard(
+            body,
+            radius=10,
+            fill=COLORS["accent_amber_bg"],
+            border_color="#4B3410",
+            parent_bg=COLORS["bg_card"],
+            padding=(9, 7),
+            auto_height=True,
+        )
+        self.hp_bridge_note_lbl = tk.Label(
+            self.hp_bridge_note_card.body,
+            text="",
+            bg=COLORS["accent_amber_bg"],
+            fg=COLORS["accent_amber_text"],
+            font=FONTS["small"],
+            anchor="w",
+            justify="left",
+            wraplength=290,
+        )
+        self.hp_bridge_note_lbl.pack(fill="x", pady=(0, 5))
+        self.hp_bridge_note_card.body.bind(
+            "<Configure>",
+            lambda ev: self.hp_bridge_note_lbl.configure(wraplength=max(200, int(ev.width) - 8)),
+        )
+        RoundedButton(
+            self.hp_bridge_note_card.body,
+            text="Instalar VB-Cable gratis (evita audio en bocinas)",
+            command=self._open_vb_cable_download,
+            radius=8,
+            height=24,
+            font=FONTS["micro_bold"],
+            bg_normal=COLORS["bg_control"],
+            bg_hover=COLORS["bg_control_hover"],
+            fg_normal=COLORS["accent_cyan"],
+            border_color="#1A4463",
+            parent_bg=COLORS["accent_amber_bg"],
+        ).pack(fill="x")
+
         self.meter_hdr = tk.Frame(body, bg=COLORS["bg_card"])
         self.meter_hdr.pack(fill="x")
         tk.Label(
             self.meter_hdr,
-            text="Actividad DSP en vivo:",
+            text="Flujo DSP:",
             bg=COLORS["bg_card"],
             fg=COLORS["text_muted"],
             font=FONTS["small"],
         ).pack(side="left")
+        self.flow_status_badge = RoundedPillBadge(
+            self.meter_hdr,
+            text="EN ESPERA",
+            bg_pill=COLORS["bg_control"],
+            fg_pill=COLORS["text_muted"],
+            border_color=COLORS["border_subtle"],
+            dot_color=COLORS["text_muted"],
+            radius=9,
+            height=20,
+            min_width=108,
+            font=FONTS["mono_micro"],
+            parent_bg=COLORS["bg_card"],
+        )
+        self.flow_status_badge.pack(side="left", padx=(6, 0))
         self.audio_detail_lbl = tk.Label(
             self.meter_hdr,
             text="48 kHz · Biquad IIR",
@@ -2339,16 +2475,104 @@ class OpenSpeakerDesktopApp:
         else:
             self.secondary_device_var.set(sec_none)
 
+        if (
+            str(self.settings.get("active_device_class") or "speaker") == "headphone"
+            and not self._manual_input_override
+        ):
+            self._ensure_headphone_capture_priority(
+                primary_output=selected_primary,
+                secondary_output=sec_match,
+                restart_engine=False,
+            )
+        self._update_headphone_bridge_warning()
+
         if restart_engine:
             self.audio_engine.configure_routing(
                 audio_mode="smart_global",
                 output_device_name=str(self.settings.get("output_device_name", "")),
                 input_device_name=str(self.settings.get("input_device_name", "")),
+                device_class=str(self.settings.get("active_device_class") or "speaker"),
                 restart_if_running=not was_running,
             )
             self._push_dual_config_to_engine(restart_if_running=not was_running)
             if was_running or not self.audio_engine.is_running:
                 self.audio_engine.start()
+
+    def _ensure_headphone_capture_priority(
+        self,
+        primary_output: AudioDeviceInfo | None = None,
+        secondary_output: AudioDeviceInfo | None = None,
+        restart_engine: bool = False,
+    ) -> bool:
+        """En pestaña Audífonos prioriza CABLE Input/Output o VoiceMeeter sobre altavoces físicos."""
+        if str(self.settings.get("active_device_class") or "speaker") != "headphone":
+            return False
+        if not self._input_devices:
+            return False
+
+        out_a = primary_output or resolve_output_device(str(self.settings.get("output_device_name") or ""))
+        dual_cfg = self.settings.get("dual_output") or {}
+        out_b = secondary_output or (
+            resolve_secondary_output_device(str(dual_cfg.get("secondary_device_name") or ""), primary_device=out_a)
+            if (dual_cfg.get("enabled") and dual_cfg.get("secondary_device_name"))
+            else None
+        )
+        vc_dev = find_preferred_virtual_capture_device(
+            out_a,
+            secondary_output=out_b,
+            inputs=self._input_devices,
+        )
+        if vc_dev is None:
+            return False
+
+        current_in = str(self.settings.get("input_device_name") or "").strip()
+        if current_in and is_virtual_audio_cable(current_in):
+            return False
+
+        self.settings["input_device_name"] = vc_dev.name
+        if hasattr(self, "input_device_var"):
+            self.input_device_var.set(vc_dev.capture_label)
+        if hasattr(self, "diag_feedback_lbl") and self._widget_alive(self.diag_feedback_lbl):
+            self.diag_feedback_lbl.configure(
+                text=f"Cable Virtual priorizado automáticamente para Audífonos: {vc_dev.name}"
+            )
+        if restart_engine:
+            self.audio_engine.configure_routing(
+                audio_mode="smart_global",
+                output_device_name=str(self.settings.get("output_device_name", "")),
+                input_device_name=vc_dev.name,
+                device_class="headphone",
+                restart_if_running=True,
+            )
+        return True
+
+    def _update_headphone_bridge_warning(self) -> None:
+        if not hasattr(self, "hp_bridge_note_card") or not hasattr(self, "meter_hdr"):
+            return
+        dev_cls = str(self.settings.get("active_device_class") or "speaker")
+        tel = self.audio_engine.get_telemetry() if hasattr(self, "audio_engine") else {}
+        cap_name = str(tel.get("capture_name") or self.settings.get("input_device_name") or "").strip()
+        out_name = str(tel.get("output_name") or self.settings.get("output_device_name") or "").strip()
+        if not cap_name and self._input_devices:
+            cap_name = self._input_devices[0].name
+        info = assess_headphone_bridge_routing(
+            cap_name,
+            out_name,
+            device_class=dev_cls,
+            inputs=self._input_devices,
+            outputs=self._output_devices,
+        )
+        if info.get("uses_physical_bridge") and info.get("warning_text"):
+            self.hp_bridge_note_lbl.configure(text=str(info["warning_text"]))
+            if not self.hp_bridge_note_card.winfo_manager():
+                self.hp_bridge_note_card.pack(fill="x", pady=(0, 6), before=self.meter_hdr)
+        elif self.hp_bridge_note_card.winfo_manager():
+            self.hp_bridge_note_card.pack_forget()
+
+    def _open_vb_cable_download(self) -> None:
+        ok, msg = open_vb_cable_download()
+        if hasattr(self, "diag_feedback_lbl") and self._widget_alive(self.diag_feedback_lbl):
+            self.diag_feedback_lbl.configure(text=msg if ok else f"No se pudo abrir descarga: {msg}")
 
     def _on_output_device_selected(self, _event: Any) -> None:
         chosen_label = self.output_device_var.get()
@@ -2366,9 +2590,11 @@ class OpenSpeakerDesktopApp:
             audio_mode="smart_global",
             output_device_name=dev.name,
             input_device_name=str(self.settings.get("input_device_name", "")),
+            device_class=str(self.settings.get("active_device_class") or "speaker"),
             restart_if_running=True,
         )
         self._push_dual_config_to_engine(restart_if_running=True)
+        self._update_headphone_bridge_warning()
         self._schedule_settings_save()
 
     def _apply_saved_device_profile(self, device_name: str) -> None:
@@ -2455,7 +2681,10 @@ class OpenSpeakerDesktopApp:
     def _sync_browser_audio_endpoint(self) -> None:
         ok, msg = self.audio_engine.sync_capture_to_browser_endpoint()
         if ok:
+            self._manual_input_override = True
+            self.settings["input_device_name"] = str(self.audio_engine._input_device_name or "")
             self._refresh_audio_devices(restart_engine=False)
+            self._update_headphone_bridge_warning()
             self._schedule_settings_save()
         self.diag_feedback_lbl.configure(text=msg)
 
@@ -2467,6 +2696,7 @@ class OpenSpeakerDesktopApp:
         chosen_label = self.input_device_var.get()
         if chosen_label.startswith("Automático"):
             self.settings["input_device_name"] = ""
+            self._manual_input_override = False
         else:
             dev = next(
                 (
@@ -2479,13 +2709,16 @@ class OpenSpeakerDesktopApp:
             if not dev:
                 return
             self.settings["input_device_name"] = dev.name
+            self._manual_input_override = not is_virtual_audio_cable(dev.name)
 
         self.audio_engine.configure_routing(
             audio_mode="smart_global",
             output_device_name=str(self.settings.get("output_device_name", "")),
             input_device_name=str(self.settings.get("input_device_name", "")),
+            device_class=str(self.settings.get("active_device_class") or "speaker"),
             restart_if_running=True,
         )
+        self._update_headphone_bridge_warning()
         self._schedule_settings_save()
 
     def _restart_audio_engine(self) -> None:
@@ -2494,6 +2727,7 @@ class OpenSpeakerDesktopApp:
             audio_mode="smart_global",
             output_device_name=str(self.settings.get("output_device_name", "")),
             input_device_name=str(self.settings.get("input_device_name", "")),
+            device_class=str(self.settings.get("active_device_class") or "speaker"),
             restart_if_running=False,
         )
         self._push_dual_config_to_engine(restart_if_running=False)
@@ -3043,6 +3277,18 @@ class OpenSpeakerDesktopApp:
             out_ch = int(tel.get("out_channels") or 2)
             frames_cap = int(tel.get("frames_captured") or 0)
             rms_db = float(tel.get("rms_db") or -60.0)
+            in_rms_db = float(
+                tel.get("input_rms_db")
+                if tel.get("input_rms_db") is not None
+                else tel.get("in_rms_db", -96.0)
+            )
+            origin_signal_active = bool(
+                tel.get("input_signal_active")
+                or tel.get("origin_has_signal")
+                or in_rms_db > -60.0
+            )
+            silent_sec = float(tel.get("silent_input_seconds") or 0.0)
+            is_testing = bool(tel.get("is_testing_speaker") or tel.get("tone_active"))
 
             sr_khz = out_sr / 1000.0
             sr_txt = f"{int(sr_khz)}" if sr_khz.is_integer() else f"{sr_khz:.1f}"
@@ -3069,9 +3315,38 @@ class OpenSpeakerDesktopApp:
                         border_color="#5C1D1D",
                         dot_color="#EF4444",
                     )
+                    self.flow_status_badge.set_badge(
+                        "ERROR WASAPI",
+                        bg_pill="#2D1515",
+                        fg_pill="#F87171",
+                        border_color="#5C1D1D",
+                        dot_color="#EF4444",
+                    )
                 elif state == "same_endpoint":
                     self.dsp_status_pill.set_badge(
                         "EN ESPERA (1 SALIDA)",
+                        bg_pill=COLORS["accent_amber_bg"],
+                        fg_pill=COLORS["accent_amber_text"],
+                        border_color="#4B3410",
+                        dot_color="#F59E0B",
+                    )
+                    self.flow_status_badge.set_badge(
+                        "1 SALIDA (ESPERA)",
+                        bg_pill=COLORS["accent_amber_bg"],
+                        fg_pill=COLORS["accent_amber_text"],
+                        border_color="#4B3410",
+                        dot_color="#F59E0B",
+                    )
+                elif state == "route_conflict":
+                    self.dsp_status_pill.set_badge(
+                        "CONFLICTO DE RUTA",
+                        bg_pill=COLORS["accent_amber_bg"],
+                        fg_pill=COLORS["accent_amber_text"],
+                        border_color="#4B3410",
+                        dot_color="#F59E0B",
+                    )
+                    self.flow_status_badge.set_badge(
+                        "ORIGEN == SALIDA",
                         bg_pill=COLORS["accent_amber_bg"],
                         fg_pill=COLORS["accent_amber_text"],
                         border_color="#4B3410",
@@ -3085,14 +3360,12 @@ class OpenSpeakerDesktopApp:
                         border_color="#4B3410",
                         dot_color="#F59E0B",
                     )
-                elif state == "active":
-                    dual_tag = " · DUAL A+B" if tel.get("dual_active") else (" · DUAL DEGRAD." if tel.get("dual_degraded") else "")
-                    self.dsp_status_pill.set_badge(
-                        f"PROCESANDO AUDIO ({sr_txt} kHz{dual_tag})",
-                        bg_pill=COLORS["accent_green_bg"],
-                        fg_pill=COLORS["accent_green_text"],
-                        border_color="#14492E",
-                        dot_color="#22C55E",
+                    self.flow_status_badge.set_badge(
+                        "BYPASS A/B",
+                        bg_pill=COLORS["accent_amber_bg"],
+                        fg_pill=COLORS["accent_amber_text"],
+                        border_color="#4B3410",
+                        dot_color="#F59E0B",
                     )
                 elif state == "stopped":
                     self.dsp_status_pill.set_badge(
@@ -3102,6 +3375,59 @@ class OpenSpeakerDesktopApp:
                         border_color=COLORS["border_subtle"],
                         dot_color=COLORS["text_muted"],
                     )
+                    self.flow_status_badge.set_badge(
+                        "DETENIDO",
+                        bg_pill=COLORS["bg_control"],
+                        fg_pill=COLORS["text_muted"],
+                        border_color=COLORS["border_subtle"],
+                        dot_color=COLORS["text_muted"],
+                    )
+                elif is_testing:
+                    self.dsp_status_pill.set_badge(
+                        f"ECUALIZANDO AUDIO EN VIVO ({sr_txt} kHz · PRUEBA)",
+                        bg_pill=COLORS["accent_green_bg"],
+                        fg_pill=COLORS["accent_green_text"],
+                        border_color="#14492E",
+                        dot_color="#22C55E",
+                    )
+                    self.flow_status_badge.set_badge(
+                        "ECUALIZANDO AUDIO EN VIVO",
+                        bg_pill=COLORS["accent_green_bg"],
+                        fg_pill=COLORS["accent_green_text"],
+                        border_color="#14492E",
+                        dot_color="#22C55E",
+                    )
+                elif origin_signal_active:
+                    dual_tag = " · DUAL A+B" if tel.get("dual_active") else (" · DUAL DEGRAD." if tel.get("dual_degraded") else "")
+                    self.dsp_status_pill.set_badge(
+                        f"ECUALIZANDO AUDIO EN VIVO ({sr_txt} kHz{dual_tag})",
+                        bg_pill=COLORS["accent_green_bg"],
+                        fg_pill=COLORS["accent_green_text"],
+                        border_color="#14492E",
+                        dot_color="#22C55E",
+                    )
+                    self.flow_status_badge.set_badge(
+                        "ECUALIZANDO AUDIO EN VIVO",
+                        bg_pill=COLORS["accent_green_bg"],
+                        fg_pill=COLORS["accent_green_text"],
+                        border_color="#14492E",
+                        dot_color="#22C55E",
+                    )
+                elif silent_sec >= 2.0:
+                    self.dsp_status_pill.set_badge(
+                        "ACTIVO (SIN SEÑAL EN ORIGEN)",
+                        bg_pill=COLORS["accent_amber_bg"],
+                        fg_pill=COLORS["accent_amber_text"],
+                        border_color="#4B3410",
+                        dot_color="#F59E0B",
+                    )
+                    self.flow_status_badge.set_badge(
+                        "ACTIVO (SIN SEÑAL EN ORIGEN)",
+                        bg_pill=COLORS["accent_amber_bg"],
+                        fg_pill=COLORS["accent_amber_text"],
+                        border_color="#4B3410",
+                        dot_color="#F59E0B",
+                    )
                 else:
                     self.dsp_status_pill.set_badge(
                         "MOTOR LISTO — REPRODUCE AUDIO",
@@ -3110,14 +3436,21 @@ class OpenSpeakerDesktopApp:
                         border_color="#1A4463",
                         dot_color="#38BDF8",
                     )
+                    self.flow_status_badge.set_badge(
+                        "EN ESPERA",
+                        bg_pill=COLORS["bg_control"],
+                        fg_pill=COLORS["text_muted"],
+                        border_color=COLORS["border_subtle"],
+                        dot_color=COLORS["text_muted"],
+                    )
 
                 in_fmt = str(tel.get("in_format") or "float32")
                 out_fmt = str(tel.get("out_format") or "float32")
                 self.audio_detail_lbl.configure(text=f"{sr_txt} kHz · {in_fmt}→{out_fmt}")
                 self.telemetry_line_lbl.configure(
-                    text=f"In: {in_sr}Hz/{in_ch}ch | Out: {out_sr}Hz/{out_ch}ch | Tramas: {frames_cap} | Nivel: {rms_db:.1f} dBFS"
+                    text=f"In: {in_sr}Hz ({in_rms_db:.0f} dB) | Out: {out_sr}Hz ({rms_db:.1f} dBFS) | Tramas: {frames_cap}"
                 )
-                if tel.get("is_testing_speaker") or tel.get("tone_active"):
+                if is_testing:
                     self.diag_feedback_lbl.configure(
                         text="Reproduciendo prueba directa de audio DSP en la(s) bocina(s) física(s)..."
                     )
@@ -3157,7 +3490,7 @@ class OpenSpeakerDesktopApp:
                         border_color=COLORS["border_subtle"],
                     )
 
-                # Diagnóstico de sesiones de navegadores web (pycaw)
+                # Diagnóstico de sesiones de navegadores web (pycaw) + Alerta directa de entrada muda
                 b_diag = tel.get("browser_diagnostics") or {}
                 b_status = str(b_diag.get("status") or "idle")
                 b_summary = str(b_diag.get("summary") or b_diag.get("headline") or "Sin navegador activo")
@@ -3192,6 +3525,50 @@ class OpenSpeakerDesktopApp:
                     )
                 diag_txt = b_detail or b_summary
                 self.browser_diag_lbl.configure(text=diag_txt)
+
+                # Aviso en vivo de entrada muda (>2 s <= -60 dBFS) cuando apps/navegadores saltan el EQ
+                show_silent_alert = bool(
+                    state in ("ready", "active")
+                    and not bypassed
+                    and not is_testing
+                    and not origin_signal_active
+                    and silent_sec >= 2.0
+                )
+                if show_silent_alert:
+                    cap_lbl = str(tel.get("capture_name") or self.settings.get("input_device_name") or "Origen Loopback")
+                    out_lbl = str(tel.get("output_name") or self.settings.get("output_device_name") or "Salida A")
+                    mixer_target = get_mixer_target_name(cap_lbl)
+                    offenders = (
+                        b_diag.get("offending_browsers")
+                        or b_diag.get("direct_output_browsers")
+                        or ([] if b_status == "ok" else (b_diag.get("sessions") or []))
+                    )
+                    if offenders:
+                        unique_apps = list(
+                            dict.fromkeys(str(o.get("browser_name") or "Navegador") for o in offenders)
+                        )
+                        app_txt = ", ".join(unique_apps)
+                        alert_msg = (
+                            f"{app_txt} está sonando directo en {out_lbl} y se salta el EQ. "
+                            f"Cámbialo a '{mixer_target}' en el Mezclador de Windows."
+                        )
+                    else:
+                        alert_msg = (
+                            f"El Origen '{strip_loopback_suffix(cap_lbl)}' recibe silencio ({in_rms_db:.0f} dBFS). "
+                            f"En el Mezclador de Windows, envía tu navegador/app a '{mixer_target}' (no directo a {out_lbl})."
+                        )
+                    self.routing_alert_lbl.configure(text=alert_msg)
+                    if b_diag.get("can_sync_capture"):
+                        if not self.routing_alert_sync_btn.winfo_manager():
+                            self.routing_alert_sync_btn.pack(side="right", padx=(0, 8))
+                    elif self.routing_alert_sync_btn.winfo_manager():
+                        self.routing_alert_sync_btn.pack_forget()
+                    if not self.routing_alert_card.winfo_manager():
+                        self.routing_alert_card.pack(fill="x", pady=(8, 0), before=self.bento)
+                elif self.routing_alert_card.winfo_manager():
+                    self.routing_alert_card.pack_forget()
+
+                self._update_headphone_bridge_warning()
 
                 # Telemetría Dual A+B
                 if tel.get("dual_degraded"):
@@ -3570,6 +3947,17 @@ class OpenSpeakerDesktopApp:
         finally:
             self._updating_ui = False
         self._recalculate_dsp(sync_immediately=True)
+        if target_cls == "headphone":
+            self._manual_input_override = False
+            self._ensure_headphone_capture_priority(restart_engine=False)
+        self.audio_engine.configure_routing(
+            audio_mode="smart_global",
+            output_device_name=str(self.settings.get("output_device_name", "")),
+            input_device_name=str(self.settings.get("input_device_name", "")),
+            device_class=target_cls,
+            restart_if_running=True,
+        )
+        self._update_headphone_bridge_warning()
 
     def _on_hp_filter_changed(self, filter_key: str) -> None:
         self._hp_category_filter = filter_key

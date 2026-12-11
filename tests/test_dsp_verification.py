@@ -395,6 +395,249 @@ class DspVerificationTests(unittest.TestCase):
         self.assertEqual(scanned[0]["browser_name"], "Google Chrome")
         fake_vol.SetMute.assert_not_called()
 
+    def test_07_headphone_virtual_cable_priority_and_physical_bridge_warning(self) -> None:
+        inputs_with_vc = [
+            device_manager.AudioDeviceInfo(
+                index=13,
+                name="Altavoces (Realtek High Definition Audio) [Loopback]",
+                max_input_channels=2,
+                max_output_channels=0,
+                default_sample_rate=48000,
+                host_api_name="Windows WASAPI",
+                is_wasapi=True,
+                is_loopback=True,
+                is_default_output=False,
+                is_default_input=False,
+            ),
+            device_manager.AudioDeviceInfo(
+                index=15,
+                name="CABLE Input (VB-Audio Virtual Cable) [Loopback]",
+                max_input_channels=2,
+                max_output_channels=0,
+                default_sample_rate=48000,
+                host_api_name="Windows WASAPI",
+                is_wasapi=True,
+                is_loopback=True,
+                is_default_output=False,
+                is_default_input=False,
+            ),
+            device_manager.AudioDeviceInfo(
+                index=16,
+                name="VoiceMeeter Input (VB-Audio VoiceMeeter VAIO) [Loopback]",
+                max_input_channels=2,
+                max_output_channels=0,
+                default_sample_rate=48000,
+                host_api_name="Windows WASAPI",
+                is_wasapi=True,
+                is_loopback=True,
+                is_default_output=False,
+                is_default_input=False,
+            ),
+        ]
+        hp_out = device_manager.AudioDeviceInfo(
+            index=11,
+            name="Auriculares (PBH-360BK)",
+            max_input_channels=0,
+            max_output_channels=2,
+            default_sample_rate=48000,
+            host_api_name="Windows WASAPI",
+            is_wasapi=True,
+            is_loopback=False,
+            is_default_output=True,
+            is_default_input=False,
+        )
+        with mock.patch.object(device_manager, "list_input_devices", return_value=inputs_with_vc):
+            chosen = device_manager.resolve_capture_device(
+                preferred_name="Altavoces (Realtek High Definition Audio) [Loopback]",
+                preferred_output=hp_out,
+                avoid_collision=True,
+                prefer_virtual_cable=True,
+            )
+        self.assertIsNotNone(chosen)
+        self.assertEqual(chosen.name, "CABLE Input (VB-Audio Virtual Cable) [Loopback]")
+
+        # Sin VB-Cable instalado y usando Altavoces Realtek como puente hacia audífonos -> advertencia física
+        inputs_no_vc = [inputs_with_vc[0]]
+        outputs_no_vc = [
+            hp_out,
+            device_manager.AudioDeviceInfo(
+                index=12,
+                name="Altavoces (Realtek High Definition Audio)",
+                max_input_channels=0,
+                max_output_channels=2,
+                default_sample_rate=48000,
+                host_api_name="Windows WASAPI",
+                is_wasapi=True,
+                is_loopback=False,
+                is_default_output=False,
+                is_default_input=False,
+            ),
+        ]
+        bridge_warn = device_manager.assess_headphone_bridge_routing(
+            "Altavoces (Realtek High Definition Audio) [Loopback]",
+            "Auriculares (PBH-360BK)",
+            device_class="headphone",
+            inputs=inputs_no_vc,
+            outputs=outputs_no_vc,
+        )
+        self.assertTrue(bridge_warn["uses_physical_bridge"])
+        self.assertFalse(bridge_warn["has_virtual_cable"])
+        self.assertIn("NO silencies", bridge_warn["warning_text"])
+        self.assertIn("VB-Cable", bridge_warn["warning_text"])
+
+        # En modo bocina o con VB-Cable presente no debe mostrar la advertencia de puente físico
+        speaker_mode = device_manager.assess_headphone_bridge_routing(
+            "Altavoces (Realtek High Definition Audio) [Loopback]",
+            "Auriculares (PBH-360BK)",
+            device_class="speaker",
+            inputs=inputs_no_vc,
+            outputs=outputs_no_vc,
+        )
+        self.assertFalse(speaker_mode["uses_physical_bridge"])
+
+        with_vc = device_manager.assess_headphone_bridge_routing(
+            "CABLE Input (VB-Audio Virtual Cable) [Loopback]",
+            "Auriculares (PBH-360BK)",
+            device_class="headphone",
+            inputs=inputs_with_vc,
+            outputs=outputs_no_vc,
+        )
+        self.assertFalse(with_vc["uses_physical_bridge"])
+
+        # Nombres recomendados para el Mezclador de Windows
+        self.assertEqual(
+            device_manager.get_mixer_target_name("CABLE Output (VB-Audio Virtual Cable)"),
+            "CABLE Input (VB-Audio Virtual Cable)",
+        )
+        self.assertEqual(
+            device_manager.get_mixer_target_name("Altavoces (Realtek High Definition Audio) [Loopback]"),
+            "Altavoces (Realtek High Definition Audio)",
+        )
+
+    def test_08_live_silent_input_detector_and_opera_gx_bypass_diagnosis(self) -> None:
+        eng = dsp_engine.NativeDspEngine(block_frames=512)
+        now = dsp_engine.time.monotonic()
+        with eng._telemetry_lock:
+            eng._state = "ready"
+            eng._stream_started_ts = now - 3.2
+            eng._last_input_cb_ts = now - 0.05
+            eng._in_rms_db = -84.5
+            eng._out_rms_db = -84.5
+            eng._rms_db = -60.0
+            eng._last_in_audio_ts = 0.0
+            eng._first_silent_in_ts = now - 3.2
+            eng._active_capture_label = "Altavoces (Realtek High Definition Audio) [Loopback]"
+            eng._active_output_label = "Auriculares (PBH-360BK)"
+
+        tel_silent = eng.get_telemetry()
+        self.assertAlmostEqual(tel_silent["input_rms_db"], -84.5, places=1)
+        self.assertFalse(tel_silent["input_signal_active"])
+        self.assertFalse(tel_silent["origin_has_signal"])
+        self.assertGreaterEqual(tel_silent["silent_input_seconds"], 2.0)
+
+        # Cuando entra señal real (> -60 dBFS), cambia inmediatamente a flujo activo sin alerta de silencio
+        with eng._telemetry_lock:
+            eng._in_rms_db = -18.2
+            eng._out_rms_db = -17.8
+            eng._rms_db = -17.8
+            eng._last_rms_linear = 0.13
+            eng._last_in_audio_ts = dsp_engine.time.monotonic()
+            eng._last_audio_ts = eng._last_in_audio_ts
+            eng._first_silent_in_ts = 0.0
+
+        tel_active = eng.get_telemetry()
+        self.assertAlmostEqual(tel_active["input_rms_db"], -18.2, places=1)
+        self.assertTrue(tel_active["input_signal_active"])
+        self.assertTrue(tel_active["origin_has_signal"])
+        self.assertEqual(tel_active["silent_input_seconds"], 0.0)
+
+        # Verificar también el diagnóstico exacto cuando Opera GX suena directo en Salida A
+        diag = session_isolator.diagnose_browser_routing(
+            "Altavoces (Realtek High Definition Audio) [Loopback]",
+            "Auriculares (PBH-360BK)",
+            sessions=[
+                {
+                    "process_name": "opera_gx.exe",
+                    "browser_name": "Opera GX",
+                    "pid": 7777,
+                    "endpoint_name": "Auriculares (PBH-360BK)",
+                    "is_active": True,
+                }
+            ],
+            available_inputs=[],
+            available_outputs=[],
+        )
+        self.assertEqual(diag["status"], "bypassing_eq_direct_output")
+        self.assertEqual(diag["offending_browsers"][0]["browser_name"], "Opera GX")
+
+    def test_09_aux_test_processor_live_eq_and_bypass_sync(self) -> None:
+        eng = dsp_engine.NativeDspEngine(block_frames=512)
+        hp = _mock_headphone_profile()
+        offsets = [0.0] * 10
+        offsets[1] = -12.0  # -12 dB @ 62 Hz
+        dsp_cut = calculate_dsp_profile(hp, preset_id="flat_target", user_offsets_db=offsets)
+        eng.update_dsp_settings(dsp_cut, bypassed=False)
+        eng.set_loudness_trim_linear(0.85)
+
+        aux_proc = dsp_engine.BiquadBlockProcessor(sample_rate_hz=48000.0, max_block_frames=4096)
+        sig1 = eng._sync_aux_processor(aux_proc, 48000.0)
+        self.assertEqual(sig1, eng._current_dsp_signature())
+        self.assertAlmostEqual(aux_proc._snapshot.loudness_trim_linear, 0.85, places=3)
+
+        # Procesar tono 62 Hz por BiquadBlockProcessor.process() en tiempo real
+        tone = _sine_stereo_list(62.0, 2048, 48000.0, 0.4, 0.4)
+        if dsp_engine.np is not None:
+            in_blk = dsp_engine.np.array(tone, dtype=dsp_engine.np.float32)
+            out_blk = aux_proc.process(in_blk)
+            tail = out_blk[1024:]
+            out_rms = float(dsp_engine.np.sqrt(dsp_engine.np.mean(tail * tail)))
+        else:
+            out_blk = aux_proc.process(tone)
+            tail = out_blk[1024:]
+            out_rms = math.sqrt(sum(l * l + r * r for l, r in tail) / (2.0 * len(tail)))
+        in_rms = 0.4 / math.sqrt(2.0)
+        drop_db = 20.0 * math.log10(in_rms / max(1e-8, out_rms))
+        self.assertGreaterEqual(drop_db, 8.0)
+
+        # Telemetría en vivo durante Prueba de Ruido Rosa / Tono debe reflejar active_test_proc
+        with eng._telemetry_lock:
+            eng._active_test_proc = aux_proc
+            eng._last_rms_linear = out_rms
+            eng._last_audio_ts = dsp_engine.time.monotonic()
+        tel_live = eng.get_telemetry()
+        self.assertTrue(tel_live["eq_processing_verified"])
+        self.assertGreater(tel_live["eq_delta_db"], 4.0)
+
+        # Simular clic en Bypass A/B en vivo durante la prueba
+        eng.update_dsp_settings(dsp_cut, bypassed=True)
+        self.assertNotEqual(eng._current_dsp_signature(), sig1)
+        sig2 = eng._sync_aux_processor(aux_proc, 48000.0)
+        self.assertEqual(sig2, eng._current_dsp_signature())
+
+        if dsp_engine.np is not None:
+            out_byp = aux_proc.process(dsp_engine.np.array(tone, dtype=dsp_engine.np.float32))
+            byp_rms = float(dsp_engine.np.sqrt(dsp_engine.np.mean(out_byp[1024:] ** 2)))
+        else:
+            out_byp = aux_proc.process(tone)
+            byp_rms = math.sqrt(sum(l * l + r * r for l, r in out_byp[1024:]) / (2.0 * len(out_byp[1024:])))
+        self.assertAlmostEqual(byp_rms, in_rms * 0.85, delta=0.02)
+        self.assertFalse(eng.get_telemetry()["eq_processing_verified"])
+
+    def test_10_ui_live_flow_badges_and_silent_origin_alerts_wired(self) -> None:
+        mw_src = (DESKTOP_SRC / "ui" / "main_window.py").read_text(encoding="utf-8")
+        for expected in (
+            "ECUALIZANDO AUDIO EN VIVO",
+            "ACTIVO (SIN SEÑAL EN ORIGEN)",
+            "routing_alert_card",
+            "hp_bridge_note_card",
+            "flow_status_badge",
+            "_ensure_headphone_capture_priority",
+            "_update_headphone_bridge_warning",
+            "Instalar VB-Cable gratis",
+        ):
+            self.assertIn(expected, mw_src)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+

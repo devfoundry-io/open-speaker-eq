@@ -301,6 +301,34 @@ def normalize_endpoint_name(name: str) -> str:
     return clean
 
 
+def strip_loopback_suffix(name: str) -> str:
+    """Elimina el sufijo '[Loopback]' conservando las mayúsculas/minúsculas originales para mostrar en UI."""
+    raw = str(name or "").strip()
+    low = raw.lower()
+    for suffix in (" [loopback]", "[loopback]"):
+        if low.endswith(suffix):
+            return raw[: len(raw) - len(suffix)].strip()
+    return raw
+
+
+def get_mixer_target_name(capture_name: str) -> str:
+    """
+    Devuelve el nombre exacto del endpoint de reproducción que el usuario debe elegir en
+    el Mezclador de Apps de Windows para que su audio llegue al Origen de OpenSpeaker EQ.
+    """
+    clean = strip_loopback_suffix(capture_name)
+    if not clean:
+        return "CABLE Input (VB-Audio Virtual Cable)"
+    low = clean.lower()
+    if "cable output" in low:
+        idx = low.find("cable output")
+        return clean[:idx] + "CABLE Input" + clean[idx + len("cable output") :]
+    if "voicemeeter output" in low:
+        idx = low.find("voicemeeter output")
+        return clean[:idx] + "VoiceMeeter Input" + clean[idx + len("voicemeeter output") :]
+    return clean
+
+
 @dataclass(frozen=True)
 class AudioDeviceInfo:
     index: int
@@ -1035,15 +1063,110 @@ def open_windows_app_volume_settings() -> tuple[bool, str]:
         return False, f"No se pudo abrir la configuración de Windows: {exc}"
 
 
+def find_preferred_virtual_capture_device(
+    primary_output: AudioDeviceInfo | None = None,
+    secondary_output: AudioDeviceInfo | None = None,
+    inputs: list[AudioDeviceInfo] | None = None,
+) -> AudioDeviceInfo | None:
+    """
+    Busca el mejor dispositivo de captura virtual disponible (VB-Cable, CABLE Input/Output,
+    VoiceMeeter Input/Output, etc.) que no colisione con las salidas físicas A/B.
+    """
+    pool = list(inputs) if inputs is not None else list_input_devices(include_loopbacks=True, force_refresh=False)
+    if not pool:
+        return None
+
+    vc_candidates: list[AudioDeviceInfo] = []
+    for cap in pool:
+        if not is_virtual_audio_cable(cap.name):
+            continue
+        if primary_output is not None and are_same_physical_endpoint(cap, primary_output):
+            continue
+        if secondary_output is not None and are_same_physical_endpoint(cap, secondary_output):
+            continue
+        vc_candidates.append(cap)
+
+    if not vc_candidates:
+        return None
+
+    def _vc_rank(dev: AudioDeviceInfo) -> tuple[int, int, str]:
+        low = dev.name.lower()
+        if "cable output" in low and not dev.is_loopback:
+            return (0, 0, low)
+        if "cable input" in low and dev.is_loopback:
+            return (1, 0, low)
+        if "vb-audio" in low or "vbcable" in low:
+            return (2, 1 if dev.is_loopback else 0, low)
+        if "voicemeeter" in low:
+            return (3, 1 if dev.is_loopback else 0, low)
+        return (4, 1 if dev.is_loopback else 0, low)
+
+    vc_candidates.sort(key=_vc_rank)
+    return vc_candidates[0]
+
+
+def assess_headphone_bridge_routing(
+    capture_device: AudioDeviceInfo | str | None,
+    output_device: AudioDeviceInfo | str | None,
+    *,
+    device_class: str = "headphone",
+    inputs: list[AudioDeviceInfo] | None = None,
+    outputs: list[AudioDeviceInfo] | None = None,
+) -> dict[str, Any]:
+    """
+    Evalúa si el usuario está en modo Audífonos usando un altavoz físico (ej. Realtek)
+    como puente hacia audífonos Bluetooth/USB sin Cable Virtual instalado.
+    """
+    cap_name = capture_device.name if isinstance(capture_device, AudioDeviceInfo) else str(capture_device or "")
+    out_name = output_device.name if isinstance(output_device, AudioDeviceInfo) else str(output_device or "")
+    vb_info = detect_vb_cable(outputs=outputs, inputs=inputs)
+    has_vc = bool(vb_info.get("installed"))
+
+    same_ep = False
+    if isinstance(capture_device, AudioDeviceInfo) and isinstance(output_device, AudioDeviceInfo):
+        same_ep = are_same_physical_endpoint(capture_device, output_device)
+    elif cap_name and out_name:
+        same_ep = normalize_endpoint_name(cap_name) == normalize_endpoint_name(out_name)
+
+    cap_is_vc = is_virtual_audio_cable(cap_name)
+    bridge_speaker = strip_loopback_suffix(cap_name)
+    is_hp_mode = str(device_class or "speaker") == "headphone"
+    uses_physical_bridge = bool(
+        is_hp_mode
+        and not has_vc
+        and cap_name
+        and out_name
+        and not cap_is_vc
+        and not same_ep
+    )
+    warning_text = ""
+    if uses_physical_bridge:
+        warning_text = (
+            f"Puente físico con '{bridge_speaker}': NO silencies (mute) ese altavoz en Windows "
+            "o el Loopback quedará sin audio. Instala VB-Cable gratuito para evitar sonido doble en las bocinas de la PC."
+        )
+
+    return {
+        "uses_physical_bridge": uses_physical_bridge,
+        "has_virtual_cable": has_vc,
+        "virtual_cable_label": str(vb_info.get("label") or ""),
+        "bridge_speaker_name": bridge_speaker,
+        "warning_text": warning_text,
+    }
+
+
 def resolve_capture_device(
     preferred_name: str = "",
     preferred_output: AudioDeviceInfo | None = None,
     secondary_output: AudioDeviceInfo | None = None,
     avoid_collision: bool = True,
+    prefer_virtual_cable: bool = False,
 ) -> AudioDeviceInfo | None:
     """
     Resuelve la fuente de captura WASAPI (Loopback o Entrada/Cable Virtual) prohibiendo
     auto-colisiones Origen == Salida cuando existen >=2 salidas o cable virtual.
+    Cuando prefer_virtual_cable=True (modo Audífonos), prioriza CABLE Input/Output o VoiceMeeter
+    automáticamente por encima de altavoces físicos.
     """
     clean = str(preferred_name or "").strip()
     is_auto = (
@@ -1053,9 +1176,9 @@ def resolve_capture_device(
     )
     inputs = list_input_devices(include_loopbacks=True, force_refresh=False)
 
+    matched: AudioDeviceInfo | None = None
     if not is_auto:
         low = clean.lower()
-        matched: AudioDeviceInfo | None = None
         for dev in inputs:
             if dev.name.lower() == low or dev.capture_label.lower() == low:
                 matched = dev
@@ -1065,22 +1188,39 @@ def resolve_capture_device(
                 if low in dev.name.lower():
                     matched = dev
                     break
-        if matched is not None:
-            collides = (
-                (preferred_output is not None and are_same_physical_endpoint(matched, preferred_output))
-                or (secondary_output is not None and are_same_physical_endpoint(matched, secondary_output))
-            )
-            if avoid_collision and collides:
-                alt = find_non_colliding_capture_device(
-                    preferred_output, secondary_output=secondary_output, inputs=inputs
+
+    if prefer_virtual_cable:
+        vc_dev = find_preferred_virtual_capture_device(
+            preferred_output,
+            secondary_output=secondary_output,
+            inputs=inputs,
+        )
+        if vc_dev is not None:
+            if matched is not None and is_virtual_audio_cable(matched.name):
+                collides_vc = (
+                    (preferred_output is not None and are_same_physical_endpoint(matched, preferred_output))
+                    or (secondary_output is not None and are_same_physical_endpoint(matched, secondary_output))
                 )
-                if alt is not None:
-                    log_audio(
-                        f"Auto-colisión evitada: Origen '{matched.name}' coincidía con salida -> reasignado a '{alt.name}'.",
-                        "INFO",
-                    )
-                    return alt
-            return matched
+                if not collides_vc:
+                    return matched
+            return vc_dev
+
+    if matched is not None:
+        collides = (
+            (preferred_output is not None and are_same_physical_endpoint(matched, preferred_output))
+            or (secondary_output is not None and are_same_physical_endpoint(matched, secondary_output))
+        )
+        if avoid_collision and collides:
+            alt = find_non_colliding_capture_device(
+                preferred_output, secondary_output=secondary_output, inputs=inputs
+            )
+            if alt is not None:
+                log_audio(
+                    f"Auto-colisión evitada: Origen '{matched.name}' coincidía con salida -> reasignado a '{alt.name}'.",
+                    "INFO",
+                )
+                return alt
+        return matched
 
     if avoid_collision and preferred_output is not None:
         safe_alt = find_non_colliding_capture_device(

@@ -577,6 +577,8 @@ def diagnose_browser_routing(
         "browsers_on_capture_count": len(browsers_on_capture),
         "browsers_direct_output_count": len(browsers_direct_to_output),
         "browsers_mismatch_count": len(browsers_other_endpoint),
+        "direct_output_browsers": browsers_direct_to_output,
+        "offending_browsers": browsers_direct_to_output + browsers_other_endpoint,
         "session_labels": unique_labels,
         "sessions": active_browsers,
     }

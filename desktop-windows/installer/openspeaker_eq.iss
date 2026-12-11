@@ -1,4 +1,4 @@
-﻿; Script de Inno Setup 6 para OpenSpeaker EQ (Aplicación Autónoma para Windows 10/11)
+; Script de Inno Setup 6 para OpenSpeaker EQ (Aplicación Autónoma para Windows 10/11)
 ; Genera OpenSpeaker-EQ-Setup.exe completamente independiente sin drivers externos.
 
 #ifndef DistDir
@@ -10,7 +10,7 @@
 #endif
 
 #ifndef AppVersion
-  #define AppVersion "2.0.0"
+  #define AppVersion "2.1.0"
 #endif
 
 [Setup]

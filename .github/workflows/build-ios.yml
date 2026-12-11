@@ -8,6 +8,8 @@ on:
       - "ios-app/**"
       - "data/speakers.json"
       - ".github/workflows/build-ios.yml"
+    tags:
+      - "v*"
   pull_request:
     branches:
       - main
@@ -16,6 +18,11 @@ on:
       - "data/speakers.json"
       - ".github/workflows/build-ios.yml"
   workflow_dispatch:
+  release:
+    types: [published]
+
+permissions:
+  contents: write
 
 jobs:
   build-ios:
@@ -59,3 +66,9 @@ jobs:
           name: OpenSpeaker-EQ-iOS-unsigned
           path: OpenSpeaker-EQ-iOS-unsigned.ipa
           retention-days: 90
+
+      - name: Adjuntar IPA a GitHub Release (tags v* o release)
+        if: github.event_name == 'release' || startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: OpenSpeaker-EQ-iOS-unsigned.ipa

@@ -1,5 +1,3 @@
-# Archivo: README.md
-
 <div align="center">
   <img src="web-pwa/icons/icon-192.png" alt="Logo de OpenSpeaker EQ" width="128" height="128" />
   <h1>OpenSpeaker EQ v2.1</h1>

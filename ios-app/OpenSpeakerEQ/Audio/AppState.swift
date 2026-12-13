@@ -5,7 +5,7 @@ import Combine
 public final class AppState: ObservableObject {
     public static let shared = AppState()
 
-    @Published public var deviceClassView: String = "speaker" // "speaker" or "headphone"
+    @Published public var deviceClassView: String = "speaker"
     @Published public var hpCategoryFilter: String = "all"
     @Published public var selectedSpeakerId: String = "cat-compact-passive-radiator"
     @Published public var presetId: String = "flat_target"
@@ -35,22 +35,43 @@ public final class AppState: ObservableObject {
     private var cancellables = Set<AnyCancellable>()
 
     private init() {
-        // Sync with AudioDspEngine whenever settings change
-        Publishers.CombineLatest4(
-            $selectedSpeakerId,
-            $presetId,
-            $userOffsetsDb,
-            $bypassed
-        )
-        .sink { [weak self] _, _, _, _ in
+        _ = DeviceRouteManager.shared
+
+        Publishers.MergeMany([
+            $deviceClassView.map { _ in () }.eraseToAnyPublisher(),
+            $selectedSpeakerId.map { _ in () }.eraseToAnyPublisher(),
+            $presetId.map { _ in () }.eraseToAnyPublisher(),
+            $userOffsetsDb.map { _ in () }.eraseToAnyPublisher(),
+            $bassBoostPct.map { _ in () }.eraseToAnyPublisher(),
+            $vocalClarityPct.map { _ in () }.eraseToAnyPublisher(),
+            $safeLoudnessPct.map { _ in () }.eraseToAnyPublisher(),
+            $tabVolumePct.map { _ in () }.eraseToAnyPublisher(),
+            $hpfEnabled.map { _ in () }.eraseToAnyPublisher(),
+            $limiterEnabled.map { _ in () }.eraseToAnyPublisher(),
+            $bypassed.map { _ in () }.eraseToAnyPublisher(),
+            $placementMode.map { _ in () }.eraseToAnyPublisher(),
+            $fitMode.map { _ in () }.eraseToAnyPublisher(),
+            $crossfeedEnabled.map { _ in () }.eraseToAnyPublisher(),
+            $sibilanceGuardEnabled.map { _ in () }.eraseToAnyPublisher(),
+            $sibilanceCutDb.map { _ in () }.eraseToAnyPublisher(),
+            $notchFilters.map { _ in () }.eraseToAnyPublisher(),
+            $monoMode.map { _ in () }.eraseToAnyPublisher(),
+            $balanceLr.map { _ in () }.eraseToAnyPublisher(),
+            $swapLr.map { _ in () }.eraseToAnyPublisher(),
+            $invertPolarity.map { _ in () }.eraseToAnyPublisher()
+        ])
+        .receive(on: DispatchQueue.main)
+        .sink { [weak self] in
             self?.updateEngine()
         }
         .store(in: &cancellables)
+
+        updateEngine()
     }
 
     public var activeSpeaker: SpeakerModel {
         let all = SpeakerCatalog.shared.speakers
-        return all.first(where: { $0.id == selectedSpeakerId }) ?? all[0]
+        return all.first(where: { $0.id == selectedSpeakerId }) ?? all.first ?? SpeakerCatalog.fallbackSpeakers[0]
     }
 
     public var currentDspResult: DspProfileResult {
@@ -73,6 +94,24 @@ public final class AppState: ObservableObject {
             swapLr: swapLr,
             invertPolarity: invertPolarity
         )
+    }
+
+    public func switchDeviceClass(_ newClass: String) {
+        deviceClassView = newClass
+        if newClass == "speaker" {
+            hpCategoryFilter = "all"
+            if presetId == "harman_smooth" || EqCalculator.headphonePresets[presetId] != nil {
+                presetId = "flat_target"
+            }
+        } else {
+            if presetId == "flat_target" || EqCalculator.speakerPresets[presetId] != nil {
+                presetId = "harman_smooth"
+            }
+        }
+        let matches = SpeakerCatalog.shared.search(query: "", deviceClass: newClass, category: hpCategoryFilter)
+        if !matches.contains(where: { $0.id == selectedSpeakerId }), let first = matches.first {
+            selectedSpeakerId = first.id
+        }
     }
 
     public func updateEngine() {

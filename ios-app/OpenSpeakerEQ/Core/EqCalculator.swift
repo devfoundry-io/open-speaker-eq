@@ -6,11 +6,17 @@ public struct NotchFilter: Codable, Identifiable, Sendable {
     public var gainDb: Double
     public var q: Double
 
-    public init(fc: Double, gainDb: Double = -4.0, q: Double = 6.0) {
+    public init(id: UUID = UUID(), fc: Double, gainDb: Double = -4.0, q: Double = 6.0) {
+        self.id = id
         self.fc = fc
         self.gainDb = gainDb
         self.q = q
     }
+}
+
+public struct AnySendable: @unchecked Sendable {
+    public let value: Any
+    public init(_ value: Any) { self.value = value }
 }
 
 public struct DspProfileResult: Sendable {
@@ -27,11 +33,6 @@ public struct DspProfileResult: Sendable {
     public let notchFilters: [NotchFilter]
     public let placement: [String: String]?
     public let fit: [String: String]?
-}
-
-public struct AnySendable: Sendable {
-    public let value: Any
-    public init(_ value: Any) { self.value = value }
 }
 
 public final class EqCalculator: @unchecked Sendable {
@@ -55,7 +56,7 @@ public final class EqCalculator: @unchecked Sendable {
     ]
 
     public static func roundToHalf(_ val: Double) -> Double {
-        return (val * 2).rounded() / 2.0
+        return (val * 2.0).rounded() / 2.0
     }
 
     public static func calculateDspProfile(
@@ -83,9 +84,8 @@ public final class EqCalculator: @unchecked Sendable {
 
         let presets = isHp ? headphonePresets : speakerPresets
         let presetOffsets = presets[presetId] ?? Array(repeating: 0.0, count: 10)
-        let userGains = userOffsetsDb?.count == 10 ? userOffsetsDb! : Array(repeating: 0.0, count: 10)
+        let userGains = (userOffsetsDb?.count == 10) ? (userOffsetsDb ?? Array(repeating: 0.0, count: 10)) : Array(repeating: 0.0, count: 10)
 
-        // Placement / Fit modifiers
         var extraOffsets = Array(repeating: 0.0, count: 10)
         var placementInfo: [String: String]? = nil
         var fitInfo: [String: String]? = nil
@@ -120,7 +120,6 @@ public final class EqCalculator: @unchecked Sendable {
             }
         }
 
-        // Effects (Bass Boost, Vocal Clarity)
         let bassGain = (bassBoostPct / 100.0) * 5.0
         extraOffsets[0] += bassGain
         extraOffsets[1] += bassGain * 0.6
@@ -139,20 +138,16 @@ public final class EqCalculator: @unchecked Sendable {
             combined[i] = baseGains[i] + presetOffsets[i] + userGains[i] + extraOffsets[i]
         }
 
-        // HPF frequency calculation
-        let hpfHz = isHp ? 25 : (speaker.specs.freqMinHz < 50 ? 40 : Int(max(35, min(120, speaker.specs.freqMinHz * 0.8))));
+        let hpfHz = isHp ? 25 : (speaker.specs.freqMinHz < 50 ? 40 : Int(max(35, min(120, speaker.specs.freqMinHz * 0.8))))
 
-        // Sibilance Guard
         let sibHz = sibilanceGuardHz ?? speaker.sibilanceGuardHz ?? 7000
         let sibActive = sibilanceGuardEnabled ?? (speaker.sibilanceGuardHz != nil || isHp)
         var finalGains = combined
         if sibActive {
-            // attenuate around 7k-9k
             finalGains[7] += sibilanceCutDb * 0.6
             finalGains[8] += sibilanceCutDb
         }
 
-        // Evaluate max boost for pre-gain headroom (-9 dB limit)
         let maxBoost = finalGains.max() ?? 0.0
         let preGainDb = roundToHalf(max(0.0, maxBoost) * -1.0)
         let clampedPreGain = max(-9.0, min(0.0, preGainDb))
@@ -162,7 +157,7 @@ public final class EqCalculator: @unchecked Sendable {
             "feedRatio": AnySendable(0.32)
         ] : nil
 
-        let sibState: [String: AnySendable]? = [
+        let sibState: [String: AnySendable] = [
             "enabled": AnySendable(sibActive),
             "freqHz": AnySendable(sibHz),
             "gainDb": AnySendable(sibActive ? sibilanceCutDb : 0.0)

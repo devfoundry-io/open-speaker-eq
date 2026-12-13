@@ -5,13 +5,14 @@ public struct CalibrationSheetView: View {
     @EnvironmentObject var appState: AppState
     @State private var step: Int = 1
 
+    public init() {}
+
     public var body: some View {
         NavigationView {
             ZStack {
                 Theme.bgDeep.ignoresSafeArea()
 
                 VStack(spacing: 24) {
-                    // Step Indicator
                     HStack(spacing: 8) {
                         ForEach(1...3, id: \.self) { s in
                             Circle()
@@ -67,7 +68,6 @@ public struct CalibrationSheetView: View {
 
                     Spacer()
 
-                    // Action Button
                     Button(action: {
                         if step < 3 {
                             step += 1
@@ -90,7 +90,7 @@ public struct CalibrationSheetView: View {
             .navigationTitle("Asistente de Calibración")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
+                ToolbarItem(placement: .navigationBarLeading) {
                     Button("Cerrar") { dismiss() }
                         .foregroundColor(Theme.textSecondary)
                 }

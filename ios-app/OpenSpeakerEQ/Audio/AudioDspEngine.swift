@@ -3,16 +3,19 @@ import AVFoundation
 import Accelerate
 import Combine
 
+@MainActor
 public final class AudioDspEngine: ObservableObject {
     public static let shared = AudioDspEngine()
 
     private let engine = AVAudioEngine()
     private let playerNode = AVAudioPlayerNode()
-    private let eqNode = AVAudioUnitEQ(numberOfBands: 12) // 10 ISO + HPF + Notch/Sibilance
+    private let inputMixerNode = AVAudioMixerNode()
+    private let eqNode = AVAudioUnitEQ(numberOfBands: 12) // 0: HPF, 1..10: ISO, 11: Notch
     private let mixerNode = AVAudioMixerNode()
     private let limiterNode = AVAudioUnitDynamicsProcessor()
 
     private var sourceNode: AVAudioSourceNode?
+    private var playbackToken: Int = 0
     public let testSignalGenerator = TestSignalGenerator()
 
     @Published public var rtaSpectrum: [Float] = Array(repeating: 0.0, count: 32)
@@ -20,27 +23,35 @@ public final class AudioDspEngine: ObservableObject {
     @Published public var currentRms: Float = 0.0
 
     private var isBypassed: Bool = false
-    private var cancellables = Set<AnyCancellable>()
 
     private init() {
         setupAudioEngine()
     }
 
+    private func resolvedAudioFormat() -> AVAudioFormat {
+        let outputFormat = engine.outputNode.inputFormat(forBus: 0)
+        if outputFormat.sampleRate > 0 && outputFormat.channelCount > 0 {
+            return outputFormat
+        }
+        return AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 2)
+            ?? AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48000, channels: 2, interleaved: false)!
+    }
+
     private func setupAudioEngine() {
         engine.attach(playerNode)
+        engine.attach(inputMixerNode)
         engine.attach(eqNode)
         engine.attach(mixerNode)
         engine.attach(limiterNode)
 
-        let format = engine.outputNode.inputFormat(forBus: 0)
+        let format = resolvedAudioFormat()
 
-        // Connect nodes
-        engine.connect(playerNode, to: eqNode, format: format)
+        engine.connect(playerNode, to: inputMixerNode, format: format)
+        engine.connect(inputMixerNode, to: eqNode, format: format)
         engine.connect(eqNode, to: mixerNode, format: format)
         engine.connect(mixerNode, to: limiterNode, format: format)
         engine.connect(limiterNode, to: engine.outputNode, format: format)
 
-        // Configure Limiter (-0.8 dBFS ceiling)
         limiterNode.threshold.value = -0.8
         limiterNode.headRoom.value = 0.5
         limiterNode.expansionRatio.value = 1.0
@@ -54,8 +65,23 @@ public final class AudioDspEngine: ObservableObject {
             try engine.start()
             isRunning = true
         } catch {
+            isRunning = false
             print("Error iniciando AVAudioEngine: \(error)")
         }
+    }
+
+    private nonisolated static func computeRms(from buffer: AVAudioPCMBuffer) -> Float {
+        guard let channelData = buffer.floatChannelData, buffer.frameLength > 0 else {
+            return 0.0
+        }
+        let samples = UnsafeBufferPointer(start: channelData.pointee, count: Int(buffer.frameLength))
+        return vDSP.rootMeanSquare(samples)
+    }
+
+    private static func qToOctaveBandwidth(_ q: Double) -> Float {
+        let safeQ = max(0.5, q)
+        let bw = (2.0 / log(2.0)) * asinh(1.0 / (2.0 * safeQ))
+        return Float(max(0.05, min(5.0, bw)))
     }
 
     public func applyDspProfile(result: DspProfileResult, bypassed: Bool, tabVolume: Float, balance: Float, mono: Bool) {
@@ -64,56 +90,49 @@ public final class AudioDspEngine: ObservableObject {
 
         if bypassed {
             for b in bands { b.bypass = true }
-            mixerNode.outputVolume = tabVolume
+            mixerNode.outputVolume = max(0.0, min(1.5, tabVolume))
+            mixerNode.pan = mono ? 0.0 : max(-1.0, min(1.0, balance))
             return
         }
 
-        // Band 0: HPF
         let hpf = bands[0]
         hpf.filterType = .highPass
         hpf.frequency = Float(result.hpfHz)
-        hpf.gain = 0
+        hpf.gain = 0.0
         hpf.bandwidth = 0.7
         hpf.bypass = false
 
-        // Bands 1-10: ISO 10 bands + user offsets + preset
-        for (i, hz) in result.bandsHz.enumerated() {
+        for (i, hz) in result.bandsHz.enumerated() where i + 1 < bands.count {
             let b = bands[i + 1]
             b.filterType = .parametric
             b.frequency = Float(hz)
-            b.gain = Float(result.finalGains[i])
+            b.gain = Float(i < result.finalGains.count ? result.finalGains[i] : 0.0)
             b.bandwidth = 1.0
             b.bypass = false
         }
 
-        // Band 11: Notch or Sibilance
         let notchBand = bands[11]
         if let firstNotch = result.notchFilters.first {
             notchBand.filterType = .parametric
             notchBand.frequency = Float(firstNotch.fc)
             notchBand.gain = Float(firstNotch.gainDb)
-            notchBand.bandwidth = Float(firstNotch.q)
+            notchBand.bandwidth = Self.qToOctaveBandwidth(firstNotch.q)
             notchBand.bypass = false
         } else {
             notchBand.bypass = true
         }
 
-        // Mixer volume & Preamp
         let preampLinear = pow(10.0, Float(result.preGainDb) / 20.0)
-        mixerNode.outputVolume = tabVolume * preampLinear
-        mixerNode.pan = balance
+        mixerNode.outputVolume = max(0.0, min(1.5, tabVolume * preampLinear))
+        mixerNode.pan = mono ? 0.0 : max(-1.0, min(1.0, balance))
     }
 
     private func setupRtaTap(format: AVAudioFormat) {
+        mixerNode.removeTap(onBus: 0)
         mixerNode.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
-            guard let self = self, let channelData = buffer.floatChannelData else { return }
-            let channelDataValue = channelData.pointee
-            let frameLength = UInt32(buffer.frameLength)
-
-            var rms: Float = 0
-            vDSP_rmsqv(channelDataValue, 1, &rms, vDSP_Length(frameLength))
-            DispatchQueue.main.async {
-                self.currentRms = rms
+            let rms = AudioDspEngine.computeRms(from: buffer)
+            Task { @MainActor [weak self] in
+                self?.currentRms = rms
             }
         }
     }
@@ -124,31 +143,44 @@ public final class AudioDspEngine: ObservableObject {
         testSignalGenerator.isPlaying = enabled
 
         if enabled && sourceNode == nil {
-            let format = engine.outputNode.inputFormat(forBus: 0)
-            let node = testSignalGenerator.makeSourceNode(sampleRate: format.sampleRate)
+            let format = resolvedAudioFormat()
+            let node = testSignalGenerator.makeSourceNode(format: format)
             sourceNode = node
             engine.attach(node)
-            engine.connect(node, to: eqNode, format: format)
+            engine.connect(node, to: inputMixerNode, format: format)
             if !engine.isRunning {
                 try? engine.start()
+                isRunning = engine.isRunning
             }
-            node.play()
         } else if !enabled, let node = sourceNode {
-            node.stop()
+            engine.disconnectNodeOutput(node)
             engine.detach(node)
             sourceNode = nil
         }
     }
 
     public func playTrack(url: URL) {
-        guard url.startAccessingSecurityScopedResource() else { return }
-        defer { url.stopAccessingSecurityScopedResource() }
+        let didAccess = url.startAccessingSecurityScopedResource()
+        defer {
+            if didAccess {
+                url.stopAccessingSecurityScopedResource()
+            }
+        }
 
         do {
             let file = try AVAudioFile(forReading: url)
+            playbackToken += 1
+            let activeToken = playbackToken
             playerNode.stop()
+            if !engine.isRunning {
+                try engine.start()
+                isRunning = engine.isRunning
+            }
             playerNode.scheduleFile(file, at: nil) { [weak self] in
-                self?.playerNode.play()
+                Task { @MainActor [weak self] in
+                    guard let self = self, self.playbackToken == activeToken else { return }
+                    LocalLibraryManager.shared.isPlaying = false
+                }
             }
             playerNode.play()
         } catch {
@@ -161,6 +193,10 @@ public final class AudioDspEngine: ObservableObject {
     }
 
     public func resumeTrack() {
+        if !engine.isRunning {
+            try? engine.start()
+            isRunning = engine.isRunning
+        }
         playerNode.play()
     }
 }

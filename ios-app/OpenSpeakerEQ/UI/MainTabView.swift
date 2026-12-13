@@ -3,6 +3,8 @@ import SwiftUI
 public struct MainTabView: View {
     @EnvironmentObject var appState: AppState
 
+    public init() {}
+
     public var body: some View {
         TabView(selection: $appState.activeTab) {
             EqualizerView()
@@ -29,6 +31,6 @@ public struct MainTabView: View {
                 }
                 .tag(3)
         }
-        .accentColor(Theme.accentCian)
+        .tint(Theme.accentCian)
     }
 }

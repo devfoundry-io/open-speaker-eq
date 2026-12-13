@@ -3,11 +3,14 @@ import SwiftUI
 public struct EqCurveCanvasView: View {
     @ObservedObject var appState: AppState
 
+    public init(appState: AppState) {
+        self.appState = appState
+    }
+
     public var body: some View {
         Canvas { context, size in
             let rect = CGRect(origin: .zero, size: size)
-            let bgPath = Path(rect)
-            context.fill(bgPath, with: .color(Theme.bgDeep))
+            context.fill(Path(rect), with: .color(Theme.bgDeep))
 
             let result = appState.currentDspResult
             let padLeft: CGFloat = 28
@@ -17,7 +20,10 @@ public struct EqCurveCanvasView: View {
             let plotW = size.width - padLeft - padRight
             let plotH = size.height - padTop - padBottom
 
-            // Draw grid lines (-12dB, 0dB, +12dB)
+            guard plotW > 10, plotH > 10, result.finalGains.count == result.bandsHz.count else {
+                return
+            }
+
             [-12.0, 0.0, 12.0].forEach { db in
                 let y = padTop + ((15.0 - max(-15.0, min(15.0, db))) / 30.0) * plotH
                 var path = Path()
@@ -25,21 +31,19 @@ public struct EqCurveCanvasView: View {
                 path.addLine(to: CGPoint(x: size.width - padRight, y: y))
                 context.stroke(path, with: .color(db == 0 ? Theme.borderColor : Theme.controlBg), lineWidth: db == 0 ? 1.5 : 1.0)
 
-                // Label
                 let text = Text("\(db > 0 ? "+" : "")\(Int(db))")
                     .font(.system(size: 9, design: .monospaced))
                     .foregroundColor(Theme.textSecondary)
                 context.draw(text, at: CGPoint(x: padLeft - 14, y: y))
             }
 
-            // Draw curve connecting final gains
             let minHz: Double = 20
             let maxHz: Double = 20000
             let freqToX: (Double) -> CGFloat = { f in
-                return padLeft + CGFloat((log10(f / minHz) / log10(maxHz / minHz))) * plotW
+                padLeft + CGFloat(log10(f / minHz) / log10(maxHz / minHz)) * plotW
             }
             let dbToY: (Double) -> CGFloat = { db in
-                return padTop + CGFloat(((15.0 - max(-15.0, min(15.0, db))) / 30.0)) * plotH
+                padTop + CGFloat((15.0 - max(-15.0, min(15.0, db))) / 30.0) * plotH
             }
 
             var curvePath = Path()
@@ -55,7 +59,6 @@ public struct EqCurveCanvasView: View {
 
             context.stroke(curvePath, with: .color(appState.bypassed ? Theme.textSecondary : Theme.accentCian), lineWidth: 2.5)
 
-            // Draw points
             for (idx, f) in result.bandsHz.enumerated() {
                 let x = freqToX(f)
                 let y = dbToY(result.finalGains[idx])

@@ -4,8 +4,15 @@ import UniformTypeIdentifiers
 public struct PlayerView: View {
     @ObservedObject private var library = LocalLibraryManager.shared
     @State private var showingFileImporter = false
-    @State private var sleepTimerMinutes: Int = 0
-    @State private var sleepTimerEndsAt: Date? = nil
+
+    public init() {}
+
+    private var supportedAudioTypes: [UTType] {
+        var types: [UTType] = [.audio, .mp3, .wav, .mpeg4Audio, .aiff]
+        if let flac = UTType(filenameExtension: "flac") { types.append(flac) }
+        if let aac = UTType(filenameExtension: "aac") { types.append(aac) }
+        return types
+    }
 
     public var body: some View {
         NavigationView {
@@ -13,7 +20,6 @@ public struct PlayerView: View {
                 Theme.bgDeep.ignoresSafeArea()
 
                 VStack(spacing: 24) {
-                    // Album Art / Visualizer Placeholder
                     ZStack {
                         RoundedRectangle(cornerRadius: 24)
                             .fill(Theme.cardBg)
@@ -26,7 +32,6 @@ public struct PlayerView: View {
                     }
                     .padding(.top, 20)
 
-                    // Track Title & Artist
                     VStack(spacing: 6) {
                         Text(currentTrackTitle)
                             .font(.system(size: 18, weight: .bold))
@@ -39,7 +44,6 @@ public struct PlayerView: View {
                             .foregroundColor(Theme.textSecondary)
                     }
 
-                    // Transport Controls
                     HStack(spacing: 36) {
                         Button(action: {
                             if library.currentIndex > 0 {
@@ -77,7 +81,6 @@ public struct PlayerView: View {
                         }
                     }
 
-                    // Import Files Button
                     Button(action: { showingFileImporter = true }) {
                         HStack {
                             Image(systemName: "folder.badge.plus")
@@ -92,7 +95,6 @@ public struct PlayerView: View {
                         .overlay(RoundedRectangle(cornerRadius: 12).stroke(Theme.borderColor, lineWidth: 1))
                     }
 
-                    // Playlist
                     VStack(alignment: .leading, spacing: 8) {
                         Text("Cola de Reproducción")
                             .font(.system(size: 12, weight: .semibold))
@@ -130,7 +132,7 @@ public struct PlayerView: View {
             .navigationBarTitleDisplayMode(.inline)
             .fileImporter(
                 isPresented: $showingFileImporter,
-                allowedContentTypes: [.audio, .mp3, .wav, .init(filenameExtension: "flac")!, .init(filenameExtension: "aac")!],
+                allowedContentTypes: supportedAudioTypes,
                 allowsMultipleSelection: true
             ) { result in
                 switch result {
@@ -153,7 +155,10 @@ public struct PlayerView: View {
     }
 
     private func playCurrentTrack() {
-        guard !library.playlist.isEmpty, library.currentIndex < library.playlist.count else { return }
+        guard !library.playlist.isEmpty, library.currentIndex < library.playlist.count else {
+            library.isPlaying = false
+            return
+        }
         let track = library.playlist[library.currentIndex]
         library.isPlaying = true
         AudioDspEngine.shared.playTrack(url: track.url)

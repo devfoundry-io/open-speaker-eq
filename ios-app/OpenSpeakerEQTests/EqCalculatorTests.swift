@@ -7,6 +7,8 @@ final class EqCalculatorTests: XCTestCase {
         let catalog = SpeakerCatalog.shared
         XCTAssertFalse(catalog.speakers.isEmpty, "El catálogo no debe estar vacío")
         XCTAssertTrue(catalog.speakers.count >= 2, "Debe contener al menos los bocinas/audífonos de fallback o JSON")
+        let headphones = catalog.search(query: "", deviceClass: "headphone")
+        XCTAssertFalse(headphones.isEmpty, "Debe contener perfiles de audífonos")
     }
 
     func testDspCalculatorPreGainCeiling() {

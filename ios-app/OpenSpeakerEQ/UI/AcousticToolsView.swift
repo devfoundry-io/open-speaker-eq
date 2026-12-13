@@ -6,6 +6,10 @@ public struct AcousticToolsView: View {
     @State private var sineFreq: Double = 1000.0
     @State private var isTestPlaying: Bool = false
 
+    public init(appState: AppState) {
+        self.appState = appState
+    }
+
     public var body: some View {
         NavigationView {
             ZStack {
@@ -13,7 +17,6 @@ public struct AcousticToolsView: View {
 
                 ScrollView {
                     VStack(spacing: 20) {
-                        // Test Signal Generator Card
                         VStack(alignment: .leading, spacing: 14) {
                             Text("Generador de Pruebas Acústicas")
                                 .font(.system(size: 14, weight: .bold))
@@ -38,7 +41,7 @@ public struct AcousticToolsView: View {
                                         Spacer()
                                     }
                                     Slider(value: $sineFreq, in: 40...4000, step: 10)
-                                        .accentColor(Theme.accentCian)
+                                        .tint(Theme.accentCian)
                                         .onChange(of: sineFreq) { val in
                                             if isTestPlaying {
                                                 AudioDspEngine.shared.toggleTestSignal(type: .sineTone, frequency: val, enabled: true)
@@ -46,7 +49,6 @@ public struct AcousticToolsView: View {
                                         }
 
                                     Button(action: {
-                                        // Add notch at current sine frequency
                                         let notch = NotchFilter(fc: sineFreq, gainDb: -4.0, q: 6.0)
                                         appState.notchFilters.append(notch)
                                         Theme.triggerHaptic(.medium)
@@ -86,7 +88,6 @@ public struct AcousticToolsView: View {
                         .overlay(RoundedRectangle(cornerRadius: 16).stroke(Theme.borderColor, lineWidth: 1))
                         .padding(.horizontal)
 
-                        // Sibilance & Notch active list
                         VStack(alignment: .leading, spacing: 12) {
                             Text("Filtros Notch y Sibilancia")
                                 .font(.system(size: 14, weight: .bold))
@@ -94,7 +95,7 @@ public struct AcousticToolsView: View {
 
                             Toggle("Guarda Anti-Sibilancia (7 kHz)", isOn: $appState.sibilanceGuardEnabled)
                                 .font(.system(size: 13, weight: .medium))
-                                .accentColor(Theme.accentCian)
+                                .tint(Theme.accentCian)
 
                             if !appState.notchFilters.isEmpty {
                                 ForEach(Array(appState.notchFilters.enumerated()), id: \.element.id) { idx, notch in
@@ -104,7 +105,7 @@ public struct AcousticToolsView: View {
                                             .foregroundColor(Theme.textSecondary)
                                         Spacer()
                                         Button("Eliminar") {
-                                            appState.notchFilters.remove(at: idx)
+                                            appState.notchFilters.removeAll { $0.id == notch.id }
                                             Theme.triggerHaptic(.light)
                                         }
                                         .font(.system(size: 11, weight: .bold))
@@ -126,7 +127,6 @@ public struct AcousticToolsView: View {
                         .overlay(RoundedRectangle(cornerRadius: 16).stroke(Theme.borderColor, lineWidth: 1))
                         .padding(.horizontal)
 
-                        // Safari Extension Guidance Card
                         VStack(alignment: .leading, spacing: 10) {
                             HStack {
                                 Image(systemName: "safari")

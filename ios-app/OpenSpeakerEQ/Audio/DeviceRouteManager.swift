@@ -2,6 +2,7 @@ import Foundation
 import AVFoundation
 import Combine
 
+@MainActor
 public final class DeviceRouteManager: ObservableObject {
     public static let shared = DeviceRouteManager()
 
@@ -20,7 +21,7 @@ public final class DeviceRouteManager: ObservableObject {
     public func setupAudioSession() {
         do {
             let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.playback, mode: .default, options: [.mixWithOthers, [.allowBluetooth, .allowBluetoothA2DP]])
+            try session.setCategory(.playback, mode: .default, options: [.mixWithOthers, .allowBluetoothA2DP])
             try session.setActive(true)
             updateCurrentRoute()
         } catch {
@@ -35,16 +36,21 @@ public final class DeviceRouteManager: ObservableObject {
         if let firstOutput = outputs.first {
             currentOutputName = firstOutput.portName
             let type = firstOutput.portType
-            isHeadphonesConnected = (type == .headphones || type == .bluetoothA2DP || type == .bluetoothHFP || type == .bluetoothLE || type == .usbAudio)
+            isHeadphonesConnected = (
+                type == .headphones ||
+                type == .bluetoothA2DP ||
+                type == .bluetoothHFP ||
+                type == .bluetoothLE ||
+                type == .usbAudio
+            )
         }
     }
 
     private func observeRouteChanges() {
         NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification)
-            .sink { [weak self] notification in
-                guard let self = self else { return }
-                DispatchQueue.main.async {
-                    self.updateCurrentRoute()
+            .sink { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.updateCurrentRoute()
                 }
             }
             .store(in: &cancellables)
@@ -53,6 +59,5 @@ public final class DeviceRouteManager: ObservableObject {
     private func observeVolume() {
         let session = AVAudioSession.sharedInstance()
         systemVolume = session.outputVolume
-        // Observe output volume changes via KVO if needed or route notification
     }
 }

@@ -7,6 +7,7 @@ on:
     paths:
       - "ios-app/**"
       - "data/speakers.json"
+      - "web-pwa/icons/**"
       - ".github/workflows/build-ios.yml"
     tags:
       - "v*"
@@ -16,6 +17,7 @@ on:
     paths:
       - "ios-app/**"
       - "data/speakers.json"
+      - "web-pwa/icons/**"
       - ".github/workflows/build-ios.yml"
   workflow_dispatch:
   release:
@@ -34,31 +36,92 @@ jobs:
       - name: Instalar XcodeGen
         run: brew install xcodegen
 
-      - name: Copiar altavoz y base de datos de audífonos
+      - name: Preparar recursos e íconos antes de XcodeGen
         run: |
-          mkdir -p ios-app/OpenSpeakerEQ/Resources
+          mkdir -p ios-app/OpenSpeakerEQ/Resources/Assets.xcassets/AppIcon.appiconset
           mkdir -p ios-app/SafariExtension/Resources/data
+          mkdir -p ios-app/SafariExtension/Resources/icons
           cp data/speakers.json ios-app/OpenSpeakerEQ/Resources/speakers.json
           cp data/speakers.json ios-app/SafariExtension/Resources/data/speakers.json
+          cp web-pwa/icons/icon-48.png ios-app/SafariExtension/Resources/icons/icon-48.png
+          cp web-pwa/icons/icon-128.png ios-app/SafariExtension/Resources/icons/icon-128.png
+          cp web-pwa/icons/icon-192.png ios-app/SafariExtension/Resources/icons/icon-192.png
+          cp web-pwa/icons/icon-512.png ios-app/SafariExtension/Resources/icons/icon-512.png
+          sips -z 1024 1024 web-pwa/icons/icon-512.png --out ios-app/OpenSpeakerEQ/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png
 
       - name: Generar proyecto Xcode con XcodeGen
         run: |
-          cd ios-app
-          xcodegen generate
+          xcodegen generate --spec ios-app/project.yml
 
       - name: Ejecutar Pruebas Unitarias de DSP en Simulador iOS
         run: |
-          cd ios-app
-          xcodebuild test -project OpenSpeakerEQ.xcodeproj -scheme OpenSpeakerEQ -destination 'platform=iOS Simulator,name=iPhone 15' CODE_SIGNING_ALLOWED=NO
+          SIM_ID=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          data = json.load(sys.stdin)
+          for runtime, devs in sorted(data.get("devices", {}).items(), reverse=True):
+              if "iOS" not in runtime:
+                  continue
+              for d in devs:
+                  if d.get("isAvailable") and "iPhone" in d.get("name", ""):
+                      print(d["udid"])
+                      sys.exit(0)
+          ' || true)
 
-      - name: Compilar IPA sin firmar para dispositivo
+          if [ -n "$SIM_ID" ]; then
+            echo "Usando simulador iOS disponible: $SIM_ID"
+            xcodebuild test \
+              -project ios-app/OpenSpeakerEQ.xcodeproj \
+              -scheme OpenSpeakerEQ \
+              -destination "platform=iOS Simulator,id=$SIM_ID" \
+              CODE_SIGNING_ALLOWED=NO \
+              CODE_SIGNING_REQUIRED=NO \
+              CODE_SIGN_IDENTITY="" \
+              DEVELOPMENT_TEAM=""
+          else
+            echo "Sin simulador iPhone específico; compilando pruebas en destino genérico"
+            xcodebuild build-for-testing \
+              -project ios-app/OpenSpeakerEQ.xcodeproj \
+              -scheme OpenSpeakerEQ \
+              -destination "generic/platform=iOS Simulator" \
+              CODE_SIGNING_ALLOWED=NO \
+              CODE_SIGNING_REQUIRED=NO \
+              CODE_SIGN_IDENTITY="" \
+              DEVELOPMENT_TEAM=""
+          fi
+
+      - name: Compilar IPA sin firmar para dispositivo y verificar App Extension
         run: |
-          cd ios-app
-          xcodebuild archive -project OpenSpeakerEQ.xcodeproj -scheme OpenSpeakerEQ -configuration Release -archivePath build/OpenSpeakerEQ.xcarchive CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=""
-          mkdir -p Payload
-          cp -r build/OpenSpeakerEQ.xcarchive/Products/Applications/OpenSpeakerEQ.app Payload/
-          zip -r ../OpenSpeaker-EQ-iOS-unsigned.ipa Payload
-          rm -rf Payload build
+          xcodebuild \
+            -project ios-app/OpenSpeakerEQ.xcodeproj \
+            -scheme OpenSpeakerEQ \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination "generic/platform=iOS" \
+            -derivedDataPath ios-app/build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            build
+
+          APP_PATH="ios-app/build/Build/Products/Release-iphoneos/OpenSpeakerEQ.app"
+          APPEX_PATH="$APP_PATH/PlugIns/OpenSpeakerSafariExtension.appex"
+
+          if [ ! -d "$APP_PATH" ]; then
+            echo "ERROR: No se generó el bundle principal en $APP_PATH"
+            exit 1
+          fi
+
+          if [ ! -d "$APPEX_PATH" ]; then
+            echo "ERROR: La extensión de Safari no fue embebida en $APPEX_PATH"
+            exit 1
+          fi
+
+          rm -rf ios-app/Payload OpenSpeaker-EQ-iOS-unsigned.ipa
+          mkdir -p ios-app/Payload
+          cp -R "$APP_PATH" ios-app/Payload/
+          (cd ios-app && zip -qry ../OpenSpeaker-EQ-iOS-unsigned.ipa Payload)
+          rm -rf ios-app/Payload ios-app/build
 
       - name: Subir artefacto IPA sin firmar
         uses: actions/upload-artifact@v4

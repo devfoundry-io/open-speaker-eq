@@ -5,6 +5,8 @@ public struct EqualizerView: View {
     @State private var showingCalibrationSheet = false
     @State private var searchText = ""
 
+    public init() {}
+
     public var body: some View {
         NavigationView {
             ZStack {
@@ -12,11 +14,9 @@ public struct EqualizerView: View {
 
                 ScrollView {
                     VStack(spacing: 16) {
-                        // Device Class Switcher [ Bocinas | Audífonos ]
                         HStack(spacing: 8) {
                             Button(action: {
-                                appState.deviceClassView = "speaker"
-                                appState.hpCategoryFilter = "all"
+                                appState.switchDeviceClass("speaker")
                                 Theme.triggerSelectionHaptic()
                             }) {
                                 HStack {
@@ -32,7 +32,7 @@ public struct EqualizerView: View {
                             }
 
                             Button(action: {
-                                appState.deviceClassView = "headphone"
+                                appState.switchDeviceClass("headphone")
                                 Theme.triggerSelectionHaptic()
                             }) {
                                 HStack {
@@ -49,13 +49,16 @@ public struct EqualizerView: View {
                         }
                         .padding(.horizontal)
 
-                        // Headphone category filter chips if headphone view
                         if appState.deviceClassView == "headphone" {
                             ScrollView(.horizontal, showsIndicators: false) {
                                 HStack(spacing: 8) {
                                     ForEach([("all", "Todos"), ("over_ear_closed", "Over-Ear"), ("iem_wired", "IEM"), ("tws_in_ear", "TWS"), ("gaming_headset", "Gaming"), ("open_ear_bone", "Open-Ear")], id: \.0) { catId, catName in
                                         Button(action: {
                                             appState.hpCategoryFilter = catId
+                                            let matches = SpeakerCatalog.shared.search(query: searchText, deviceClass: "headphone", category: catId)
+                                            if !matches.contains(where: { $0.id == appState.selectedSpeakerId }), let first = matches.first {
+                                                appState.selectedSpeakerId = first.id
+                                            }
                                             Theme.triggerSelectionHaptic()
                                         }) {
                                             Text(catName)
@@ -76,7 +79,6 @@ public struct EqualizerView: View {
                             }
                         }
 
-                        // Speaker / Headphone Selector Picker
                         VStack(alignment: .leading, spacing: 6) {
                             Text(appState.deviceClassView == "headphone" ? "Tu audífono" : "Tu bocina")
                                 .font(.system(size: 12, weight: .semibold))
@@ -96,13 +98,12 @@ public struct EqualizerView: View {
                         }
                         .padding(.horizontal)
 
-                        // Status Banner & A/B/C Bypass & Pre-gain
                         HStack(spacing: 12) {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(appState.bypassed ? "A/B: Sonido Original" : "EQ Activo")
                                     .font(.system(size: 14, weight: .bold))
                                     .foregroundColor(appState.bypassed ? Theme.warningAmber : Theme.accentGreen)
-                                Text("Pre-Gain: \(appState.currentDspResult.preGainDb, specifier: "%.1f") dB · HPF \(appState.currentDspResult.hpfHz) Hz")
+                                Text(String(format: "Pre-Gain: %.1f dB · HPF %d Hz", appState.currentDspResult.preGainDb, appState.currentDspResult.hpfHz))
                                     .font(.system(size: 11, design: .monospaced))
                                     .foregroundColor(Theme.textSecondary)
                             }
@@ -128,16 +129,14 @@ public struct EqualizerView: View {
                         .overlay(RoundedRectangle(cornerRadius: 12).stroke(Theme.borderColor, lineWidth: 1))
                         .padding(.horizontal)
 
-                        // Analytical Curve Canvas
                         EqCurveCanvasView(appState: appState)
                             .padding(.horizontal)
 
-                        // Presets / Scenes
                         VStack(alignment: .leading, spacing: 8) {
                             Text("Escenas y Perfiles")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundColor(Theme.textSecondary)
-                            .padding(.horizontal)
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundColor(Theme.textSecondary)
+                                .padding(.horizontal)
 
                             ScrollView(.horizontal, showsIndicators: false) {
                                 HStack(spacing: 8) {
@@ -163,7 +162,6 @@ public struct EqualizerView: View {
                             }
                         }
 
-                        // 10 ISO Bands Sliders
                         VStack(alignment: .leading, spacing: 10) {
                             HStack {
                                 Text("Ecualizador de 10 Bandas ISO")
@@ -182,11 +180,10 @@ public struct EqualizerView: View {
                             HStack(spacing: 8) {
                                 ForEach(0..<10, id: \.self) { idx in
                                     VStack(spacing: 6) {
-                                        Text("\(appState.userOffsetsDb[idx], specifier: "+%.1f;-%.1f;0.0")")
+                                        Text(formatGainDb(appState.userOffsetsDb[idx]))
                                             .font(.system(size: 9, design: .monospaced))
                                             .foregroundColor(Theme.accentCian)
 
-                                        // Vertical slider simulation or VStack slider
                                         ZStack {
                                             Capsule()
                                                 .fill(Theme.controlBg)
@@ -212,7 +209,7 @@ public struct EqualizerView: View {
                                             .frame(width: 120, height: 24)
                                         }
 
-                                        Text(EqCalculator.isoBandsHz[idx] >= 1000 ? "\(Int(EqCalculator.isoBandsHz[idx]/1000))k" : "\(Int(EqCalculator.isoBandsHz[idx]))")
+                                        Text(EqCalculator.isoBandsHz[idx] >= 1000 ? "\(Int(EqCalculator.isoBandsHz[idx] / 1000))k" : "\(Int(EqCalculator.isoBandsHz[idx]))")
                                             .font(.system(size: 9, design: .monospaced))
                                             .foregroundColor(Theme.textSecondary)
                                     }
@@ -226,7 +223,6 @@ public struct EqualizerView: View {
                             .padding(.horizontal)
                         }
 
-                        // Effects (Bass Boost, Vocal Clarity, Safe Loudness)
                         VStack(spacing: 12) {
                             SliderRow(title: "Refuerzo de Graves Seguros", value: $appState.bassBoostPct, range: 0...100, unit: "%")
                             SliderRow(title: "Claridad de Voces / Diálogo", value: $appState.vocalClarityPct, range: 0...100, unit: "%")
@@ -246,7 +242,7 @@ public struct EqualizerView: View {
             .navigationTitle("OpenSpeaker EQ")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: sobretudoPlacement()) {
+                ToolbarItem(placement: .navigationBarTrailing) {
                     Button(action: { showingCalibrationSheet = true }) {
                         Image(systemName: "wand.and.stars")
                             .foregroundColor(Theme.accentCian)
@@ -259,8 +255,9 @@ public struct EqualizerView: View {
         }
     }
 
-    private func sobretudoPlacement() -> ToolbarItemPlacement {
-        return .topBarTrailing
+    private func formatGainDb(_ gain: Double) -> String {
+        if abs(gain) < 0.05 { return "0.0" }
+        return String(format: "%+.1f", gain)
     }
 }
 
@@ -278,11 +275,11 @@ struct SliderRow: View {
                     .foregroundColor(Theme.textPrimary)
                 Spacer()
                 Text("\(Int(value))\(unit)")
-                    .font(.system(size: 12, design: .monospaced, weight: .bold))
+                    .font(.system(size: 12, weight: .bold, design: .monospaced))
                     .foregroundColor(Theme.accentCian)
             }
             Slider(value: $value, in: range, step: 1)
-                .accentColor(Theme.accentCian)
+                .tint(Theme.accentCian)
         }
     }
 }

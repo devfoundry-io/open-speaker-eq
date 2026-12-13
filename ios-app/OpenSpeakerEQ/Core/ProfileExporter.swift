@@ -1,5 +1,6 @@
 import Foundation
 import UIKit
+import CoreImage
 import CoreImage.CIFilterBuiltins
 
 public final class ProfileExporter {
@@ -9,10 +10,9 @@ public final class ProfileExporter {
         lines.append("# Device: \(speaker.modelName)")
         lines.append("Preamp: \(result.preGainDb) dB")
         for (hz, gain) in zip(result.bandsHz, result.finalGains) {
-            let hzStr = hz >= 1000 ? "\(Int(hz/1000))k" : "\(Int(hz))"
             lines.append("Filter: ON PK Fc \(Int(hz)) Hz Gain \(gain) dB Q 1.414")
         }
-        for (idx, notch) in result.notchFilters.enumerated() {
+        for notch in result.notchFilters {
             lines.append("Filter: ON PK Fc \(Int(notch.fc)) Hz Gain \(notch.gainDb) dB Q \(notch.q)")
         }
         return lines.joined(separator: "\n")

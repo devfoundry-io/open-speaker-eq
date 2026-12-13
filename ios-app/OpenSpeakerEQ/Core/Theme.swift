@@ -13,11 +13,13 @@ public struct Theme {
     public static let textPrimary = Color(hex: "F8FAFC")
     public static let textSecondary = Color(hex: "94A3B8")
 
+    @MainActor
     public static func triggerHaptic(_ style: UIImpactFeedbackGenerator.FeedbackStyle = .medium) {
         let generator = UIImpactFeedbackGenerator(style: style)
         generator.impactOccurred()
     }
 
+    @MainActor
     public static func triggerSelectionHaptic() {
         let generator = UISelectionFeedbackGenerator()
         generator.selectionChanged()

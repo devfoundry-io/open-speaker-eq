@@ -1,5 +1,6 @@
 import Foundation
 import AVFoundation
+import AudioToolbox
 import Accelerate
 import Combine
 
@@ -12,7 +13,16 @@ public final class AudioDspEngine: ObservableObject {
     private let inputMixerNode = AVAudioMixerNode()
     private let eqNode = AVAudioUnitEQ(numberOfBands: 12) // 0: HPF, 1..10: ISO, 11: Notch
     private let mixerNode = AVAudioMixerNode()
-    private let limiterNode = AVAudioUnitDynamicsProcessor()
+    private let limiterNode: AVAudioUnitEffect = {
+        let desc = AudioComponentDescription(
+            componentType: kAudioUnitType_Effect,
+            componentSubType: kAudioUnitSubType_DynamicsProcessor,
+            componentManufacturer: kAudioUnitManufacturer_Apple,
+            componentFlags: 0,
+            componentFlagsMask: 0
+        )
+        return AVAudioUnitEffect(audioComponentDescription: desc)
+    }()
 
     private var sourceNode: AVAudioSourceNode?
     private var playbackToken: Int = 0
@@ -37,6 +47,18 @@ public final class AudioDspEngine: ObservableObject {
             ?? AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48000, channels: 2, interleaved: false)!
     }
 
+    private func configureLimiter() {
+        let unit = limiterNode.audioUnit
+        let scope = AudioUnitScope(kAudioUnitScope_Global)
+
+        AudioUnitSetParameter(unit, AudioUnitParameterID(kDynamicsProcessorParam_Threshold), scope, 0, -1.0, 0)
+        AudioUnitSetParameter(unit, AudioUnitParameterID(kDynamicsProcessorParam_HeadRoom), scope, 0, 1.0, 0)
+        AudioUnitSetParameter(unit, AudioUnitParameterID(kDynamicsProcessorParam_ExpansionRatio), scope, 0, 1.0, 0)
+        AudioUnitSetParameter(unit, AudioUnitParameterID(kDynamicsProcessorParam_AttackTime), scope, 0, 0.001, 0)
+        AudioUnitSetParameter(unit, AudioUnitParameterID(kDynamicsProcessorParam_ReleaseTime), scope, 0, 0.05, 0)
+        AudioUnitSetParameter(unit, AudioUnitParameterID(kDynamicsProcessorParam_OverallGain), scope, 0, 0.0, 0)
+    }
+
     private func setupAudioEngine() {
         engine.attach(playerNode)
         engine.attach(inputMixerNode)
@@ -52,13 +74,8 @@ public final class AudioDspEngine: ObservableObject {
         engine.connect(mixerNode, to: limiterNode, format: format)
         engine.connect(limiterNode, to: engine.outputNode, format: format)
 
-        limiterNode.threshold.value = -0.8
-        limiterNode.headRoom.value = 0.5
-        limiterNode.expansionRatio.value = 1.0
-        limiterNode.attackTime.value = 0.005
-        limiterNode.releaseTime.value = 0.05
-        limiterNode.masterGain.value = 0.0
-
+        engine.prepare()
+        configureLimiter()
         setupRtaTap(format: format)
 
         do {
@@ -74,7 +91,7 @@ public final class AudioDspEngine: ObservableObject {
         guard let channelData = buffer.floatChannelData, buffer.frameLength > 0 else {
             return 0.0
         }
-        let samples = UnsafeBufferPointer(start: channelData.pointee, count: Int(buffer.frameLength))
+        let samples = UnsafeBufferPointer(start: channelData[0], count: Int(buffer.frameLength))
         return vDSP.rootMeanSquare(samples)
     }
 

@@ -71,7 +71,7 @@ public final class LocalLibraryManager: ObservableObject {
 
     private func setupRemoteTransportControls() {
         let commandCenter = MPRemoteCommandCenter.shared()
-        commandCenter.playCommand.addTarget { [weak self] _ in
+        _ = commandCenter.playCommand.addTarget { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self = self else { return }
                 self.isPlaying = true
@@ -79,14 +79,14 @@ public final class LocalLibraryManager: ObservableObject {
             }
             return .success
         }
-        commandCenter.pauseCommand.addTarget { [weak self] _ in
+        _ = commandCenter.pauseCommand.addTarget { [weak self] _ in
             Task { @MainActor [weak self] in
                 self?.isPlaying = false
                 AudioDspEngine.shared.pauseTrack()
             }
             return .success
         }
-        commandCenter.nextTrackCommand.addTarget { [weak self] _ in
+        _ = commandCenter.nextTrackCommand.addTarget { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self = self, !self.playlist.isEmpty else { return }
                 self.currentIndex = (self.currentIndex + 1) % self.playlist.count
@@ -96,7 +96,7 @@ public final class LocalLibraryManager: ObservableObject {
             }
             return .success
         }
-        commandCenter.previousTrackCommand.addTarget { [weak self] _ in
+        _ = commandCenter.previousTrackCommand.addTarget { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self = self, !self.playlist.isEmpty else { return }
                 self.currentIndex = (self.currentIndex - 1 + self.playlist.count) % self.playlist.count

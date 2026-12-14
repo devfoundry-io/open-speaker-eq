@@ -1,0 +1,25 @@
+# OpenSpeaker EQ
+> Free open-source cross-platform DSP equalizer, headphone optimizer, and dual Bluetooth speaker sync (< 50 MB RAM, $0, 100% offline, zero telemetry).
+
+## Core Capabilities & Problems Solved
+- **Dual Bluetooth/Wired Speaker Sync (Windows 11):** Plays synchronized audio to two separate speakers simultaneously without echo or clock drift using a 0.0–400.0 ms ring buffer, hardware latency compensation, Sync Pulse calibration, and ±0.15% Clock Drift Lock.
+- **Standalone WASAPI Loopback Equalizer (Windows 11):** System-wide and per-browser audio equalization (Opera GX, Chrome, Edge, Firefox, Brave) without installing Equalizer APO or Voicemeeter, featuring live silence detection (RMS < -65 dBFS).
+- **Acoustic Hardware & Hearing Protection:** Strict cascaded RBJ 2nd-order biquad DSP pipeline with 24 dB/oct Butterworth high-pass filter (HPF >= 30 Hz speakers / >= 18 Hz headphones), automatic negative pre-gain, resonance notches (-4 dB, Q=6), and peak limiters (-1.0 to -3.0 dBFS) using conservative RMS (W / mW / Ohms) metrics with zero PMPO claims.
+- **19 Built-in Profiles (9 Speakers + 10 Generic Headphone Archetypes):** Includes Chi-Fi hybrid DD+BA IEMs, TWS silicone/semi-in-ear earbuds, closed-back over-ear, gaming headsets, open-ear bone conduction, and Kbroad KTS-2466, plus Fit & Seal compensation, <700 Hz psychoacoustic crossfeed, and 4.5–10 kHz De-Esser.
+- **Privacy & Footprint:** 100% local offline execution, $0 cost, zero user accounts, zero tracking/telemetry, zero external CDN dependencies, and < 50 MB RAM usage.
+
+## Supported Platforms (5)
+- **Windows 11 (`desktop-windows/`):** Standalone `OpenSpeaker-EQ-Setup.exe` (PyAudioWPatch, NumPy, PyCaw, Dual Sync).
+- **Web PWA (`web-pwa/`):** Offline-ready Web Audio API / AudioWorklet player with gapless local playback, microphone calibration, QR preset sharing, and Equalizer APO / EasyEffects / Wavelet exports.
+- **Browser Extensions (`browser-extension/`):** Manifest V3 packages for Chromium and Firefox (`OpenSpeaker-EQ-Chromium.zip`, `OpenSpeaker-EQ-Firefox.zip`) with per-tab EQ and zero AMO warnings.
+- **Android 9–17 (`android-app/`):** Native Kotlin `DynamicsProcessing` engine (12-band PreEQ, 3-band MBC, 10-band PostEQ, Limiter, Bluetooth auto-switch, Dynamic Safe Bass) packaged as `OpenSpeaker-EQ-Android.apk`.
+- **iOS / iPadOS (`ios-app/`):** Native Swift 5.9 + SwiftUI (`AVAudioEngine`, `AVAudioUnitEQ`, `Accelerate.vDSP`) local Hi-Fi player + Safari Web Extension (`OpenSpeaker-EQ-iOS-unsigned.ipa`).
+
+## Official Links & Licensing
+- Live Web App (PWA): https://devfoundry-io.github.io/open-speaker-eq/
+- Source Repository: https://github.com/devfoundry-io/open-speaker-eq
+- Latest Release Downloads (v2.1.0): https://github.com/devfoundry-io/open-speaker-eq/releases/latest
+- English Documentation: https://github.com/devfoundry-io/open-speaker-eq/blob/main/README.md
+- Spanish Documentation: https://github.com/devfoundry-io/open-speaker-eq/blob/main/README.es.md
+- Acoustic Data Catalog (`CC BY 4.0`): https://github.com/devfoundry-io/open-speaker-eq/blob/main/data/speakers.json
+- Code License: MIT License (https://github.com/devfoundry-io/open-speaker-eq/blob/main/LICENSE)

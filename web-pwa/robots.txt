@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://devfoundry-io.github.io/open-speaker-eq/sitemap.xml

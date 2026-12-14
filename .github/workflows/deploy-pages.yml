@@ -35,7 +35,7 @@ jobs:
           python -m pip install --no-cache-dir pillow
           python scripts/generate_icons.py
 
-      - name: Preparar carpeta pública (_site) con web-pwa y data/speakers.json
+      - name: Preparar y validar carpeta pública (_site) con SEO, GEO y speakers.json
         run: |
           rm -rf _site
           mkdir -p _site/data
@@ -43,8 +43,23 @@ jobs:
           cp data/speakers.json _site/data/speakers.json
           touch _site/.nojekyll
           test -f _site/index.html
+          test -f _site/llms.txt
+          test -f _site/robots.txt
+          test -f _site/sitemap.xml
           test -f _site/icons/icon-192.png
           test -f _site/data/speakers.json
+          python - << 'EOF'
+          import json, re, xml.etree.ElementTree as ET
+          ET.parse("_site/sitemap.xml")
+          with open("_site/index.html", "r", encoding="utf-8") as f:
+              html = f.read()
+          match = re.search(r'<script type="application/ld\+json">\s*(\{.*?\})\s*</script>', html, re.S)
+          assert match, "Falta bloque JSON-LD SoftwareApplication en index.html"
+          ld = json.loads(match.group(1))
+          assert ld.get("@type") == "SoftwareApplication"
+          assert ld.get("name") == "OpenSpeaker EQ"
+          print("SEO/GEO/JSON-LD VERIFIED OK")
+          EOF
 
       - name: Configurar GitHub Pages
         uses: actions/configure-pages@v5

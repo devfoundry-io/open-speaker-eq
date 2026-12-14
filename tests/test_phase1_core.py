@@ -46,11 +46,12 @@ class Phase1CoreTests(unittest.TestCase):
 
     def test_01_speakers_catalog_v2_and_sync(self) -> None:
         speakers = self.speakers_json["speakers"]
-        self.assertEqual(len(speakers), 18)
+        self.assertEqual(len(speakers), 19)
         ids = {s["id"] for s in speakers}
         self.assertIn("compact-tv-soundbar", ids)
         self.assertIn("desktop-2-0-monitors", ids)
         self.assertIn("cylindrical-portable-360", ids)
+        self.assertIn("kbroad-kts-2466", ids)
         for hp_id in (
             "hp-over-ear-closed-generic",
             "hp-on-ear-portable-generic",
@@ -64,7 +65,7 @@ class Phase1CoreTests(unittest.TestCase):
             "hp-usbc-dac-flat-earbud",
         ):
             self.assertIn(hp_id, ids)
-        self.assertEqual(len(EMBEDDED_SPEAKERS), 18)
+        self.assertEqual(len(EMBEDDED_SPEAKERS), 19)
         self.assertEqual([s["id"] for s in EMBEDDED_SPEAKERS], [s["id"] for s in speakers])
 
         errors = validate_speakers.validate_speaker_database(self.speakers_json, self.schema_json)
@@ -163,8 +164,8 @@ class Phase1CoreTests(unittest.TestCase):
     def test_07_repository_sanitizes_v2_settings(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             repo = SpeakerRepository(app_dir=Path(tmpdir), speakers_path=REPO_ROOT / "data/speakers.json")
-            self.assertEqual(len(repo.get_all_speakers()), 18)
-            self.assertEqual(len(repo.get_speakers_by_class("speaker")), 8)
+            self.assertEqual(len(repo.get_all_speakers()), 19)
+            self.assertEqual(len(repo.get_speakers_by_class("speaker")), 9)
             self.assertEqual(len(repo.get_speakers_by_class("headphone")), 10)
             raw_dirty = {
                 "active_device_class": "headphone",
@@ -208,6 +209,39 @@ class Phase1CoreTests(unittest.TestCase):
                 self.assertEqual(len(chain["biquads"]), FIXED_BIQUAD_SLOT_COUNT)
                 for coeffs in chain["biquads"]:
                     self.assertTrue(all(math.isfinite(x) for x in coeffs))
+
+    def test_09_kbroad_kts_2466_profile_dsp_and_preset_bundle(self) -> None:
+        kbroad = next(s for s in self.speakers_json["speakers"] if s["id"] == "kbroad-kts-2466")
+        self.assertEqual(kbroad["deviceClass"], "speaker")
+        self.assertEqual(kbroad["confidence_level"], "estimado")
+        self.assertEqual(kbroad["specs"]["power_rms_watts"], 15)
+        self.assertIsNone(kbroad.get("claimed_pmpo_label"))
+        self.assertEqual(kbroad["recommendedPlacement"], "wall")
+        self.assertTrue(kbroad["monoRecommended"])
+        self.assertEqual(kbroad["notchHintsHz"], [185, 950])
+        self.assertEqual(
+            kbroad["base_eq_gains"],
+            [-4.5, 1.5, 2.5, -3.0, -1.0, -1.5, 1.5, 2.5, 1.5, 3.5],
+        )
+
+        dsp = calculate_dsp_profile(kbroad, preset_id="flat_target", placement_mode="wall")
+        self.assertEqual(dsp["hpf_hz"], 60)
+        self.assertLessEqual(dsp["pre_gain_db"], -3.5)
+        self.assertAlmostEqual(dsp["pre_gain_db"], -4.12, places=2)
+        self.assertEqual(dsp["final_gains"], [-4.5, 1.5, 2.5, -3.0, -1.0, -1.5, 1.5, 2.5, 1.5, 3.5])
+        self.assertLessEqual(dsp["limiter"]["threshold_db"], -1.5)
+        chain = build_biquad_chain(dsp, fs=48000.0)
+        self.assertEqual(len(chain["biquads"]), FIXED_BIQUAD_SLOT_COUNT)
+        for coeffs in chain["biquads"]:
+            self.assertTrue(all(math.isfinite(x) for x in coeffs))
+
+        preset_path = REPO_ROOT / "presets" / "kbroad-kts-2466.json"
+        self.assertTrue(preset_path.is_file())
+        preset_raw = preset_path.read_text(encoding="utf-8")
+        self.assertNotIn("pmpo", preset_raw.lower())
+        preset_json = json.loads(preset_raw)
+        self.assertEqual(preset_json["id"], "kbroad-kts-2466")
+        self.assertEqual(len(preset_json["submodes"]), 3)
 
 
 if __name__ == "__main__":

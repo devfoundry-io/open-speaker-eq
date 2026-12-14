@@ -1,0 +1,147 @@
+{
+  "schema_version": "2.1.0",
+  "app": "OpenSpeaker EQ",
+  "preset_format": "portable-speaker-bundle",
+  "id": "kbroad-kts-2466",
+  "deviceClass": "speaker",
+  "model_name": "Kbroad KTS-2466 (Bocina Portátil Bass-Reflex)",
+  "brand": "Kbroad",
+  "category": "party_trolley",
+  "is_generic_category_profile": false,
+  "confidence_level": "estimado",
+  "data_source": "Modelado físico acústico para gabinete portátil ABS bass-reflex, transductores de rango completo con cono difusor y amplificación Clase-D alimentada por batería interna (sin cámara anecoica).",
+  "model_aliases": [
+    "KTS-2466",
+    "KTS 2466",
+    "KTS2466",
+    "Kbroad KTS-2466",
+    "Kbroad 2466"
+  ],
+  "specs": {
+    "freq_min_hz": 63,
+    "freq_max_hz": 17000,
+    "impedance_ohms": 4,
+    "power_rms_watts": 15,
+    "power_peak_watts": 25,
+    "sensitivity_db": null,
+    "driver_type": "full_range",
+    "enclosure_type": "bass_reflex_plastic"
+  },
+  "connections": ["bluetooth", "aux", "usb", "microsd", "fm", "mic_in"],
+  "channel_mode": "mono",
+  "bluetooth_keywords": ["KTS-2466", "KTS 2466", "KTS2466", "Kbroad KTS-2466"],
+  "bands_hz": [31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000],
+  "base_eq_gains": [-4.5, 1.5, 2.5, -3.0, -1.0, -1.5, 1.5, 2.5, 1.5, 3.5],
+  "recommendedPlacement": "wall",
+  "monoRecommended": true,
+  "notchHintsHz": [185, 950],
+  "notes": "Calibración protectora para KTS-2466 (15 W RMS estimados). Corta subgraves bajo 60 Hz para evitar golpe de cono en puerto bass-reflex ABS, limpia resonancia en 185–250 Hz y realza 2–4 kHz y 16 kHz. Usa Downmix Mono (-3 dB), Pared (15–25 cm) y volumen físico al 80–85 %.",
+  "dsp_settings": {
+    "preset_id": "flat_target",
+    "placement_mode": "wall",
+    "hpf_enabled": true,
+    "hpf_hz": 60,
+    "hpf_slope_db_oct": 24,
+    "pre_gain_db": -4.5,
+    "mono_mode": true,
+    "mono_downmix_db": -3.01,
+    "limiter_enabled": true,
+    "limiter_threshold_db": -2.0,
+    "user_band_offsets_db": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    "notch_filters": [
+      { "fc": 185.0, "gainDb": -2.5, "q": 5.5 },
+      { "fc": 950.0, "gainDb": -1.5, "q": 4.5 }
+    ]
+  },
+  "submodes": [
+    {
+      "id": "balanced_indoor",
+      "name": "Modo Equilibrado Interior (Por defecto)",
+      "is_default": true,
+      "description": "Curva de referencia para habitación o sala: máxima inteligibilidad vocal, bajos limpios sin retumbe plástico y brillo aéreo sin fatiga.",
+      "base_preset_id": "flat_target",
+      "placement_mode": "wall",
+      "hpf_hz": 60,
+      "hpf_slope_db_oct": 24,
+      "pre_gain_db": -4.5,
+      "limiter": {
+        "enabled": true,
+        "threshold_db": -2.0,
+        "ratio": 20.0
+      },
+      "compressor": {
+        "enabled": false
+      },
+      "mono_downmix": true,
+      "eq_gains_db": [-4.5, 1.5, 2.5, -3.0, -1.0, -1.5, 1.5, 2.5, 1.5, 3.5],
+      "user_offsets_db": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+      "notch_filters": [
+        { "fc": 185.0, "gainDb": -2.5, "q": 5.5 },
+        { "fc": 950.0, "gainDb": -1.5, "q": 4.5 }
+      ]
+    },
+    {
+      "id": "party_outdoor",
+      "name": "Modo Fiesta / Exterior (Máximo Volumen Limpio)",
+      "is_default": false,
+      "description": "Sube el corte protector a 68 Hz para proteger la excursión a batería alta, enfatiza pegada en 125 Hz (+3.0 dB) y proyección en 4 kHz (+3.0 dB) bajo limitador estricto a -0.8 dBFS.",
+      "base_preset_id": "flat_target",
+      "placement_mode": "outdoor",
+      "hpf_hz": 68,
+      "hpf_slope_db_oct": 24,
+      "pre_gain_db": -4.5,
+      "limiter": {
+        "enabled": true,
+        "threshold_db": -0.8,
+        "ratio": 20.0
+      },
+      "compressor": {
+        "enabled": false
+      },
+      "mono_downmix": true,
+      "eq_gains_db": [-5.0, 1.0, 3.0, -3.0, -1.0, -1.0, 2.0, 3.0, 1.5, 3.5],
+      "user_offsets_db": [-0.5, -0.5, 0.5, 0.0, 0.0, 0.5, 0.5, 0.5, 0.0, 0.0],
+      "notch_filters": [
+        { "fc": 185.0, "gainDb": -3.0, "q": 5.5 },
+        { "fc": 950.0, "gainDb": -1.5, "q": 4.5 }
+      ]
+    },
+    {
+      "id": "voice_podcast_cinema",
+      "name": "Modo Voces, Podcasts y Películas",
+      "is_default": false,
+      "description": "Atenúa retumbe grave en 62–125 Hz (-2.0 dB) y caja plástica en 250 Hz (-3.5 dB), priorizando presencia vocal en 2–4 kHz (+3.5 dB) con compresor de diálogos activo.",
+      "base_preset_id": "voice",
+      "placement_mode": "wall",
+      "hpf_hz": 75,
+      "hpf_slope_db_oct": 24,
+      "pre_gain_db": -4.5,
+      "limiter": {
+        "enabled": true,
+        "threshold_db": -2.0,
+        "ratio": 20.0
+      },
+      "compressor": {
+        "enabled": true,
+        "threshold_db": -20.0,
+        "ratio": 3.0,
+        "attack_ms": 12.0,
+        "release_ms": 180.0,
+        "makeup_db": 2.0
+      },
+      "mono_downmix": true,
+      "eq_gains_db": [-5.0, -2.0, -2.0, -3.5, 0.0, 0.5, 3.5, 3.5, 0.5, 1.5],
+      "user_offsets_db": [-0.5, -3.5, -4.5, -0.5, 1.0, 2.0, 2.0, 1.0, -1.0, -2.0],
+      "notch_filters": [
+        { "fc": 185.0, "gainDb": -3.0, "q": 5.5 },
+        { "fc": 950.0, "gainDb": -2.0, "q": 4.5 }
+      ]
+    }
+  ],
+  "physical_setup_guide": [
+    "Fija el volumen físico en la bocina al 80–85 % (evita el 100 % para no saturar el preamplificador interno) y controla el nivel fino desde Windows, Android, iOS o el navegador.",
+    "Coloca la Kbroad KTS-2466 a 15–25 cm de una pared sólida (modo Pared activado) para reforzar el grave por reflexión acústica sin forzar excursión extra del cono.",
+    "Mantén el filtro HPF activo (60 Hz interior / 68 Hz exterior) y el Downmix Mono (-3 dB) encendido si usas una sola unidad.",
+    "Si enlazas dos unidades Kbroad KTS-2466 en modo TWS/Dual estéreo, cambia a Modo Estéreo y desactiva el Downmix Mono."
+  ]
+}

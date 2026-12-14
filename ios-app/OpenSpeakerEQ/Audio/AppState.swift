@@ -36,42 +36,61 @@ public final class AppState: ObservableObject {
 
     private init() {
         _ = DeviceRouteManager.shared
-
-        Publishers.MergeMany([
-            $deviceClassView.map { _ in () }.eraseToAnyPublisher(),
-            $selectedSpeakerId.map { _ in () }.eraseToAnyPublisher(),
-            $presetId.map { _ in () }.eraseToAnyPublisher(),
-            $userOffsetsDb.map { _ in () }.eraseToAnyPublisher(),
-            $bassBoostPct.map { _ in () }.eraseToAnyPublisher(),
-            $vocalClarityPct.map { _ in () }.eraseToAnyPublisher(),
-            $safeLoudnessPct.map { _ in () }.eraseToAnyPublisher(),
-            $tabVolumePct.map { _ in () }.eraseToAnyPublisher(),
-            $hpfEnabled.map { _ in () }.eraseToAnyPublisher(),
-            $limiterEnabled.map { _ in () }.eraseToAnyPublisher(),
-            $bypassed.map { _ in () }.eraseToAnyPublisher(),
-            $placementMode.map { _ in () }.eraseToAnyPublisher(),
-            $fitMode.map { _ in () }.eraseToAnyPublisher(),
-            $crossfeedEnabled.map { _ in () }.eraseToAnyPublisher(),
-            $sibilanceGuardEnabled.map { _ in () }.eraseToAnyPublisher(),
-            $sibilanceCutDb.map { _ in () }.eraseToAnyPublisher(),
-            $notchFilters.map { _ in () }.eraseToAnyPublisher(),
-            $monoMode.map { _ in () }.eraseToAnyPublisher(),
-            $balanceLr.map { _ in () }.eraseToAnyPublisher(),
-            $swapLr.map { _ in () }.eraseToAnyPublisher(),
-            $invertPolarity.map { _ in () }.eraseToAnyPublisher()
-        ])
-        .receive(on: DispatchQueue.main)
-        .sink { [weak self] in
-            self?.updateEngine()
-        }
-        .store(in: &cancellables)
-
+        setupEngineSync()
         updateEngine()
     }
 
+    private func setupEngineSync() {
+        let deviceSignals: [AnyPublisher<Void, Never>] = [
+            signal($deviceClassView),
+            signal($selectedSpeakerId),
+            signal($presetId),
+            signal($userOffsetsDb),
+            signal($placementMode),
+            signal($fitMode)
+        ]
+
+        let effectSignals: [AnyPublisher<Void, Never>] = [
+            signal($bassBoostPct),
+            signal($vocalClarityPct),
+            signal($safeLoudnessPct),
+            signal($tabVolumePct),
+            signal($hpfEnabled),
+            signal($limiterEnabled),
+            signal($bypassed)
+        ]
+
+        let routingSignals: [AnyPublisher<Void, Never>] = [
+            signal($crossfeedEnabled),
+            signal($sibilanceGuardEnabled),
+            signal($sibilanceCutDb),
+            signal($notchFilters),
+            signal($monoMode),
+            signal($balanceLr),
+            signal($swapLr),
+            signal($invertPolarity)
+        ]
+
+        let allSignals: [AnyPublisher<Void, Never>] = deviceSignals + effectSignals + routingSignals
+        Publishers.MergeMany(allSignals)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] (_: Void) in
+                self?.updateEngine()
+            }
+            .store(in: &cancellables)
+    }
+
+    private func signal<T>(_ publisher: Published<T>.Publisher) -> AnyPublisher<Void, Never> {
+        publisher
+            .map { (_: T) -> Void in () }
+            .eraseToAnyPublisher()
+    }
+
     public var activeSpeaker: SpeakerModel {
-        let all = SpeakerCatalog.shared.speakers
-        return all.first(where: { $0.id == selectedSpeakerId }) ?? all.first ?? SpeakerCatalog.fallbackSpeakers[0]
+        let all: [SpeakerModel] = SpeakerCatalog.shared.speakers
+        return all.first(where: { (speaker: SpeakerModel) -> Bool in
+            speaker.id == selectedSpeakerId
+        }) ?? all.first ?? SpeakerCatalog.fallbackSpeakers[0]
     }
 
     public var currentDspResult: DspProfileResult {
@@ -108,14 +127,20 @@ public final class AppState: ObservableObject {
                 presetId = "harman_smooth"
             }
         }
-        let matches = SpeakerCatalog.shared.search(query: "", deviceClass: newClass, category: hpCategoryFilter)
-        if !matches.contains(where: { $0.id == selectedSpeakerId }), let first = matches.first {
+        let matches: [SpeakerModel] = SpeakerCatalog.shared.search(
+            query: "",
+            deviceClass: newClass,
+            category: hpCategoryFilter
+        )
+        if !matches.contains(where: { (speaker: SpeakerModel) -> Bool in
+            speaker.id == selectedSpeakerId
+        }), let first = matches.first {
             selectedSpeakerId = first.id
         }
     }
 
     public func updateEngine() {
-        let result = currentDspResult
+        let result: DspProfileResult = currentDspResult
         AudioDspEngine.shared.applyDspProfile(
             result: result,
             bypassed: bypassed,

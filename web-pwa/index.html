@@ -86,29 +86,29 @@
     <div id="shortcutFeedbackBanner" class="shortcut-banner" role="status" aria-live="polite" hidden></div>
 
     <!-- Navegación en escritorio (en móvil pasa a barra inferior fija) -->
-    <nav class="tab-nav" aria-label="Navegación principal">
-      <button type="button" class="tab-btn is-active" data-tab="inicio" aria-selected="true">
+    <div class="tab-nav" role="tablist" aria-label="Secciones principales">
+      <button id="tab-btn-inicio" type="button" class="tab-btn is-active" role="tab" data-tab="inicio" aria-controls="tab-inicio" aria-selected="true" tabindex="0">
         <svg class="tab-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l9 7.5v10.5h-6v-6h-6v6H3V10.5L12 3z"/></svg>
         <span>Inicio</span>
       </button>
-      <button type="button" class="tab-btn" data-tab="ecualizador" aria-selected="false">
+      <button id="tab-btn-ecualizador" type="button" class="tab-btn" role="tab" data-tab="ecualizador" aria-controls="tab-ecualizador" aria-selected="false" tabindex="-1">
         <svg class="tab-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 21v-7H2v-2h6v2H6v7H4zm0-11V3h2v7H4zm7 11v-9h2v9h-2zm-2-11V8h6v2h-2V3h-2v7H9zm8 11v-5h-2v-2h6v2h-2v5h-2zm0-9V3h2v9h-2z"/></svg>
         <span>Ecualizador</span>
       </button>
-      <button type="button" class="tab-btn" data-tab="efectos" aria-selected="false">
+      <button id="tab-btn-efectos" type="button" class="tab-btn" role="tab" data-tab="efectos" aria-controls="tab-efectos" aria-selected="false" tabindex="-1">
         <svg class="tab-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2l2.4 5.2L20 8l-4 3.9.9 5.6L12 14.8l-4.9 2.7.9-5.6L4 8l5.6-.8L12 2z"/></svg>
         <span>Efectos</span>
       </button>
-      <button type="button" class="tab-btn" data-tab="ajustes" aria-selected="false">
+      <button id="tab-btn-ajustes" type="button" class="tab-btn" role="tab" data-tab="ajustes" aria-controls="tab-ajustes" aria-selected="false" tabindex="-1">
         <svg class="tab-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zm7.4-2.1l1.8 1.4-2 3.5-2.1-.8a7.4 7.4 0 0 1-1.6.9l-.3 2.2h-4l-.3-2.2a7.4 7.4 0 0 1-1.6-.9l-2.1.8-2-3.5 1.8-1.4a6.4 6.4 0 0 1 0-1.8L2.8 9.7l2-3.5 2.1.8c.5-.4 1-.7 1.6-.9L8.8 4h4l.3 2.1c.6.2 1.1.5 1.6.9l2.1-.8 2 3.5-1.8 1.4c.1.6.1 1.2 0 1.8z"/></svg>
         <span>Calibrar y Ajustes</span>
       </button>
-    </nav>
+    </div>
 
     <!-- =====================================================================
          PESTAÑA 1: INICIO (Bocina, Presets, Reproductor Local y Generadores)
          ===================================================================== -->
-    <section id="tab-inicio" class="tab-panel is-active" aria-label="Inicio y selección de bocina">
+    <section id="tab-inicio" class="tab-panel is-active" role="tabpanel" aria-labelledby="tab-btn-inicio">
       <div class="tab-grid-2">
         <!-- Columna 1: Tarjeta de estado + buscador de bocina -->
         <div class="stack-col">
@@ -253,12 +253,12 @@
             <h2 class="section-title">Presets Rápidos</h2>
             <p id="presetSectionHelp" class="help-text">Ajusta el carácter acústico manteniendo la protección física.</p>
             <div id="presetButtonsRow" class="preset-chips-row" role="group" aria-label="Presets acústicos">
-              <button type="button" class="preset-btn is-selected" data-preset="flat_target">Corrección Base</button>
-              <button type="button" class="preset-btn" data-preset="music">Música Balanceada</button>
-              <button type="button" class="preset-btn" data-preset="voice">Voz / Podcast</button>
-              <button type="button" class="preset-btn" data-preset="cinema">Cine / Diálogos</button>
-              <button type="button" class="preset-btn" data-preset="bass_safe">Graves Seguros</button>
-              <button type="button" class="preset-btn" data-preset="night-dialogue">Modo Noche / Diálogos</button>
+              <button type="button" class="preset-btn is-selected" data-preset="flat_target" aria-pressed="true">Corrección Base</button>
+              <button type="button" class="preset-btn" data-preset="music" aria-pressed="false">Música Balanceada</button>
+              <button type="button" class="preset-btn" data-preset="voice" aria-pressed="false">Voz / Podcast</button>
+              <button type="button" class="preset-btn" data-preset="cinema" aria-pressed="false">Cine / Diálogos</button>
+              <button type="button" class="preset-btn" data-preset="bass_safe" aria-pressed="false">Graves Seguros</button>
+              <button type="button" class="preset-btn" data-preset="night-dialogue" aria-pressed="false">Modo Noche / Diálogos</button>
             </div>
 
             <div class="divider"></div>
@@ -271,10 +271,10 @@
                 </div>
               </div>
               <div id="placementButtonsRow" class="placement-chips-row" role="group" aria-label="Posición acústica de la bocina">
-                <button type="button" class="preset-btn is-selected" data-placement="free">Libre / Mesa</button>
-                <button type="button" class="preset-btn" data-placement="wall">Contra Pared</button>
-                <button type="button" class="preset-btn" data-placement="corner">En Esquina</button>
-                <button type="button" class="preset-btn" data-placement="outdoor">Exterior</button>
+                <button type="button" class="preset-btn is-selected" data-placement="free" aria-pressed="true">Libre / Mesa</button>
+                <button type="button" class="preset-btn" data-placement="wall" aria-pressed="false">Contra Pared</button>
+                <button type="button" class="preset-btn" data-placement="corner" aria-pressed="false">En Esquina</button>
+                <button type="button" class="preset-btn" data-placement="outdoor" aria-pressed="false">Exterior</button>
               </div>
             </div>
 
@@ -286,10 +286,10 @@
                 </div>
               </div>
               <div id="fitButtonsRow" class="placement-chips-row" role="group" aria-label="Ajuste o sello del audífono">
-                <button type="button" class="preset-btn is-selected" data-fit="sealed">Sello Firme</button>
-                <button type="button" class="preset-btn" data-fit="loose">Suelto / Lentes</button>
-                <button type="button" class="preset-btn" data-fit="fabric-open">Tela / Abierto</button>
-                <button type="button" class="preset-btn" data-fit="commute">Calle / Transporte</button>
+                <button type="button" class="preset-btn is-selected" data-fit="sealed" aria-pressed="true">Sello Firme</button>
+                <button type="button" class="preset-btn" data-fit="loose" aria-pressed="false">Suelto / Lentes</button>
+                <button type="button" class="preset-btn" data-fit="fabric-open" aria-pressed="false">Tela / Abierto</button>
+                <button type="button" class="preset-btn" data-fit="commute" aria-pressed="false">Calle / Transporte</button>
               </div>
 
               <div class="hp-quick-toggles">
@@ -487,7 +487,7 @@
     <!-- =====================================================================
          PESTAÑA 2: ECUALIZADOR (Curva + Medidor VU + 10 Faders + Perfiles)
          ===================================================================== -->
-    <section id="tab-ecualizador" class="tab-panel" hidden aria-label="Ecualizador gráfico de 10 bandas">
+    <section id="tab-ecualizador" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-ecualizador" hidden>
       <article class="card">
         <div class="telemetry-grid">
           <div class="telemetry-cell">
@@ -581,7 +581,7 @@
             <p class="help-text eq-hint-text">Toca, arrastra o usa la rueda del ratón para ajuste fino (0.5 dB); doble toque para restablecer.</p>
           </div>
           <div class="inline-actions">
-            <input id="autoEqFileInput" type="file" class="sr-only" accept=".txt,text/plain">
+            <input id="autoEqFileInput" type="file" class="sr-only" accept=".txt,text/plain" aria-label="Seleccionar archivo de curva AutoEQ o REW">
             <button id="undoEqBtn" type="button" class="btn-ghost btn-compact" disabled title="Deshacer (Ctrl+Z)">
               Deshacer
             </button>
@@ -659,7 +659,7 @@
     <!-- =====================================================================
          PESTAÑA 3: EFECTOS Y PROTECCIÓN DSP
          ===================================================================== -->
-    <section id="tab-efectos" class="tab-panel" hidden aria-label="Efectos DSP avanzados y protección física">
+    <section id="tab-efectos" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-efectos" hidden>
       <div class="tab-grid-2">
         <article class="card">
           <span class="eyebrow">Realce Acústico Inteligente</span>
@@ -847,7 +847,7 @@
     <!-- =====================================================================
          PESTAÑA 4: CALIBRAR Y AJUSTES
          ===================================================================== -->
-    <section id="tab-ajustes" class="tab-panel" hidden aria-label="Calibración con micrófono y ajustes">
+    <section id="tab-ajustes" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-ajustes" hidden>
       <div class="tab-grid-2">
         <article class="card">
           <div class="card-header-row">

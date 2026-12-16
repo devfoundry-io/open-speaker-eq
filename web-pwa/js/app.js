@@ -360,10 +360,12 @@
     dom.tabButtons.forEach((btn) => {
       const isMatch = btn.getAttribute('data-tab') === tabName;
       btn.classList.toggle('is-active', isMatch);
-      btn.setAttribute('aria-selected', String(isMatch));
+      btn.setAttribute('aria-selected', isMatch ? 'true' : 'false');
+      btn.setAttribute('tabindex', isMatch ? '0' : '-1');
     });
 
     Object.entries(dom.tabPanels).forEach(([key, panel]) => {
+      if (!panel) return;
       const active = key === tabName;
       panel.hidden = !active;
       panel.classList.toggle('is-active', active);
@@ -515,10 +517,12 @@
     dom.presetButtonsRow.innerHTML = '';
     order.forEach((id) => {
       const def = EqCalc.getPresetDefinition ? EqCalc.getPresetDefinition(id) : null;
+      const isSelected = state.presetId === id;
       const btn = document.createElement('button');
       btn.type = 'button';
-      btn.className = `preset-btn${state.presetId === id ? ' is-selected' : ''}`;
+      btn.className = `preset-btn${isSelected ? ' is-selected' : ''}`;
       btn.setAttribute('data-preset', id);
+      btn.setAttribute('aria-pressed', isSelected ? 'true' : 'false');
       btn.textContent = labels[id] || (def && (def.shortLabel || def.label)) || id;
       dom.presetButtonsRow.appendChild(btn);
     });
@@ -1422,11 +1426,43 @@
      Eventos de usuario
      ------------------------------------------------------------------------ */
   function bindEvents() {
-    dom.tabButtons.forEach((btn) => {
+    const tabListEl = document.querySelector('[role="tablist"]');
+    const tabListBtns = Array.from(dom.tabButtons);
+    tabListBtns.forEach((btn) => {
       btn.addEventListener('click', () => {
         switchTab(btn.getAttribute('data-tab'));
       });
     });
+
+    if (tabListEl && tabListBtns.length > 0) {
+      tabListEl.addEventListener('keydown', (e) => {
+        const currentTab = e.target && e.target.closest ? e.target.closest('[role="tab"]') : null;
+        if (!currentTab) return;
+        const currentIdx = tabListBtns.indexOf(currentTab);
+        if (currentIdx === -1) return;
+
+        let nextIdx = -1;
+        if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
+          nextIdx = (currentIdx + 1) % tabListBtns.length;
+        } else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
+          nextIdx = (currentIdx - 1 + tabListBtns.length) % tabListBtns.length;
+        } else if (e.key === 'Home') {
+          nextIdx = 0;
+        } else if (e.key === 'End') {
+          nextIdx = tabListBtns.length - 1;
+        } else {
+          return;
+        }
+
+        e.preventDefault();
+        e.stopPropagation();
+        const targetTab = tabListBtns[nextIdx];
+        if (targetTab) {
+          switchTab(targetTab.getAttribute('data-tab'));
+          targetTab.focus();
+        }
+      });
+    }
 
     dom.abToggleBtn.addEventListener('click', () => {
       audioEngine.init();
@@ -2365,6 +2401,9 @@
       }
 
       if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+        if (e.target && e.target.closest && e.target.closest('[role="tablist"]')) {
+          return;
+        }
         if (e.target && e.target.tagName === 'INPUT' && e.target.type === 'range') {
           return;
         }
@@ -2949,7 +2988,9 @@
   function updatePresetButtonSelection() {
     const buttons = dom.presetButtonsRow.querySelectorAll('button[data-preset]');
     buttons.forEach((btn) => {
-      btn.classList.toggle('is-selected', btn.getAttribute('data-preset') === state.presetId);
+      const isSelected = btn.getAttribute('data-preset') === state.presetId;
+      btn.classList.toggle('is-selected', isSelected);
+      btn.setAttribute('aria-pressed', isSelected ? 'true' : 'false');
     });
   }
 
@@ -3242,7 +3283,9 @@
 
     if (dom.placementButtonsRow) {
       dom.placementButtonsRow.querySelectorAll('button[data-placement]').forEach((btn) => {
-        btn.classList.toggle('is-selected', btn.getAttribute('data-placement') === state.placementMode);
+        const isSelected = btn.getAttribute('data-placement') === state.placementMode;
+        btn.classList.toggle('is-selected', isSelected);
+        btn.setAttribute('aria-pressed', isSelected ? 'true' : 'false');
       });
     }
     if (dom.placementMetaLabel && dsp && dsp.placement) {
@@ -3258,7 +3301,9 @@
 
     if (dom.fitButtonsRow) {
       dom.fitButtonsRow.querySelectorAll('button[data-fit]').forEach((btn) => {
-        btn.classList.toggle('is-selected', btn.getAttribute('data-fit') === state.fitMode);
+        const isSelected = btn.getAttribute('data-fit') === state.fitMode;
+        btn.classList.toggle('is-selected', isSelected);
+        btn.setAttribute('aria-pressed', isSelected ? 'true' : 'false');
       });
     }
     if (dom.fitMetaLabel && dsp && dsp.fit) {

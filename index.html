@@ -55,26 +55,26 @@
     </div>
     <div id="shortcutFeedbackBanner" class="shortcut-banner" role="status" aria-live="polite" hidden></div>
 
-    <nav class="tab-nav" aria-label="Navegación principal">
-      <button type="button" class="tab-btn is-active" data-tab="inicio" aria-selected="true">
+    <div class="tab-nav" role="tablist" aria-label="Secciones principales">
+      <button id="tab-btn-inicio" type="button" class="tab-btn is-active" role="tab" data-tab="inicio" aria-controls="tab-inicio" aria-selected="true" tabindex="0">
         <svg class="tab-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l9 7.5v10.5h-6v-6h-6v6H3V10.5L12 3z"/></svg>
         <span>Inicio</span>
       </button>
-      <button type="button" class="tab-btn" data-tab="ecualizador" aria-selected="false">
+      <button id="tab-btn-ecualizador" type="button" class="tab-btn" role="tab" data-tab="ecualizador" aria-controls="tab-ecualizador" aria-selected="false" tabindex="-1">
         <svg class="tab-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 21v-7H2v-2h6v2H6v7H4zm0-11V3h2v7H4zm7 11v-9h2v9h-2zm-2-11V8h6v2h-2V3h-2v7H9zm8 11v-5h-2v-2h6v2h-2v5h-2zm0-9V3h2v9h-2z"/></svg>
         <span>Ecualizador</span>
       </button>
-      <button type="button" class="tab-btn" data-tab="efectos" aria-selected="false">
+      <button id="tab-btn-efectos" type="button" class="tab-btn" role="tab" data-tab="efectos" aria-controls="tab-efectos" aria-selected="false" tabindex="-1">
         <svg class="tab-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2l2.4 5.2L20 8l-4 3.9.9 5.6L12 14.8l-4.9 2.7.9-5.6L4 8l5.6-.8L12 2z"/></svg>
         <span>Efectos</span>
       </button>
-      <button type="button" class="tab-btn" data-tab="ajustes" aria-selected="false">
+      <button id="tab-btn-ajustes" type="button" class="tab-btn" role="tab" data-tab="ajustes" aria-controls="tab-ajustes" aria-selected="false" tabindex="-1">
         <svg class="tab-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zm7.4-2.1l1.8 1.4-2 3.5-2.1-.8a7.4 7.4 0 0 1-1.6.9l-.3 2.2h-4l-.3-2.2a7.4 7.4 0 0 1-1.6-.9l-2.1.8-2-3.5 1.8-1.4a6.4 6.4 0 0 1 0-1.8L2.8 9.7l2-3.5 2.1.8c.5-.4 1-.7 1.6-.9L8.8 4h4l.3 2.1c.6.2 1.1.5 1.6.9l2.1-.8 2 3.5-1.8 1.4c.1.6.1 1.2 0 1.8z"/></svg>
         <span>Calibrar y Ajustes</span>
       </button>
-    </nav>
+    </div>
 
-    <section id="tab-inicio" class="tab-panel is-active" aria-label="Inicio y selección de bocina">
+    <section id="tab-inicio" class="tab-panel is-active" role="tabpanel" aria-labelledby="tab-btn-inicio">
       <div class="tab-grid-2">
         <div class="stack-col">
           <article class="card card-highlight">
@@ -388,7 +388,7 @@
       </article>
     </section>
 
-    <section id="tab-ecualizador" class="tab-panel" hidden aria-label="Ecualizador gráfico de 10 bandas">
+    <section id="tab-ecualizador" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-ecualizador" hidden>
       <article class="card">
         <div class="telemetry-grid">
           <div class="telemetry-cell">
@@ -478,7 +478,7 @@
             <p class="help-text eq-hint-text">Toca, arrastra o usa la rueda del ratón para ajuste fino (0.5 dB); doble toque para restablecer.</p>
           </div>
           <div class="inline-actions">
-            <input id="autoEqFileInput" type="file" class="sr-only" accept=".txt,text/plain">
+            <input id="autoEqFileInput" type="file" class="sr-only" accept=".txt,text/plain" aria-label="Seleccionar archivo de curva AutoEQ o REW">
             <button id="undoEqBtn" type="button" class="btn-ghost btn-compact" disabled title="Deshacer (Ctrl+Z)">
               Deshacer
             </button>
@@ -553,7 +553,7 @@
       </article>
     </section>
 
-    <section id="tab-efectos" class="tab-panel" hidden aria-label="Efectos DSP avanzados y protección física">
+    <section id="tab-efectos" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-efectos" hidden>
       <div class="tab-grid-2">
         <article class="card">
           <span class="eyebrow">Realce Acústico Inteligente</span>
@@ -701,7 +701,7 @@
       </div>
     </section>
 
-    <section id="tab-ajustes" class="tab-panel" hidden aria-label="Calibración con micrófono y ajustes">
+    <section id="tab-ajustes" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-ajustes" hidden>
       <div class="tab-grid-2">
         <article class="card">
           <div class="card-header-row">

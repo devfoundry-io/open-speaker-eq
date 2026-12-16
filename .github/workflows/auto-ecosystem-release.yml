@@ -1,0 +1,856 @@
+name: Auto Ecosystem Release
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      force_release:
+        description: "Forzar compilación y actualización de Release aunque el tag ya exista"
+        required: false
+        type: boolean
+        default: true
+      prerelease:
+        description: "Marcar lanzamiento como Pre-release"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  pages: read
+  id-token: write
+
+concurrency:
+  group: ecosystem-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  prepare-and-validate:
+    name: Validar VERSION, Catálogo y Changelog
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      should_release: ${{ steps.meta.outputs.should_release }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+      prev_tag: ${{ steps.meta.outputs.prev_tag }}
+    steps:
+      - name: Descargar repositorio completo
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Configurar Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Leer VERSION, comprobar tag remoto y decidir lanzamiento
+        id: meta
+        env:
+          FORCE_RELEASE: ${{ inputs.force_release }}
+          PRERELEASE_INPUT: ${{ inputs.prerelease }}
+        run: |
+          set -euo pipefail
+          if [ ! -f VERSION ]; then
+            echo "ERROR: Falta el archivo raíz VERSION." >&2
+            exit 1
+          fi
+
+          VERSION=$(tr -d '[:space:]' < VERSION)
+          if ! echo "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "ERROR: VERSION '$VERSION' no cumple el patrón SemVer X.Y.Z." >&2
+            exit 1
+          fi
+
+          TAG_NAME="v${VERSION}"
+          if git ls-remote --tags origin "refs/tags/${TAG_NAME}" | grep -q "refs/tags/${TAG_NAME}"; then
+            TAG_EXISTS="true"
+          else
+            TAG_EXISTS="false"
+          fi
+
+          SHOULD_RELEASE="false"
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ] && [ "${FORCE_RELEASE:-false}" = "true" ]; then
+            SHOULD_RELEASE="true"
+          elif [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then
+            SHOULD_RELEASE="true"
+          elif [ "${GITHUB_EVENT_NAME}" = "push" ] && [ "${GITHUB_REF_NAME:-}" = "main" ] && [ "${TAG_EXISTS}" = "false" ]; then
+            SHOULD_RELEASE="true"
+          fi
+
+          PRERELEASE="false"
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ] && [ "${PRERELEASE_INPUT:-false}" = "true" ]; then
+            PRERELEASE="true"
+          fi
+
+          PREV_TAG=$(git tag --list 'v*' --sort=-v:refname | grep -Fxv "${TAG_NAME}" | head -n 1 || true)
+
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "should_release=${SHOULD_RELEASE}" >> "$GITHUB_OUTPUT"
+          echo "prerelease=${PRERELEASE}" >> "$GITHUB_OUTPUT"
+          echo "prev_tag=${PREV_TAG}" >> "$GITHUB_OUTPUT"
+
+          echo "VERSION=${VERSION} | TAG_EXISTS=${TAG_EXISTS} | SHOULD_RELEASE=${SHOULD_RELEASE} | PRERELEASE=${PRERELEASE} | PREV_TAG=${PREV_TAG:-ninguno}"
+
+      - name: Validar sincronización de versiones y catálogo maestro de bocinas/audífonos
+        if: steps.meta.outputs.should_release == 'true'
+        run: |
+          python -m pip install --no-cache-dir jsonschema
+          python scripts/sync_version.py --check
+          python scripts/validate_speakers.py
+          python - << 'EOF'
+          import json
+          with open("data/speakers.json", "r", encoding="utf-8") as f:
+              data = json.load(f)
+          speakers = data.get("speakers", [])
+          ids = {s.get("id") for s in speakers}
+          assert "kbroad-kts-2466" in ids, "Falta el perfil obligatorio kbroad-kts-2466 en data/speakers.json"
+          hp_count = sum(1 for s in speakers if s.get("deviceClass") == "headphone")
+          assert hp_count >= 10, f"Se esperaban al menos 10 arquetipos de audífonos genéricos, encontrados: {hp_count}"
+          spk_count = sum(1 for s in speakers if s.get("deviceClass", "speaker") == "speaker")
+          assert spk_count >= 8, f"Se esperaban al menos 8 perfiles de bocinas, encontrados: {spk_count}"
+          print(f"CATALOG VERIFIED OK: {spk_count} bocinas + {hp_count} audífonos (kbroad-kts-2466 incluido).")
+          EOF
+
+      - name: Generar fragmento automático de Changelog
+        if: steps.meta.outputs.should_release == 'true'
+        env:
+          PREV_TAG: ${{ steps.meta.outputs.prev_tag }}
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          mkdir -p release-meta
+          if [ -n "${PREV_TAG:-}" ]; then
+            echo "### Cambios desde ${PREV_TAG} hasta v${VERSION}" > release-meta/CHANGELOG_FRAGMENT.md
+            echo "" >> release-meta/CHANGELOG_FRAGMENT.md
+            git log "${PREV_TAG}..HEAD" --pretty=format:"- %s (%h)" >> release-meta/CHANGELOG_FRAGMENT.md || true
+          else
+            echo "### Historial de cambios incluido en v${VERSION}" > release-meta/CHANGELOG_FRAGMENT.md
+            echo "" >> release-meta/CHANGELOG_FRAGMENT.md
+            git log -n 30 --pretty=format:"- %s (%h)" >> release-meta/CHANGELOG_FRAGMENT.md || true
+          fi
+          echo "" >> release-meta/CHANGELOG_FRAGMENT.md
+          if ! grep -q '^- ' release-meta/CHANGELOG_FRAGMENT.md; then
+            echo "- Lanzamiento v${VERSION} sincronizado desde \`main\`." >> release-meta/CHANGELOG_FRAGMENT.md
+          fi
+
+      - name: Subir fragmento de Release Notes
+        if: steps.meta.outputs.should_release == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-notes-fragment
+          path: release-meta/CHANGELOG_FRAGMENT.md
+          retention-days: 7
+          if-no-files-found: error
+
+  build-windows:
+    name: Compilar Windows Setup y Portable
+    runs-on: windows-latest
+    needs: prepare-and-validate
+    if: needs.prepare-and-validate.outputs.should_release == 'true'
+    steps:
+      - name: Descargar repositorio
+        uses: actions/checkout@v4
+
+      - name: Configurar Python 3.11 con caché de pip
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+          cache-dependency-path: "desktop-windows/requirements.txt"
+
+      - name: Instalar dependencias DSP, PyInstaller y pytest
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r desktop-windows/requirements.txt
+          pip install pyinstaller pytest
+
+      - name: Ejecutar suite completa de pruebas Python con pytest
+        run: |
+          python -m pytest -v tests/
+
+      - name: Generar ícono de Windows (.ico)
+        shell: pwsh
+        run: |
+          python desktop-windows/installer/build_icon.py
+          if (-not (Test-Path "desktop-windows/installer/app_icon.ico")) {
+            throw "No se generó desktop-windows/installer/app_icon.ico"
+          }
+
+      - name: Compilar aplicación autónoma con PyInstaller (--onedir --windowed)
+        shell: pwsh
+        run: |
+          python -m PyInstaller `
+            --onedir `
+            --windowed `
+            --noconfirm `
+            --clean `
+            --name "OpenSpeakerEQ" `
+            --icon "desktop-windows/installer/app_icon.ico" `
+            --add-data "data/speakers.json;data" `
+            --add-data "data/presets.json;data" `
+            --add-data "desktop-windows/installer/app_icon.ico;assets" `
+            --collect-all numpy `
+            --collect-all scipy `
+            --collect-all pyaudiowpatch `
+            --collect-all pycaw `
+            --collect-all comtypes `
+            --collect-all pystray `
+            --collect-all PIL `
+            --collect-all psutil `
+            --hidden-import=pycaw.pycaw `
+            --hidden-import=pystray._win32 `
+            --hidden-import=PIL.Image `
+            --hidden-import=PIL.ImageDraw `
+            --hidden-import=PIL.ImageTk `
+            --hidden-import=PIL._tkinter_finder `
+            --paths "desktop-windows/src" `
+            "desktop-windows/src/main.py"
+
+      - name: Verificar dependencias de audio en ejecutable (--check-audio-deps)
+        shell: pwsh
+        run: |
+          $exePath = (Resolve-Path "dist\OpenSpeakerEQ\OpenSpeakerEQ.exe").Path
+          $logPath = Join-Path $env:APPDATA "OpenSpeakerEQ\audio_engine.log"
+          if (Test-Path $logPath) {
+            Remove-Item $logPath -Force
+          }
+          $stdoutFile = "audio_deps_stdout.txt"
+          $stderrFile = "audio_deps_stderr.txt"
+          $proc = Start-Process -FilePath $exePath -ArgumentList "--check-audio-deps" -Wait -PassThru -NoNewWindow -RedirectStandardOutput $stdoutFile -RedirectStandardError $stderrFile
+          $outText = if (Test-Path $stdoutFile) { Get-Content $stdoutFile -Raw } else { "" }
+          $errText = if (Test-Path $stderrFile) { Get-Content $stderrFile -Raw } else { "" }
+          $logText = if (Test-Path $logPath) { Get-Content $logPath -Raw } else { "" }
+          Write-Host "ExitCode=$($proc.ExitCode)"
+          if ($outText) { Write-Host $outText }
+          if ($logText) { Write-Host $logText }
+          if ($proc.ExitCode -ne 0) {
+            if ($errText) { Write-Error $errText }
+            throw "OpenSpeakerEQ.exe --check-audio-deps falló con código $($proc.ExitCode)"
+          }
+          if (($outText -notmatch "AUDIO DEPS OK") -and ($logText -notmatch "AUDIO DEPS OK")) {
+            throw "No se detectó 'AUDIO DEPS OK' tras ejecutar OpenSpeakerEQ.exe --check-audio-deps"
+          }
+
+      - name: Compilar instalador Inno Setup y empaquetar Portable ZIP
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.prepare-and-validate.outputs.version }}
+        run: |
+          $iscc = @(
+            "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+            "${env:ProgramFiles}\Inno Setup 6\ISCC.exe"
+          ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $iscc) {
+            choco install innosetup -y --no-progress
+            $iscc = @(
+              "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+              "${env:ProgramFiles}\Inno Setup 6\ISCC.exe"
+            ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          }
+          if (-not $iscc) {
+            throw "No se pudo localizar ISCC.exe de Inno Setup 6."
+          }
+
+          $issPath = if (Test-Path "desktop-windows/installer/installer.iss") {
+            "desktop-windows/installer/installer.iss"
+          } else {
+            "desktop-windows/installer/openspeaker_eq.iss"
+          }
+
+          New-Item -ItemType Directory -Force -Path "dist-installer" | Out-Null
+          New-Item -ItemType Directory -Force -Path "dist-windows-release" | Out-Null
+          $distDir = (Resolve-Path "dist\OpenSpeakerEQ").Path
+          $outDir = (Resolve-Path "dist-installer").Path
+
+          & "$iscc" "/DDistDir=$distDir" "/DOutputDir=$outDir" "/DAppVersion=$env:VERSION" "$issPath"
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+
+          $generatedExe = Get-ChildItem -Path $outDir -Filter "*.exe" | Select-Object -First 1
+          if (-not $generatedExe) {
+            throw "No se encontró el instalador .exe compilado por Inno Setup en $outDir"
+          }
+          $setupTarget = "dist-windows-release\OpenSpeaker-EQ-v$($env:VERSION)-Windows-Setup.exe"
+          Copy-Item -Path $generatedExe.FullName -Destination $setupTarget -Force
+
+          $portableStage = "portable-stage"
+          if (Test-Path $portableStage) { Remove-Item $portableStage -Recurse -Force }
+          New-Item -ItemType Directory -Force -Path $portableStage | Out-Null
+          Copy-Item -Path "dist\OpenSpeakerEQ\*" -Destination $portableStage -Recurse -Force
+          Copy-Item -Path "README.md" -Destination $portableStage -Force
+          Copy-Item -Path "README.es.md" -Destination $portableStage -Force
+          Copy-Item -Path "LICENSE" -Destination $portableStage -Force
+          if (Test-Path "presets") {
+            Copy-Item -Path "presets" -Destination (Join-Path $portableStage "presets") -Recurse -Force
+          }
+
+          $portableTarget = "dist-windows-release\OpenSpeaker-EQ-v$($env:VERSION)-Windows-Portable.zip"
+          Compress-Archive -Path "$portableStage\*" -DestinationPath $portableTarget -CompressionLevel Optimal -Force
+
+          if (-not (Test-Path $setupTarget) -or -not (Test-Path $portableTarget)) {
+            throw "Faltan artefactos de salida Windows en dist-windows-release"
+          }
+          Get-ChildItem "dist-windows-release" | Select-Object Name, Length
+
+      - name: Subir artefacto release-windows
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: dist-windows-release/*
+          retention-days: 7
+          if-no-files-found: error
+
+  build-extensions:
+    name: Compilar Extensiones Chromium y Firefox
+    runs-on: ubuntu-latest
+    needs: prepare-and-validate
+    if: needs.prepare-and-validate.outputs.should_release == 'true'
+    steps:
+      - name: Descargar repositorio
+        uses: actions/checkout@v4
+
+      - name: Configurar Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Configurar Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Generar íconos oficiales y sincronizar speakers.json
+        run: |
+          python -m pip install --no-cache-dir pillow
+          python scripts/generate_icons.py
+          mkdir -p browser-extension/data
+          cp data/speakers.json browser-extension/data/speakers.json
+
+      - name: Validar EqCalc y ejecutar auditoría estática estricta (0 innerHTML / AMO)
+        run: |
+          node -e '
+            const fs = require("fs");
+            const eq = require("./browser-extension/shared/eqCalculator.js");
+            const db = JSON.parse(fs.readFileSync("./browser-extension/data/speakers.json", "utf8"));
+            const kb = db.speakers.find((s) => s.id === "kbroad-kts-2466") || db.speakers[0];
+            const res = eq.calculateDspProfile(kb, { presetId: "flat_target", placementMode: "free" });
+            if (!res || !Array.isArray(res.finalGains) || res.finalGains.length !== 10) {
+              throw new Error("EqCalc.calculateDspProfile devolvió resultado inválido");
+            }
+            if (typeof res.preGainDb !== "number" || res.preGainDb > 0) {
+              throw new Error("preGainDb inválido: " + res.preGainDb);
+            }
+            console.log("EXT EQCALC VERIFIED OK");
+          '
+
+          python - << 'EOF'
+          import os, re
+          bad_patterns = [
+              r"\.innerHTML\b",
+              r"\.outerHTML\b",
+              r"insertAdjacentHTML\s*\(",
+              r"document\.write\s*\(",
+              r"\beval\s*\(",
+          ]
+          combined = re.compile("|".join(bad_patterns))
+          checked = 0
+          for dirpath, _, filenames in os.walk("browser-extension"):
+              for fn in filenames:
+                  if fn.endswith((".js", ".html")):
+                      fpath = os.path.join(dirpath, fn)
+                      checked += 1
+                      content = open(fpath, "r", encoding="utf-8", errors="ignore").read()
+                      m = combined.search(content)
+                      assert m is None, f"Auditoría estática falló: patrón prohibido '{m.group(0)}' en {fpath}"
+          print(f"STATIC DOM SECURITY AUDIT OK: {checked} archivos JS/HTML auditados con 0 errores.")
+          EOF
+
+      - name: Empaquetar Chromium y Firefox MV3 ZIPs
+        env:
+          VERSION: ${{ needs.prepare-and-validate.outputs.version }}
+        run: |
+          rm -rf build-ext dist-extensions
+          mkdir -p dist-extensions
+          for target in chromium firefox; do
+            mkdir -p "build-ext/$target/icons" "build-ext/$target/data"
+            cp -r browser-extension/shared "build-ext/$target/"
+            cp -r browser-extension/content "build-ext/$target/"
+            cp -r browser-extension/popup "build-ext/$target/"
+            cp browser-extension/background.js "build-ext/$target/"
+            cp browser-extension/offscreen.html "build-ext/$target/"
+            cp browser-extension/offscreen.js "build-ext/$target/"
+            cp data/speakers.json "build-ext/$target/data/speakers.json"
+            cp web-pwa/icons/favicon-32.png "build-ext/$target/icons/favicon-32.png"
+            cp web-pwa/icons/icon-48.png "build-ext/$target/icons/icon-48.png"
+            cp web-pwa/icons/icon-128.png "build-ext/$target/icons/icon-128.png"
+            cp web-pwa/icons/icon-192.png "build-ext/$target/icons/icon-192.png"
+          done
+
+          cp browser-extension/manifests/manifest.chromium.json build-ext/chromium/manifest.json
+          cp browser-extension/manifests/manifest.firefox.json build-ext/firefox/manifest.json
+
+          python - << 'EOF'
+          import json, os
+          ver = os.environ["VERSION"]
+          for target in ("chromium", "firefox"):
+              m = json.load(open(f"build-ext/{target}/manifest.json", encoding="utf-8"))
+              assert m["manifest_version"] == 3, f"Se requiere MV3 en {target}"
+              assert m["version"] == ver, f"Versión {m['version']} != {ver} en {target}"
+              if target == "firefox":
+                  gecko = m["browser_specific_settings"]["gecko"]
+                  assert gecko.get("id"), "Falta gecko.id en Firefox"
+                  assert gecko["data_collection_permissions"]["required"] == ["none"], "Falta data_collection_permissions en Firefox"
+          print(f"MANIFESTS VERIFIED OK (v{ver})")
+          EOF
+
+          (cd build-ext/chromium && zip -qr "../../dist-extensions/OpenSpeaker-EQ-v${VERSION}-Chromium.zip" . -x "*.DS_Store" "__MACOSX/*" "*.bak" "*.git*")
+          (cd build-ext/firefox && zip -qr "../../dist-extensions/OpenSpeaker-EQ-v${VERSION}-Firefox.zip" . -x "*.DS_Store" "__MACOSX/*" "*.bak" "*.git*")
+          ls -lh dist-extensions/
+
+      - name: Subir artefacto release-extensions
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-extensions
+          path: dist-extensions/*
+          retention-days: 7
+          if-no-files-found: error
+
+  build-android:
+    name: Compilar Android APK
+    runs-on: ubuntu-latest
+    needs: prepare-and-validate
+    if: needs.prepare-and-validate.outputs.should_release == 'true'
+    steps:
+      - name: Descargar repositorio
+        uses: actions/checkout@v4
+
+      - name: Configurar Python 3.11 para íconos y speakers.json
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Sincronizar speakers.json e íconos Android
+        run: |
+          python -m pip install --no-cache-dir pillow
+          python scripts/generate_icons.py
+          mkdir -p android-app/app/src/main/assets
+          cp data/speakers.json android-app/app/src/main/assets/speakers.json
+
+      - name: Configurar JDK 17 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "17"
+          cache: "gradle"
+
+      - name: Configurar Android SDK (API 35)
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          echo "ANDROID_HOME=${SDK_ROOT}" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=${SDK_ROOT}" >> "$GITHUB_ENV"
+          SDKMANAGER="${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses > /dev/null || true
+          "$SDKMANAGER" "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Configurar Gradle 8.10.2
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.10.2"
+          validate-wrappers: false
+
+      - name: Compilar APK sin bloqueo de firma y verificar tamaño (> 1 MB)
+        env:
+          VERSION: ${{ needs.prepare-and-validate.outputs.version }}
+        run: |
+          cd android-app
+          if [ -f gradlew ]; then
+            chmod +x gradlew
+            ./gradlew :app:assembleDebug --no-daemon
+          else
+            gradle :app:assembleDebug --no-daemon
+          fi
+          cd ..
+
+          APK_FOUND=$(find android-app/app/build/outputs/apk -type f -name "*.apk" | head -n 1)
+          if [ -z "$APK_FOUND" ] || [ ! -f "$APK_FOUND" ]; then
+            echo "ERROR: No se generó ningún archivo APK." >&2
+            exit 1
+          fi
+
+          APK_SIZE=$(stat -c%s "$APK_FOUND")
+          echo "APK generado: $APK_FOUND (${APK_SIZE} bytes)"
+          if [ "$APK_SIZE" -le 1048576 ]; then
+            echo "ERROR: El APK es demasiado pequeño (${APK_SIZE} <= 1048576 bytes)." >&2
+            exit 1
+          fi
+
+          mkdir -p dist-android
+          cp "$APK_FOUND" "dist-android/OpenSpeaker-EQ-v${VERSION}-Android.apk"
+          ls -lh dist-android/
+
+      - name: Subir artefacto release-android
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-android
+          path: dist-android/*
+          retention-days: 7
+          if-no-files-found: error
+
+  build-ios:
+    name: Compilar iOS IPA sin firma
+    runs-on: macos-latest
+    needs: prepare-and-validate
+    if: needs.prepare-and-validate.outputs.should_release == 'true'
+    continue-on-error: true
+    steps:
+      - name: Descargar repositorio
+        uses: actions/checkout@v4
+
+      - name: Instalar XcodeGen
+        run: brew install xcodegen
+
+      - name: Sincronizar speakers.json e íconos antes de XcodeGen
+        run: |
+          mkdir -p ios-app/OpenSpeakerEQ/Resources/Assets.xcassets/AppIcon.appiconset
+          mkdir -p ios-app/SafariExtension/Resources/data
+          mkdir -p ios-app/SafariExtension/Resources/icons
+          cp data/speakers.json ios-app/OpenSpeakerEQ/Resources/speakers.json
+          cp data/speakers.json ios-app/SafariExtension/Resources/data/speakers.json
+          cp web-pwa/icons/icon-48.png ios-app/SafariExtension/Resources/icons/icon-48.png
+          cp web-pwa/icons/icon-128.png ios-app/SafariExtension/Resources/icons/icon-128.png
+          cp web-pwa/icons/icon-192.png ios-app/SafariExtension/Resources/icons/icon-192.png
+          cp web-pwa/icons/icon-512.png ios-app/SafariExtension/Resources/icons/icon-512.png
+          sips -z 1024 1024 web-pwa/icons/icon-512.png --out ios-app/OpenSpeakerEQ/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png
+
+      - name: Generar OpenSpeakerEQ.xcodeproj con XcodeGen
+        run: xcodegen generate --spec ios-app/project.yml
+
+      - name: Ejecutar pruebas unitarias Swift en Simulador iOS
+        run: |
+          if grep -q "OpenSpeakerEQTests" ios-app/project.yml; then
+            SIM_ID=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          data = json.load(sys.stdin)
+          for runtime, devs in sorted(data.get("devices", {}).items(), reverse=True):
+              if "iOS" not in runtime:
+                  continue
+              for d in devs:
+                  if d.get("isAvailable") and "iPhone" in d.get("name", ""):
+                      print(d["udid"])
+                      sys.exit(0)
+          ' || true)
+            if [ -n "$SIM_ID" ]; then
+              xcodebuild test \
+                -project ios-app/OpenSpeakerEQ.xcodeproj \
+                -scheme OpenSpeakerEQ \
+                -destination "platform=iOS Simulator,id=$SIM_ID" \
+                CODE_SIGNING_ALLOWED=NO \
+                CODE_SIGNING_REQUIRED=NO \
+                CODE_SIGN_IDENTITY="" \
+                DEVELOPMENT_TEAM=""
+            else
+              xcodebuild build-for-testing \
+                -project ios-app/OpenSpeakerEQ.xcodeproj \
+                -scheme OpenSpeakerEQ \
+                -destination "generic/platform=iOS Simulator" \
+                CODE_SIGNING_ALLOWED=NO \
+                CODE_SIGNING_REQUIRED=NO \
+                CODE_SIGN_IDENTITY="" \
+                DEVELOPMENT_TEAM=""
+            fi
+          fi
+
+      - name: Compilar Release genérico sin firma y empaquetar IPA
+        env:
+          VERSION: ${{ needs.prepare-and-validate.outputs.version }}
+        run: |
+          xcodebuild \
+            -project ios-app/OpenSpeakerEQ.xcodeproj \
+            -scheme OpenSpeakerEQ \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination "generic/platform=iOS" \
+            -derivedDataPath ios-app/build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            build
+
+          APP_PATH="ios-app/build/Build/Products/Release-iphoneos/OpenSpeakerEQ.app"
+          APPEX_PATH="$APP_PATH/PlugIns/OpenSpeakerSafariExtension.appex"
+          if [ ! -d "$APP_PATH" ] || [ ! -d "$APPEX_PATH" ]; then
+            echo "ERROR: Falta OpenSpeakerEQ.app o OpenSpeakerSafariExtension.appex" >&2
+            exit 1
+          fi
+
+          rm -rf ios-app/Payload dist-ios
+          mkdir -p ios-app/Payload dist-ios
+          cp -R "$APP_PATH" ios-app/Payload/
+          (cd ios-app && zip -qry "../dist-ios/OpenSpeaker-EQ-v${VERSION}-iOS-unsigned.ipa" Payload)
+          ls -lh dist-ios/
+
+      - name: Subir artefacto release-ios
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-ios
+          path: dist-ios/*
+          retention-days: 7
+          if-no-files-found: error
+
+  build-web-and-catalog:
+    name: Auditar y Empaquetar Web PWA y Catálogo Maestro
+    runs-on: ubuntu-latest
+    needs: prepare-and-validate
+    if: needs.prepare-and-validate.outputs.should_release == 'true'
+    steps:
+      - name: Descargar repositorio
+        uses: actions/checkout@v4
+
+      - name: Configurar Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Generar íconos, sincronizar speakers.json y auditar Web PWA (SEO/GEO/WAI-ARIA)
+        run: |
+          python -m pip install --no-cache-dir pillow
+          python scripts/generate_icons.py
+          mkdir -p web-pwa/data
+          cp data/speakers.json web-pwa/data/speakers.json
+
+          test -f web-pwa/llms.txt
+          test -f web-pwa/robots.txt
+          test -f web-pwa/sitemap.xml
+          test -f web-pwa/index.html
+          test -f web-pwa/data/speakers.json
+
+          python - << 'EOF'
+          import json, re, xml.etree.ElementTree as ET
+          ET.parse("web-pwa/sitemap.xml")
+          html = open("web-pwa/index.html", "r", encoding="utf-8").read()
+          match = re.search(r'<script type="application/ld\+json">\s*(\{.*?\})\s*</script>', html, re.S)
+          assert match, "Falta bloque JSON-LD SoftwareApplication en web-pwa/index.html"
+          ld = json.loads(match.group(1))
+          assert ld.get("@type") == "SoftwareApplication", "JSON-LD debe ser SoftwareApplication"
+          assert "Audífonos" in html, "Falta pestaña/modo Audífonos en web-pwa/index.html"
+          for btn_tag in re.findall(r"<button\b[^>]*>", html, flags=re.IGNORECASE):
+              if "aria-selected=" in btn_tag:
+                  assert re.search(r'role=["\']tab["\']', btn_tag, flags=re.IGNORECASE), (
+                      f"Atributo ARIA inválido (aria-selected sin role='tab'): {btn_tag}"
+                  )
+          print("WEB PWA SEO/GEO/WAI-ARIA AUDIT OK")
+          EOF
+
+      - name: Empaquetar Web PWA Offline, Catálogo/Presets y JSON suelto
+        env:
+          VERSION: ${{ needs.prepare-and-validate.outputs.version }}
+        run: |
+          rm -rf dist-web-catalog catalog-stage
+          mkdir -p dist-web-catalog catalog-stage/data catalog-stage/scripts
+
+          (cd web-pwa && zip -qr "../dist-web-catalog/OpenSpeaker-EQ-v${VERSION}-WebPWA-Offline.zip" . -x "*.DS_Store" "__MACOSX/*" "*.bak" "*.git*")
+
+          cp data/speakers.json catalog-stage/data/speakers.json
+          if [ -f data/schema.json ]; then cp data/schema.json catalog-stage/data/schema.json; fi
+          if [ -f data/presets.json ]; then cp data/presets.json catalog-stage/data/presets.json; fi
+          if [ -d presets ]; then cp -r presets catalog-stage/; fi
+          cp scripts/validate_speakers.py catalog-stage/scripts/validate_speakers.py
+          cp README.md catalog-stage/README.md
+          cp README.es.md catalog-stage/README.es.md
+          cp LICENSE catalog-stage/LICENSE
+
+          (cd catalog-stage && zip -qr "../dist-web-catalog/OpenSpeaker-EQ-v${VERSION}-Catalog-And-Presets.zip" .)
+          cp data/speakers.json "dist-web-catalog/speakers-catalog-v${VERSION}.json"
+          ls -lh dist-web-catalog/
+
+      - name: Subir artefacto release-web-catalog
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-web-catalog
+          path: dist-web-catalog/*
+          retention-days: 7
+          if-no-files-found: error
+
+  publish-github-release:
+    name: Verificar Integridad, SHA-256 y Publicar GitHub Release
+    runs-on: ubuntu-latest
+    needs:
+      - prepare-and-validate
+      - build-windows
+      - build-extensions
+      - build-android
+      - build-ios
+      - build-web-and-catalog
+    if: always() && needs.prepare-and-validate.outputs.should_release == 'true'
+    steps:
+      - name: Descargar repositorio para gestión de tag
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Descargar artefactos compilados en ./dist-release/
+        uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: ./dist-release
+          merge-multiple: true
+
+      - name: Verificar integridad de todos los artefactos obligatorios y generar SHA256SUMS.txt
+        env:
+          VERSION: ${{ needs.prepare-and-validate.outputs.version }}
+          WIN_RESULT: ${{ needs.build-windows.result }}
+          EXT_RESULT: ${{ needs.build-extensions.result }}
+          AND_RESULT: ${{ needs.build-android.result }}
+          WEB_RESULT: ${{ needs.build-web-and-catalog.result }}
+          IOS_RESULT: ${{ needs.build-ios.result }}
+        run: |
+          set -euo pipefail
+          mkdir -p ./release-meta
+          if [ -f ./dist-release/CHANGELOG_FRAGMENT.md ]; then
+            mv ./dist-release/CHANGELOG_FRAGMENT.md ./release-meta/CHANGELOG_FRAGMENT.md
+          fi
+
+          for job_status in "build-windows:${WIN_RESULT}" "build-extensions:${EXT_RESULT}" "build-android:${AND_RESULT}" "build-web-and-catalog:${WEB_RESULT}"; do
+            job_name="${job_status%%:*}"
+            res="${job_status##*:}"
+            if [ "$res" != "success" ]; then
+              echo "ERROR: El job obligatorio '${job_name}' terminó con estado '${res}'." >&2
+              exit 1
+            fi
+          done
+
+          REQUIRED_FILES=(
+            "OpenSpeaker-EQ-v${VERSION}-Windows-Setup.exe"
+            "OpenSpeaker-EQ-v${VERSION}-Windows-Portable.zip"
+            "OpenSpeaker-EQ-v${VERSION}-Chromium.zip"
+            "OpenSpeaker-EQ-v${VERSION}-Firefox.zip"
+            "OpenSpeaker-EQ-v${VERSION}-Android.apk"
+            "OpenSpeaker-EQ-v${VERSION}-WebPWA-Offline.zip"
+            "OpenSpeaker-EQ-v${VERSION}-Catalog-And-Presets.zip"
+            "speakers-catalog-v${VERSION}.json"
+          )
+
+          for fname in "${REQUIRED_FILES[@]}"; do
+            fpath="./dist-release/${fname}"
+            if [ ! -s "$fpath" ]; then
+              echo "ERROR: Falta artefacto crítico o está vacío: $fpath" >&2
+              exit 1
+            fi
+          done
+
+          IOS_IPA="OpenSpeaker-EQ-v${VERSION}-iOS-unsigned.ipa"
+          if [ "${IOS_RESULT}" = "success" ] && [ -s "./dist-release/${IOS_IPA}" ]; then
+            echo "IOS_AVAILABLE=true" >> "$GITHUB_ENV"
+          else
+            echo "IOS_AVAILABLE=false" >> "$GITHUB_ENV"
+          fi
+
+          (
+            cd ./dist-release
+            rm -f SHA256SUMS.txt RELEASE_BODY.md
+            LC_ALL=C find . -maxdepth 1 -type f ! -name "SHA256SUMS.txt" ! -name "RELEASE_BODY.md" -printf '%f\n' | sort | xargs sha256sum > SHA256SUMS.txt
+          )
+          ls -lh ./dist-release/
+
+      - name: Construir RELEASE_BODY.md bilingüe con tabla de descargas y SHA-256
+        env:
+          VERSION: ${{ needs.prepare-and-validate.outputs.version }}
+          IOS_AVAILABLE: ${{ env.IOS_AVAILABLE }}
+          IOS_RESULT: ${{ needs.build-ios.result }}
+        run: |
+          python - << 'EOF'
+          import os
+          from pathlib import Path
+
+          ver = os.environ["VERSION"]
+          ios_ok = os.environ.get("IOS_AVAILABLE") == "true"
+          ios_result = os.environ.get("IOS_RESULT", "unknown")
+
+          changelog_path = Path("release-meta/CHANGELOG_FRAGMENT.md")
+          changelog_text = (
+              changelog_path.read_text(encoding="utf-8").strip()
+              if changelog_path.is_file()
+              else f"- OpenSpeaker EQ v{ver}"
+          )
+          sha_text = Path("dist-release/SHA256SUMS.txt").read_text(encoding="utf-8").strip()
+
+          ios_row_note = (
+              f"`OpenSpeaker-EQ-v{ver}-iOS-unsigned.ipa` (adjunto)"
+              if ios_ok
+              else f"No adjunto en esta corrida (estado macOS runner: `{ios_result}`; puedes compilar con `xcodegen generate --spec ios-app/project.yml`)"
+          )
+
+          ios_banner = (
+              ""
+              if ios_ok
+              else f"\n> **Nota sobre iOS (`build-ios`):** El runner `macos-latest` finalizó con estado `{ios_result}`; el resto del ecosistema fue validado y publicado sin bloqueo.\n"
+          )
+
+          body = f"""# OpenSpeaker EQ v{ver} — Ecosistema Completo / Full Cross-Platform Release
+
+          **OpenSpeaker EQ** — Ecualizador DSP gratuito de código abierto, optimizador de audífonos y sincronizador dual de bocinas (**100 % offline · $0 · 0 telemetría · < 50 MB RAM · MIT / CC BY 4.0**).
+          {ios_banner}
+          ## Descargas Oficiales y Guía de Instalación / Official Downloads & Install Guide
+
+          | Plataforma | Archivo | Instalación rápida / Quick Install |
+          | :--- | :--- | :--- |
+          | **Windows 10/11 (Instalador)** | `OpenSpeaker-EQ-v{ver}-Windows-Setup.exe` | Ejecuta el instalador autónomo (no requiere Equalizer APO ni Python). |
+          | **Windows 10/11 (Portable)** | `OpenSpeaker-EQ-v{ver}-Windows-Portable.zip` | Descomprime y ejecuta `OpenSpeakerEQ.exe` junto con `presets/`. |
+          | **Chrome / Edge / Brave / Opera GX** | `OpenSpeaker-EQ-v{ver}-Chromium.zip` | Abre `chrome://extensions`, activa *Modo de desarrollador* y carga la carpeta extraída. |
+          | **Mozilla Firefox** | `OpenSpeaker-EQ-v{ver}-Firefox.zip` | Paquete MV3 limpio (0 avisos AMO); instala vía `about:debugging` o paquete firmado AMO. |
+          | **Android 9–17** | `OpenSpeaker-EQ-v{ver}-Android.apk` | Instala el APK nativo en tu dispositivo Android (API 28–35). |
+          | **iOS / iPadOS + Safari** | {ios_row_note} | Instala vía AltStore / SideStore / Sideloadly o compila desde Xcode. |
+          | **Web PWA Offline** | `OpenSpeaker-EQ-v{ver}-WebPWA-Offline.zip` | Sirve la carpeta en cualquier servidor estático local o abre la [PWA en GitHub Pages](https://devfoundry-io.github.io/open-speaker-eq/). |
+          | **Catálogo + Presets** | `OpenSpeaker-EQ-v{ver}-Catalog-And-Presets.zip` & `speakers-catalog-v{ver}.json` | Base acústica completa `CC BY 4.0` (`speakers.json`, `presets/` y validador). |
+
+          ---
+
+          ## Novedades / Changelog
+
+          {changelog_text}
+
+          ---
+
+          <details><summary>Verificación SHA-256</summary>
+
+          ```text
+          {sha_text}
+          ```
+
+          </details>
+          """
+          # Quitar indentación heredoc de manera determinista
+          lines = [line[10:] if line.startswith("          ") else line for line in body.splitlines()]
+          Path("dist-release/RELEASE_BODY.md").write_text("\n".join(lines).strip() + "\n", encoding="utf-8")
+          EOF
+
+      - name: Crear tag vVERSION si no existe apuntando al commit actual
+        env:
+          VERSION: ${{ needs.prepare-and-validate.outputs.version }}
+        run: |
+          TAG_NAME="v${VERSION}"
+          if ! git ls-remote --tags origin "refs/tags/${TAG_NAME}" | grep -q "refs/tags/${TAG_NAME}"; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git tag -a "${TAG_NAME}" "${GITHUB_SHA}" -m "OpenSpeaker EQ ${TAG_NAME}"
+            git push origin "refs/tags/${TAG_NAME}"
+          else
+            echo "El tag ${TAG_NAME} ya existe en origin; se actualizará la Release existente."
+          fi
+
+      - name: Publicar o actualizar GitHub Release oficial
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: v${{ needs.prepare-and-validate.outputs.version }}
+          name: OpenSpeaker EQ v${{ needs.prepare-and-validate.outputs.version }} — Ecosistema Completo (Windows, Web, Extensiones, Android, iOS)
+          body_path: ./dist-release/RELEASE_BODY.md
+          files: ./dist-release/*
+          fail_on_unmatched_files: true
+          prerelease: ${{ needs.prepare-and-validate.outputs.prerelease == 'true' }}
+          make_latest: ${{ needs.prepare-and-validate.outputs.prerelease != 'true' }}

@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "OpenSpeaker EQ",
-  "version": "2.1.0",
+  "version": "2.1.1",
   "description": "Ecualizador DSP v2.1 de 10 bandas, HPF 24 dB/oct, filtros Notch, compensación de pared/esquina y sello, Crossfeed, Anti-Sibilancia, downmix Mono -3 dB y limitador.",
   "icons": {
     "32": "icons/favicon-32.png",
@@ -28,8 +28,12 @@
   },
   "web_accessible_resources": [
     {
-      "resources": ["data/speakers.json"],
-      "matches": ["<all_urls>"]
+      "resources": [
+        "data/speakers.json"
+      ],
+      "matches": [
+        "<all_urls>"
+      ]
     }
   ]
 }

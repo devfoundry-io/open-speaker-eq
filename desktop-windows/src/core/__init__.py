@@ -24,8 +24,12 @@ from core.eq_calculator import (
 )
 from core.speaker_repository import EMBEDDED_SPEAKERS, SpeakerRepository
 
+APP_VERSION = "2.1.1"
+VERSION = APP_VERSION
+
 __all__ = [
     "ALL_PRESETS",
+    "APP_VERSION",
     "EMBEDDED_SPEAKERS",
     "ENCLOSURE_HPF_FACTOR",
     "EQ_FILTER_Q",
@@ -38,6 +42,7 @@ __all__ = [
     "PRESET_ORDER",
     "SpeakerRepository",
     "USE_PRESETS",
+    "VERSION",
     "calculate_dsp_profile",
     "compare_dsp_profiles",
     "evaluate_combined_response_db",

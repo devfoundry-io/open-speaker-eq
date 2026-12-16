@@ -18,7 +18,7 @@ public final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandli
         response.userInfo = [
             SFExtensionMessageKey: [
                 "status": "ok",
-                "engine": "OpenSpeaker EQ Safari Web Extension v2.1.0",
+                "engine": "OpenSpeaker EQ Safari Web Extension v2.1.1",
                 "received": String(describing: message ?? "none")
             ]
         ]

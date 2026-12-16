@@ -237,9 +237,9 @@ test('PWA manifest and icons directory have valid PNG/ICO assets and no stale SV
   assert.ok(iconsDirFiles.includes('apple-touch-icon.png'));
 });
 
-test('Service Worker v10 precaches manifest, psychoBassWorklet, autoEqParser, desktopBridge, and speakers catalog and supports SKIP_WAITING', () => {
+test('Service Worker precaches manifest, psychoBassWorklet, autoEqParser, desktopBridge, and speakers catalog and supports SKIP_WAITING', () => {
   const swContent = fs.readFileSync(path.resolve(process.cwd(), 'web-pwa/sw.js'), 'utf-8');
-  assert.match(swContent, /openspeaker-eq-v10/);
+  assert.match(swContent, /openspeaker-eq-v\d+(?:\.\d+\.\d+)?/);
   assert.match(swContent, /\.\/js\/psychoBassWorklet\.js/);
   assert.match(swContent, /\.\/js\/autoEqParser\.js/);
   assert.match(swContent, /\.\/js\/desktopBridge\.js/);

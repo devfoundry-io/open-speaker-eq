@@ -292,8 +292,10 @@ def run_audio_deps_self_check() -> int:
         if not (dual_sync.MIN_DRIFT_RATIO <= drift_ratio <= dual_sync.MAX_DRIFT_RATIO):
             raise RuntimeError(f"DriftLockController fuera de rango seguro: {drift_ratio}")
 
+        from core import APP_VERSION
+
         summary_lines = [
-            "AUDIO DEPS OK (OpenSpeaker EQ v2.0):",
+            f"AUDIO DEPS OK (OpenSpeaker EQ v{APP_VERSION}):",
             f"  python        : {sys.version.split()[0]} ({sys.executable})",
             f"  numpy         : {getattr(numpy, '__version__', 'N/D')} -> {getattr(numpy, '__file__', 'N/D')}",
             f"  pyaudiowpatch : {getattr(pyaudiowpatch, '__version__', 'N/D')} -> {getattr(pyaudiowpatch, '__file__', 'N/D')}",

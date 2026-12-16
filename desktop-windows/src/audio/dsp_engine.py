@@ -38,7 +38,9 @@ from audio.device_manager import (
     find_loopback_for_endpoint_name,
     find_non_colliding_capture_device,
     get_audio_engine_log_path,
+    is_physical_output_device,
     is_single_output_environment,
+    is_virtual_device,
     list_input_devices,
     list_output_devices,
     log_audio,
@@ -48,7 +50,6 @@ from audio.device_manager import (
     resolve_live_device_index,
     resolve_output_device,
     resolve_secondary_output_device,
-    validate_dual_device_routing,
 )
 from audio.dual_sync import (
     DUAL_SPATIAL_MODES,
@@ -59,6 +60,7 @@ from audio.dual_sync import (
     apply_dual_spatial_and_trim,
     estimate_initial_dual_delay_ms,
     generate_sync_pulse_stereo,
+    resolve_dual_output_routing,
 )
 from audio.session_isolator import SessionIsolator, diagnose_browser_routing
 from core.eq_calculator import (
@@ -1229,9 +1231,15 @@ class NativeDspEngine:
         self,
         block_frames: int = 1024,
         on_status_change: Callable[[dict[str, Any]], None] | None = None,
+        on_routing_resolved: Callable[
+            [AudioDeviceInfo | None, AudioDeviceInfo | None, AudioDeviceInfo | None, str],
+            None,
+        ]
+        | None = None,
     ) -> None:
         self.block_frames = int(block_frames)
         self.on_status_change = on_status_change
+        self.on_routing_resolved = on_routing_resolved
         self.processor = BiquadBlockProcessor(DEFAULT_SAMPLE_RATE_HZ, max_block_frames=max(4096, self.block_frames * 4))
         self.dsp_processor = self.processor
         self.processor_b = BiquadBlockProcessor(DEFAULT_SAMPLE_RATE_HZ, max_block_frames=max(4096, self.block_frames * 4))
@@ -1858,10 +1866,18 @@ class NativeDspEngine:
 
     def auto_fix_routing(self) -> tuple[bool, str]:
         """
-        Corrige automáticamente una colisión Origen == Salida buscando VB-Cable u otro
-        dispositivo [Loopback] distinto a Salida Física A y B.
+        Corrige automáticamente una colisión Origen == Salida buscando primero una salida física real
+        y un origen [Loopback] seguro (Prioridad #1 virtual_loopbacks, Prioridad #2 otro physical_loopback).
         """
-        out_dev = resolve_output_device(self._output_device_name)
+        out_dev = resolve_output_device(
+            self._output_device_name,
+            device_class=self._device_class,
+            physical_only=(not self._output_device_name or is_virtual_device(self._output_device_name)),
+        )
+        if out_dev is not None and not is_physical_output_device(out_dev):
+            phys_fallback = resolve_output_device("", device_class=self._device_class, physical_only=True)
+            if phys_fallback is not None:
+                out_dev = phys_fallback
         out_b_dev = (
             resolve_secondary_output_device(self._secondary_device_name, primary_device=out_dev)
             if (self._dual_enabled and self._secondary_device_name)
@@ -2050,8 +2066,37 @@ class NativeDspEngine:
             except Exception as exc:
                 log_audio(f"Error en callback on_status_change: {exc}", "ERROR", exc_info=True)
 
+    def set_on_routing_resolved(
+        self,
+        callback: Callable[
+            [AudioDeviceInfo | None, AudioDeviceInfo | None, AudioDeviceInfo | None, str],
+            None,
+        ]
+        | None,
+    ) -> None:
+        self.on_routing_resolved = callback
+
+    def _notify_routing_resolved(
+        self,
+        origin_device: AudioDeviceInfo | None,
+        out_a_device: AudioDeviceInfo | None,
+        out_b_device: AudioDeviceInfo | None,
+        warning_msg: str = "",
+    ) -> None:
+        cb = self.on_routing_resolved
+        if cb is None:
+            return
+        try:
+            cb(origin_device, out_a_device, out_b_device, str(warning_msg or ""))
+        except Exception as exc:
+            log_audio(f"Error en callback on_routing_resolved: {exc}", "ERROR", exc_info=True)
+
     def _resolve_stream_devices(self) -> tuple[AudioDeviceInfo | None, AudioDeviceInfo | None]:
-        out_dev = resolve_output_device(self._output_device_name)
+        out_dev = resolve_output_device(
+            self._output_device_name,
+            device_class=self._device_class,
+            physical_only=(not str(self._output_device_name or "").strip()),
+        )
         out_b_dev = (
             resolve_secondary_output_device(self._secondary_device_name, primary_device=out_dev)
             if (self._dual_enabled and self._secondary_device_name)
@@ -2282,32 +2327,33 @@ class NativeDspEngine:
                         self._last_error = msg
                         self._last_error_details = msg
                     self._set_status("error", msg)
+                    self._notify_routing_resolved(in_dev, out_dev, None, msg)
                     log_audio(msg, "ERROR")
                     return
 
-                req_in_sr = int(in_dev.default_sample_rate)
-                req_out_sr = int(out_dev.default_sample_rate)
-                req_in_ch = max(1, int(in_dev.max_input_channels))
-                req_out_ch = max(1, int(out_dev.max_output_channels))
-
-                with self._telemetry_lock:
-                    self._in_sr = req_in_sr
-                    self._out_sr = req_out_sr
-                    self._in_ch = req_in_ch
-                    self._out_ch = req_out_ch
-                    self._active_capture_label = in_dev.name
-                    self._active_output_label = out_dev.name
-                    self._last_error = ""
-                    self._last_error_details = ""
-
-                log_audio(
-                    f"Enrutamiento WASAPI resuelto:\n"
-                    f"  - Origen (Loopback/Entrada): [{in_dev.index}] {in_dev.name} | {req_in_sr} Hz | {req_in_ch} ch | loopback={in_dev.is_loopback}\n"
-                    f"  - Salida física A (Principal): [{out_dev.index}] {out_dev.name} | {req_out_sr} Hz | {req_out_ch} ch",
-                    "INFO",
-                )
-
+                routing_warning = ""
                 if are_same_physical_endpoint(in_dev, out_dev):
+                    req_in_sr = int(in_dev.default_sample_rate)
+                    req_out_sr = int(out_dev.default_sample_rate)
+                    req_in_ch = max(1, int(in_dev.max_input_channels))
+                    req_out_ch = max(1, int(out_dev.max_output_channels))
+                    with self._telemetry_lock:
+                        self._in_sr = req_in_sr
+                        self._out_sr = req_out_sr
+                        self._in_ch = req_in_ch
+                        self._out_ch = req_out_ch
+                        self._active_capture_label = in_dev.name
+                        self._active_output_label = out_dev.name
+                        self._last_error = ""
+                        self._last_error_details = ""
+
+                    log_audio(
+                        f"Enrutamiento WASAPI resuelto:\n"
+                        f"  - Origen (Loopback/Entrada): [{in_dev.index}] {in_dev.name} | {req_in_sr} Hz | {req_in_ch} ch | loopback={in_dev.is_loopback}\n"
+                        f"  - Salida física A (Principal): [{out_dev.index}] {out_dev.name} | {req_out_sr} Hz | {req_out_ch} ch",
+                        "INFO",
+                    )
+
                     single_env = is_single_output_environment()
                     if single_env:
                         with self._telemetry_lock:
@@ -2330,23 +2376,78 @@ class NativeDspEngine:
                         )
                         log_audio(msg, "WARN")
                         self._set_status("route_conflict", msg)
+                    self._notify_routing_resolved(in_dev, out_dev, None, msg)
                     while not self._stop_event.wait(0.25):
                         pass
                     return
 
                 out_b_dev: AudioDeviceInfo | None = None
-                if self._dual_enabled and self._secondary_device_name:
-                    out_b_dev = resolve_secondary_output_device(
-                        self._secondary_device_name,
-                        primary_device=out_dev,
+                if self._dual_enabled:
+                    sec_pref = str(self._secondary_device_name or "").strip()
+                    out_b_candidate: AudioDeviceInfo | None = None
+                    if sec_pref:
+                        raw_b = resolve_output_device(sec_pref, physical_only=False)
+                        if raw_b is not None and are_same_physical_endpoint(raw_b, out_dev):
+                            out_b_candidate = raw_b
+                        else:
+                            out_b_candidate = resolve_secondary_output_device(
+                                sec_pref,
+                                primary_device=out_dev,
+                                physical_only=True,
+                            )
+
+                    avail_inputs = list_input_devices(include_loopbacks=True, force_refresh=False)
+                    dual_res = resolve_dual_output_routing(
+                        in_dev,
+                        out_dev,
+                        out_b_candidate,
+                        dual_enabled=True,
+                        available_inputs=avail_inputs,
                     )
-                    ok_route, route_err = validate_dual_device_routing(in_dev, out_dev, out_b_dev)
-                    if not ok_route or out_b_dev is None:
-                        log_audio(f"Salida Dual omitida por seguridad: {route_err}", "WARN")
+                    if dual_res.origin_reassigned and dual_res.input_device is not None:
+                        in_dev = dual_res.input_device
+                    if not dual_res.ok:
+                        log_audio(f"Salida Dual omitida por seguridad: {dual_res.message}", "WARN")
                         with self._telemetry_lock:
-                            self._dual_error = route_err or "Bocina B no disponible."
+                            self._dual_error = dual_res.message or "Bocina B no disponible."
                             self._dual_active = False
                         out_b_dev = None
+                        routing_warning = dual_res.message
+                    else:
+                        out_b_dev = dual_res.output_b
+                        routing_warning = dual_res.warning_msg
+                        with self._telemetry_lock:
+                            self._dual_error = ""
+
+                req_in_sr = int(in_dev.default_sample_rate)
+                req_out_sr = int(out_dev.default_sample_rate)
+                req_in_ch = max(1, int(in_dev.max_input_channels))
+                req_out_ch = max(1, int(out_dev.max_output_channels))
+
+                with self._telemetry_lock:
+                    self._in_sr = req_in_sr
+                    self._out_sr = req_out_sr
+                    self._in_ch = req_in_ch
+                    self._out_ch = req_out_ch
+                    self._active_capture_label = in_dev.name
+                    self._active_output_label = out_dev.name
+                    self._last_error = ""
+                    self._last_error_details = ""
+
+                dual_line = (
+                    f"\n  - Salida física B (Dual): [{out_b_dev.index}] {out_b_dev.name} | "
+                    f"{int(out_b_dev.default_sample_rate)} Hz | {max(1, int(out_b_dev.max_output_channels))} ch"
+                    if out_b_dev is not None
+                    else ""
+                )
+                log_audio(
+                    f"Enrutamiento WASAPI resuelto:\n"
+                    f"  - Origen (Loopback/Entrada): [{in_dev.index}] {in_dev.name} | {req_in_sr} Hz | {req_in_ch} ch | loopback={in_dev.is_loopback}\n"
+                    f"  - Salida física A (Principal): [{out_dev.index}] {out_dev.name} | {req_out_sr} Hz | {req_out_ch} ch"
+                    f"{dual_line}",
+                    "INFO",
+                )
+                self._notify_routing_resolved(in_dev, out_dev, out_b_dev, routing_warning)
 
                 with PORTAUDIO_LOCK:
                     mark_portaudio_stream_active()

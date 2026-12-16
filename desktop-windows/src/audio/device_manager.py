@@ -252,20 +252,140 @@ def is_likely_bluetooth_device(name: str) -> bool:
     return any(k in low for k in keywords)
 
 
+_VIRTUAL_CABLE_KEYWORDS: tuple[str, ...] = (
+    "vb-audio",
+    "vbcable",
+    "cable input",
+    "cable output",
+    "voicemeeter",
+    "vaio",
+    "vaio3",
+    "virtual audio",
+    "hi-fi cable",
+    "virtual cable",
+)
+
+_VIRTUAL_RECORDING_BUS_KEYWORDS: tuple[str, ...] = (
+    "voicemeeter out",
+    "cable output",
+    "hi-fi cable output",
+    "stereo mix",
+    "mezcla estéreo",
+    "mezcla estereo",
+    "wave out mix",
+    "what u hear",
+)
+
+_VIRTUAL_RENDER_KEYWORDS: tuple[str, ...] = (
+    "cable input",
+    "voicemeeter input",
+    "voicemeeter aux input",
+    "voicemeeter vaio3 input",
+    "hi-fi cable input",
+)
+
+
 def is_virtual_audio_cable(name: str) -> bool:
-    """Detecta endpoints virtuales (VB-Cable, Voicemeeter, Virtual Audio) para puente sin eco."""
+    """Detecta endpoints de cable/mezclador virtual (VB-Cable, Voicemeeter, Virtual Audio)."""
     low = str(name or "").lower()
-    keywords = (
-        "vb-audio",
-        "vbcable",
-        "cable input",
-        "cable output",
-        "voicemeeter",
-        "virtual audio",
-        "hi-fi cable",
-        "virtual cable",
-    )
-    return any(k in low for k in keywords)
+    return any(k in low for k in _VIRTUAL_CABLE_KEYWORDS)
+
+
+def is_virtual_recording_bus(
+    device_or_name: "AudioDeviceInfo | str",
+    *,
+    is_loopback: bool | None = None,
+) -> bool:
+    """
+    Detecta buses de grabación virtuales con loopback=False
+    (Voicemeeter Out A1/B1/B2/B3, CABLE Output, Stereo Mix, etc.).
+    """
+    if isinstance(device_or_name, AudioDeviceInfo):
+        if device_or_name.is_loopback:
+            return False
+        name = device_or_name.name
+        lb_flag: bool | None = device_or_name.is_loopback
+    else:
+        name = str(device_or_name or "")
+        lb_flag = is_loopback
+        if lb_flag is True:
+            return False
+
+    low = normalize_endpoint_name(name)
+    if not low:
+        return False
+    if any(k in low for k in _VIRTUAL_RECORDING_BUS_KEYWORDS):
+        return True
+    if any(k in low for k in _VIRTUAL_RENDER_KEYWORDS):
+        return False
+    if is_virtual_audio_cable(low):
+        if lb_flag is False and "input" not in low:
+            return True
+        return ("output" in low or " out " in f" {low} ") and "input" not in low
+    return False
+
+
+def is_virtual_render_endpoint(device_or_name: "AudioDeviceInfo | str") -> bool:
+    """
+    Detecta endpoints virtuales de reproducción (CABLE Input, Voicemeeter Input,
+    Voicemeeter AUX Input, Voicemeeter VAIO3 Input, etc.). No coincide con loopback=True
+    ni con buses de grabación virtuales.
+    """
+    if isinstance(device_or_name, AudioDeviceInfo):
+        if device_or_name.is_loopback:
+            return False
+        if device_or_name.max_output_channels <= 0 and device_or_name.max_input_channels > 0:
+            return False
+        name = device_or_name.name
+    else:
+        name = str(device_or_name or "")
+
+    low = normalize_endpoint_name(name)
+    if not low:
+        return False
+    if any(k in low for k in _VIRTUAL_RECORDING_BUS_KEYWORDS):
+        return False
+    if any(k in low for k in _VIRTUAL_RENDER_KEYWORDS):
+        return True
+    return is_virtual_audio_cable(low) and not is_virtual_recording_bus(low, is_loopback=False)
+
+
+def is_virtual_device(device_or_name: "AudioDeviceInfo | str") -> bool:
+    """Detecta cualquier dispositivo virtual WASAPI (salida virtual, loopback virtual o bus de grabación)."""
+    name = device_or_name.name if isinstance(device_or_name, AudioDeviceInfo) else str(device_or_name or "")
+    low = str(name or "").lower()
+    if not low:
+        return False
+    return is_virtual_audio_cable(low) or any(k in low for k in _VIRTUAL_RECORDING_BUS_KEYWORDS)
+
+
+def is_physical_output_device(dev: "AudioDeviceInfo") -> bool:
+    """True únicamente para endpoints físicos reales de reproducción (Realtek, PBH-360BK, USB, HDMI)."""
+    return (not dev.is_loopback) and int(dev.max_output_channels) > 0 and (not is_virtual_device(dev.name))
+
+
+def is_virtual_loopback_device(dev: "AudioDeviceInfo") -> bool:
+    """True únicamente para endpoints [Loopback] de salidas virtuales (CABLE Input, Voicemeeter Input, etc.)."""
+    return bool(dev.is_loopback and is_virtual_device(dev.name))
+
+
+def is_physical_loopback_device(dev: "AudioDeviceInfo") -> bool:
+    """True únicamente para endpoints [Loopback] de salidas físicas reales."""
+    return bool(dev.is_loopback and not is_virtual_device(dev.name))
+
+
+def _virtual_loopback_rank(name: str) -> int:
+    """Prioridad estricta para virtual_loopbacks: CABLE Input > Voicemeeter Input (VAIO) > AUX/VAIO3 > otros."""
+    low = normalize_endpoint_name(name)
+    if "cable input" in low:
+        return 0
+    if "voicemeeter input" in low and "aux" not in low and "vaio3" not in low:
+        return 1
+    if "voicemeeter" in low:
+        return 2
+    if "vb-audio" in low or "vbcable" in low:
+        return 3
+    return 4
 
 
 def is_likely_headphone_device(name: str) -> bool:
@@ -344,11 +464,25 @@ class AudioDeviceInfo:
     is_hands_free: bool = False
 
     @property
+    def is_virtual(self) -> bool:
+        return is_virtual_device(self.name)
+
+    @property
+    def is_virtual_render(self) -> bool:
+        return is_virtual_render_endpoint(self)
+
+    @property
+    def is_virtual_bus(self) -> bool:
+        return is_virtual_recording_bus(self)
+
+    @property
     def label(self) -> str:
-        prefix = "[Predeterminado] " if self.is_default_output else ""
-        hf = "[Manos Libres - Baja fidelidad] " if self.is_hands_free else ""
         sr_khz = self.default_sample_rate / 1000.0
         sr_txt = f"{int(sr_khz)}" if sr_khz.is_integer() else f"{sr_khz:.1f}"
+        if not self.is_loopback and self.max_output_channels > 0 and is_virtual_device(self.name):
+            return f"[Virtual - No recomendado como salida] {self.name} ({sr_txt} kHz)"
+        prefix = "[Predeterminado] " if self.is_default_output else ""
+        hf = "[Manos Libres - Baja fidelidad] " if self.is_hands_free else ""
         return f"{prefix}{hf}{self.name} ({sr_txt} kHz)"
 
     @property
@@ -356,7 +490,14 @@ class AudioDeviceInfo:
         sr_khz = self.default_sample_rate / 1000.0
         sr_txt = f"{int(sr_khz)}" if sr_khz.is_integer() else f"{sr_khz:.1f}"
         if self.is_loopback:
-            tag = "[Loopback Predeterminado] " if self.is_default_input else "[Loopback] "
+            if is_virtual_device(self.name):
+                tag = "[Loopback Virtual] "
+            elif self.is_default_input:
+                tag = "[Loopback Predeterminado] "
+            else:
+                tag = "[Loopback] "
+        elif is_virtual_recording_bus(self):
+            tag = "[Bus Virtual - No Loopback] "
         else:
             tag = "[Entrada WASAPI] "
         return f"{tag}{self.name} ({sr_txt} kHz, {self.max_input_channels} ch)"
@@ -472,6 +613,7 @@ def _build_device_info(
 
     name = str(raw.get("name") or f"Dispositivo {idx}").strip()
     is_hf = is_low_quality_bluetooth(name)
+    is_virt = is_virtual_device(name)
     is_default_in = (idx == def_loopback_idx) if is_loopback else (idx == def_in_idx)
 
     return AudioDeviceInfo(
@@ -483,7 +625,7 @@ def _build_device_info(
         host_api_name=wasapi_name,
         is_wasapi=True,
         is_loopback=is_loopback,
-        is_default_output=(not is_loopback and idx == def_out_idx and not is_hf),
+        is_default_output=(not is_loopback and idx == def_out_idx and not is_hf and not is_virt),
         is_default_input=is_default_in,
         is_hands_free=is_hf,
     )
@@ -670,18 +812,33 @@ def refresh_wasapi_device_cache(
                         )
                     )
 
-            outputs.sort(key=lambda d: (d.is_hands_free, not d.is_default_output, d.name.lower()))
-            loopbacks.sort(key=lambda d: (not d.is_default_input, d.is_hands_free, d.name.lower()))
+            outputs.sort(
+                key=lambda d: (
+                    is_virtual_device(d.name),
+                    d.is_hands_free,
+                    not d.is_default_output,
+                    d.name.lower(),
+                )
+            )
+            loopbacks.sort(
+                key=lambda d: (
+                    not is_virtual_device(d.name),
+                    _virtual_loopback_rank(d.name) if is_virtual_device(d.name) else 0,
+                    not d.is_default_input,
+                    d.is_hands_free,
+                    d.name.lower(),
+                )
+            )
 
-            def _input_priority(d: AudioDeviceInfo) -> tuple[int, int, str]:
+            def _input_priority(d: AudioDeviceInfo) -> tuple[int, int, int, str]:
                 low = d.name.lower()
-                if d.is_loopback and d.is_default_input:
-                    return (0, 0, low)
+                if d.is_loopback and is_virtual_device(d.name):
+                    return (0, _virtual_loopback_rank(d.name), 0, low)
                 if d.is_loopback:
-                    return (1, 1 if d.is_hands_free else 0, low)
-                if "cable" in low or "voicemeeter" in low or "virtual" in low:
-                    return (2, 0, low)
-                return (3, 1 if d.is_hands_free else 0, low)
+                    return (1, 0 if d.is_default_input else 1, 1 if d.is_hands_free else 0, low)
+                if is_virtual_recording_bus(d) or is_virtual_device(d.name):
+                    return (2, 0, 0, low)
+                return (3, 1 if d.is_hands_free else 0, 0, low)
 
             all_inputs = sorted(loopbacks + regular_inputs, key=_input_priority)
 
@@ -814,6 +971,73 @@ def list_input_devices(
     return [d for d in all_inputs if not d.is_loopback]
 
 
+def classify_wasapi_devices(
+    outputs: list[AudioDeviceInfo] | None = None,
+    inputs: list[AudioDeviceInfo] | None = None,
+    *,
+    force_refresh: bool = False,
+) -> dict[str, list[AudioDeviceInfo]]:
+    """
+    Taxonomía estricta de endpoints WASAPI en 4 categorías disjuntas:
+      1) physical_outputs: salidas físicas reales (Realtek, PBH-360BK, USB, HDMI)
+      2) virtual_loopbacks (loopback=True): [Loopback] de salidas virtuales (CABLE Input, Voicemeeter Input, etc.)
+      3) physical_loopbacks (loopback=True): [Loopback] de hardware físico real
+      4) virtual_inputs (loopback=False): buses virtuales de grabación (Voicemeeter Out A1/B1/B2/B3, CABLE Output, Stereo Mix)
+    """
+    outs_pool = list(outputs) if outputs is not None else list_output_devices(force_refresh=force_refresh)
+    ins_pool = (
+        list(inputs)
+        if inputs is not None
+        else list_input_devices(include_loopbacks=True, force_refresh=False)
+    )
+    physical_outputs = [d for d in outs_pool if is_physical_output_device(d)]
+    virtual_loopbacks = [d for d in ins_pool if is_virtual_loopback_device(d)]
+    physical_loopbacks = [d for d in ins_pool if is_physical_loopback_device(d)]
+    virtual_inputs = [
+        d
+        for d in ins_pool
+        if (not d.is_loopback) and (is_virtual_recording_bus(d) or is_virtual_device(d.name))
+    ]
+    return {
+        "physical_outputs": physical_outputs,
+        "virtual_loopbacks": virtual_loopbacks,
+        "physical_loopbacks": physical_loopbacks,
+        "virtual_inputs": virtual_inputs,
+    }
+
+
+def list_physical_output_devices(force_refresh: bool = False) -> list[AudioDeviceInfo]:
+    """Devuelve únicamente salidas físicas reales WASAPI (excluye endpoints virtuales)."""
+    return [d for d in list_output_devices(force_refresh=force_refresh) if is_physical_output_device(d)]
+
+
+def list_virtual_loopback_devices(force_refresh: bool = False) -> list[AudioDeviceInfo]:
+    """Devuelve únicamente endpoints virtual_loopbacks (loopback=True)."""
+    return [
+        d
+        for d in list_input_devices(include_loopbacks=True, force_refresh=force_refresh)
+        if is_virtual_loopback_device(d)
+    ]
+
+
+def list_physical_loopback_devices(force_refresh: bool = False) -> list[AudioDeviceInfo]:
+    """Devuelve únicamente endpoints physical_loopbacks (loopback=True)."""
+    return [
+        d
+        for d in list_input_devices(include_loopbacks=True, force_refresh=force_refresh)
+        if is_physical_loopback_device(d)
+    ]
+
+
+def list_virtual_input_devices(force_refresh: bool = False) -> list[AudioDeviceInfo]:
+    """Devuelve buses virtuales de grabación con loopback=False (uso manual únicamente)."""
+    return [
+        d
+        for d in list_input_devices(include_loopbacks=False, force_refresh=force_refresh)
+        if is_virtual_recording_bus(d) or is_virtual_device(d.name)
+    ]
+
+
 def is_single_output_environment(
     outputs: list[AudioDeviceInfo] | None = None,
     inputs: list[AudioDeviceInfo] | None = None,
@@ -821,31 +1045,107 @@ def is_single_output_environment(
     """Detecta si el sistema solo tiene <= 1 salida física y sin entrada/cable independiente."""
     outs = outputs if outputs is not None else list_output_devices(force_refresh=False)
     ins = inputs if inputs is not None else list_input_devices(include_loopbacks=True, force_refresh=False)
-    if len(outs) > 1:
+    phys_outs = [d for d in outs if is_physical_output_device(d)] or outs
+    if len(phys_outs) > 1:
         return False
-    if not outs:
+    if not phys_outs:
         return True
-    single_out = outs[0]
+    single_out = phys_outs[0]
     for cap in ins:
-        if not cap.is_loopback and is_virtual_audio_cable(cap.name):
+        if cap.is_loopback and is_virtual_device(cap.name):
             return False
         if not are_same_physical_endpoint(cap, single_out):
             return False
     return True
 
 
-def resolve_output_device(preferred_name: str = "") -> AudioDeviceInfo | None:
+def _rank_physical_output_for_class(
+    dev: AudioDeviceInfo,
+    device_class: str = "",
+) -> tuple[int, int, int, int, str]:
+    cls = str(device_class or "").strip().lower()
+    is_hp = is_likely_headphone_device(dev.name) or is_likely_bluetooth_device(dev.name)
+    if cls == "headphone":
+        cls_pen = 0 if is_hp else 1
+    elif cls == "speaker":
+        cls_pen = 0 if not is_hp else 1
+    else:
+        cls_pen = 0
+    return (
+        1 if dev.is_hands_free else 0,
+        cls_pen,
+        0 if dev.is_default_output else 1,
+        0 if (cls == "speaker" and "realtek" in dev.name.lower()) else 1,
+        dev.name.lower(),
+    )
+
+
+def select_physical_output_for_mode(
+    device_class: str,
+    outputs: list[AudioDeviceInfo] | None = None,
+    preferred_name: str = "",
+) -> AudioDeviceInfo | None:
+    """
+    Elige únicamente desde `physical_outputs` la mejor salida física para la pestaña activa
+    ('headphone' -> audífonos/BT físicos como PBH-360BK; 'speaker' -> bocinas físicas como Realtek).
+    """
+    pool = outputs if outputs is not None else list_output_devices(force_refresh=False)
+    phys = [d for d in pool if is_physical_output_device(d)]
+    if not phys:
+        return None
+    clean = str(preferred_name or "").strip().lower()
+    cls = str(device_class or "").strip().lower()
+    if clean:
+        match = next(
+            (d for d in phys if d.name.lower() == clean or clean in d.name.lower()),
+            None,
+        )
+        if match is not None:
+            is_hp = is_likely_headphone_device(match.name) or is_likely_bluetooth_device(match.name)
+            if (cls == "headphone" and is_hp) or (cls == "speaker" and not is_hp):
+                return match
+    return sorted(phys, key=lambda d: _rank_physical_output_for_class(d, cls))[0]
+
+
+def resolve_output_device(
+    preferred_name: str = "",
+    *,
+    device_class: str = "",
+    physical_only: bool = False,
+) -> AudioDeviceInfo | None:
+    """
+    Resuelve la Salida Física A.
+    En auto-selección (`preferred_name == ""`) o con `physical_only=True`, elige ÚNICAMENTE
+    dispositivos de `physical_outputs` (excluyendo Voicemeeter Input, CABLE Input, etc.).
+    """
     devices = list_output_devices(force_refresh=False)
     if not devices:
         return None
-    if preferred_name:
-        clean = preferred_name.strip().lower()
-        for dev in devices:
-            if dev.name.lower() == clean:
+    physical_outputs = [d for d in devices if is_physical_output_device(d)]
+    clean = str(preferred_name or "").strip().lower()
+
+    if clean:
+        search_pool = physical_outputs if physical_only else devices
+        for dev in search_pool:
+            if dev.name.lower() == clean or dev.label.lower() == clean:
                 return dev
-        for dev in devices:
+        for dev in search_pool:
             if clean in dev.name.lower():
                 return dev
+
+    if physical_outputs:
+        if device_class in ("headphone", "speaker"):
+            return sorted(
+                physical_outputs,
+                key=lambda d: _rank_physical_output_for_class(d, device_class),
+            )[0]
+        for dev in physical_outputs:
+            if dev.is_default_output and not dev.is_hands_free:
+                return dev
+        return physical_outputs[0]
+
+    if physical_only:
+        return None
     for dev in devices:
         if dev.is_default_output:
             return dev
@@ -855,18 +1155,24 @@ def resolve_output_device(preferred_name: str = "") -> AudioDeviceInfo | None:
 def resolve_secondary_output_device(
     preferred_name: str = "",
     primary_device: AudioDeviceInfo | None = None,
+    *,
+    physical_only: bool = True,
 ) -> AudioDeviceInfo | None:
-    """Resuelve la bocina física secundaria (Bocina B) evitando coincidir con la Principal."""
+    """
+    Resuelve la bocina física secundaria (Bocina B) eligiendo ÚNICAMENTE salidas físicas
+    distintas de la Salida Principal A (nunca selecciona endpoints virtuales como salida B).
+    """
     clean = str(preferred_name or "").strip().lower()
     if not clean:
         return None
     devices = list_output_devices(force_refresh=False)
-    for dev in devices:
+    pool = [d for d in devices if is_physical_output_device(d)] if physical_only else devices
+    for dev in pool:
         if primary_device is not None and are_same_physical_endpoint(dev, primary_device):
             continue
-        if dev.name.lower() == clean:
+        if dev.name.lower() == clean or dev.label.lower() == clean:
             return dev
-    for dev in devices:
+    for dev in pool:
         if primary_device is not None and are_same_physical_endpoint(dev, primary_device):
             continue
         if clean in dev.name.lower():
@@ -993,11 +1299,12 @@ def find_non_colliding_capture_device(
     inputs: list[AudioDeviceInfo] | None = None,
 ) -> AudioDeviceInfo | None:
     """
-    Busca una fuente de captura segura (Cable Virtual o Loopback de OTRA salida física)
-    que JAMÁS comparta hardware con Salida Física A ni Salida Física B.
+    Busca una fuente de captura WASAPI Loopback (loopback=True) segura que JAMÁS comparta
+    hardware con Salida Física A ni Salida Física B.
     Prioridad estricta:
-      1) CABLE Output (VB-Audio Virtual Cable) / Cable virtual instalado
-      2) [Loopback] de otra salida física distinta a A y B (ej. Altavoces Realtek [Loopback])
+      1) virtual_loopbacks (loopback=True): CABLE Input [Loopback] o Voicemeeter Input [Loopback]
+         (NUNCA buses virtual_inputs con loopback=False como Voicemeeter Out A1).
+      2) physical_loopbacks (loopback=True): [Loopback] de otra salida física distinta a A y B.
     """
     pool = list(inputs) if inputs is not None else list_input_devices(include_loopbacks=True, force_refresh=False)
     if not pool:
@@ -1005,7 +1312,7 @@ def find_non_colliding_capture_device(
 
     safe_candidates: list[AudioDeviceInfo] = []
     for cap in pool:
-        if not (cap.is_loopback or is_virtual_audio_cable(cap.name)):
+        if not cap.is_loopback:
             continue
         if primary_output is not None and are_same_physical_endpoint(cap, primary_output):
             continue
@@ -1018,14 +1325,8 @@ def find_non_colliding_capture_device(
 
     def _safe_rank(dev: AudioDeviceInfo) -> tuple[int, int, int, str]:
         low = dev.name.lower()
-        is_vc = is_virtual_audio_cable(dev.name)
-        if is_vc:
-            if "cable output" in low and not dev.is_loopback:
-                return (0, 0, 0, low)
-            if not dev.is_loopback:
-                return (0, 1, 0, low)
-            return (0, 2, 0, low)
-        # Otro loopback físico disponible (priorizar cableado/Realtek estable sobre BT o hands-free)
+        if is_virtual_device(dev.name):
+            return (0, _virtual_loopback_rank(dev.name), 0, low)
         return (
             1,
             1 if dev.is_hands_free else 0,
@@ -1069,8 +1370,9 @@ def find_preferred_virtual_capture_device(
     inputs: list[AudioDeviceInfo] | None = None,
 ) -> AudioDeviceInfo | None:
     """
-    Busca el mejor dispositivo de captura virtual disponible (VB-Cable, CABLE Input/Output,
-    VoiceMeeter Input/Output, etc.) que no colisione con las salidas físicas A/B.
+    Busca el mejor dispositivo virtual_loopback (loopback=True) disponible:
+    CABLE Input [Loopback] > Voicemeeter Input (VB-Audio Voicemeeter VAIO) [Loopback] > AUX/VAIO3 [Loopback].
+    NUNCA selecciona automáticamente buses loopback=False (Voicemeeter Out A1 / CABLE Output).
     """
     pool = list(inputs) if inputs is not None else list_input_devices(include_loopbacks=True, force_refresh=False)
     if not pool:
@@ -1078,7 +1380,7 @@ def find_preferred_virtual_capture_device(
 
     vc_candidates: list[AudioDeviceInfo] = []
     for cap in pool:
-        if not is_virtual_audio_cable(cap.name):
+        if not is_virtual_loopback_device(cap):
             continue
         if primary_output is not None and are_same_physical_endpoint(cap, primary_output):
             continue
@@ -1089,19 +1391,7 @@ def find_preferred_virtual_capture_device(
     if not vc_candidates:
         return None
 
-    def _vc_rank(dev: AudioDeviceInfo) -> tuple[int, int, str]:
-        low = dev.name.lower()
-        if "cable output" in low and not dev.is_loopback:
-            return (0, 0, low)
-        if "cable input" in low and dev.is_loopback:
-            return (1, 0, low)
-        if "vb-audio" in low or "vbcable" in low:
-            return (2, 1 if dev.is_loopback else 0, low)
-        if "voicemeeter" in low:
-            return (3, 1 if dev.is_loopback else 0, low)
-        return (4, 1 if dev.is_loopback else 0, low)
-
-    vc_candidates.sort(key=_vc_rank)
+    vc_candidates.sort(key=lambda d: (_virtual_loopback_rank(d.name), d.name.lower()))
     return vc_candidates[0]
 
 
@@ -1163,10 +1453,12 @@ def resolve_capture_device(
     prefer_virtual_cable: bool = False,
 ) -> AudioDeviceInfo | None:
     """
-    Resuelve la fuente de captura WASAPI (Loopback o Entrada/Cable Virtual) prohibiendo
-    auto-colisiones Origen == Salida cuando existen >=2 salidas o cable virtual.
-    Cuando prefer_virtual_cable=True (modo Audífonos), prioriza CABLE Input/Output o VoiceMeeter
-    automáticamente por encima de altavoces físicos.
+    Resuelve la fuente de captura WASAPI prohibiendo auto-colisiones Origen == Salida.
+    Reglas inviolables en auto-selección y fallback anti-colisión:
+      - Prioridad #1: virtual_loopbacks (loopback=True: CABLE Input / Voicemeeter Input [Loopback]).
+      - Prioridad #2: physical_loopbacks (loopback=True distinto a Salida A y Salida B).
+      - Dispositivos con loopback=False (Voicemeeter Out A1, CABLE Output) únicamente si el
+        usuario los seleccionó de forma manual explícita y no colisionan.
     """
     clean = str(preferred_name or "").strip()
     is_auto = (
@@ -1189,28 +1481,14 @@ def resolve_capture_device(
                     matched = dev
                     break
 
-    if prefer_virtual_cable:
-        vc_dev = find_preferred_virtual_capture_device(
-            preferred_output,
-            secondary_output=secondary_output,
-            inputs=inputs,
+    def _collides(cap: AudioDeviceInfo) -> bool:
+        return (
+            (preferred_output is not None and are_same_physical_endpoint(cap, preferred_output))
+            or (secondary_output is not None and are_same_physical_endpoint(cap, secondary_output))
         )
-        if vc_dev is not None:
-            if matched is not None and is_virtual_audio_cable(matched.name):
-                collides_vc = (
-                    (preferred_output is not None and are_same_physical_endpoint(matched, preferred_output))
-                    or (secondary_output is not None and are_same_physical_endpoint(matched, secondary_output))
-                )
-                if not collides_vc:
-                    return matched
-            return vc_dev
 
     if matched is not None:
-        collides = (
-            (preferred_output is not None and are_same_physical_endpoint(matched, preferred_output))
-            or (secondary_output is not None and are_same_physical_endpoint(matched, secondary_output))
-        )
-        if avoid_collision and collides:
+        if avoid_collision and _collides(matched):
             alt = find_non_colliding_capture_device(
                 preferred_output, secondary_output=secondary_output, inputs=inputs
             )
@@ -1220,14 +1498,39 @@ def resolve_capture_device(
                     "INFO",
                 )
                 return alt
+            return matched
+
+        # Respetar selección manual explícita de bus loopback=False (ej. Voicemeeter Out A1 / CABLE Output)
+        if not matched.is_loopback:
+            return matched
+
+        if prefer_virtual_cable and not is_virtual_loopback_device(matched):
+            vc_dev = find_preferred_virtual_capture_device(
+                preferred_output, secondary_output=secondary_output, inputs=inputs
+            )
+            if vc_dev is not None:
+                return vc_dev
+
         return matched
 
-    if avoid_collision and preferred_output is not None:
+    # Ruta automática (sin selección manual explícita)
+    if prefer_virtual_cable:
+        vc_dev = find_preferred_virtual_capture_device(
+            preferred_output, secondary_output=secondary_output, inputs=inputs
+        )
+        if vc_dev is not None:
+            return vc_dev
+
+    if avoid_collision and (preferred_output is not None or secondary_output is not None):
         safe_alt = find_non_colliding_capture_device(
             preferred_output, secondary_output=secondary_output, inputs=inputs
         )
         if safe_alt is not None:
             return safe_alt
+
+    safe_any = find_non_colliding_capture_device(None, None, inputs=inputs)
+    if safe_any is not None:
+        return safe_any
 
     loopbacks = list_loopback_devices(force_refresh=False)
     for lb in loopbacks:
@@ -1270,13 +1573,19 @@ def validate_dual_device_routing(
 ) -> tuple[bool, str]:
     """
     Seguridad anti-bucle para Salida Dual:
-      - Impide elegir la misma bocina en A y B.
-      - Impide elegir como A o B el mismo endpoint físico del Loopback de origen.
+      - Caso 1: Salida B vacía.
+      - Caso 2: Salida A y Salida B comparten índice o nombre base.
+      - Caso 3: Origen Loopback coincide con Salida A o Salida B.
     """
-    if out_a_dev is None or out_b_dev is None:
-        return False, "Selecciona ambas salidas físicas (Bocina A y Bocina B)."
+    if out_a_dev is None:
+        return False, "Salida Dual en pausa: Selecciona una salida física principal en 'Bocina A'."
+    if out_b_dev is None:
+        return False, "Salida Dual en pausa: Selecciona una segunda salida física en 'Bocina B'."
     if are_same_physical_endpoint(out_a_dev, out_b_dev):
-        return False, f"No puedes asignar el mismo dispositivo ('{out_a_dev.name}') a Bocina A y Bocina B."
+        return (
+            False,
+            "Salida Dual omitida: 'Bocina A' y 'Bocina B' son el mismo dispositivo. Elige dos bocinas físicas distintas.",
+        )
     if in_dev is not None:
         if are_same_physical_endpoint(in_dev, out_a_dev):
             return False, f"Bucle evitado: Bocina A ('{out_a_dev.name}') coincide con el origen Loopback."

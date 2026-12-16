@@ -45,6 +45,7 @@ except ImportError:  # pragma: no cover - entorno CLI headless sin python3-tk
 from audio.device_manager import (
     AudioDeviceInfo,
     DeviceProfileStore,
+    are_same_physical_endpoint,
     assess_headphone_bridge_routing,
     com_thread_scope,
     compute_device_signature,
@@ -52,21 +53,23 @@ from audio.device_manager import (
     get_mixer_target_name,
     is_autostart_enabled,
     is_likely_headphone_device,
-    is_virtual_audio_cable,
+    is_physical_output_device,
+    is_virtual_loopback_device,
     list_input_devices,
     list_output_devices,
     log_audio,
     open_vb_cable_download,
     open_windows_app_volume_settings,
     refresh_wasapi_device_cache,
+    resolve_capture_device,
     resolve_output_device,
     resolve_secondary_output_device,
+    select_physical_output_for_mode,
     set_autostart_with_windows,
     strip_loopback_suffix,
-    validate_dual_device_routing,
 )
 from audio.dsp_engine import NativeDspEngine, get_audio_engine_log_path
-from audio.dual_sync import DualSyncProfileStore
+from audio.dual_sync import DualSyncProfileStore, resolve_dual_output_routing
 from audio.session_isolator import emergency_unmute_all
 from core.speaker_repository import (
     SpeakerRepository,
@@ -202,8 +205,12 @@ class OpenSpeakerDesktopApp:
         self._last_device_sig: tuple[tuple[str, bool, int, bool], ...] = ()
         self._device_scan_inflight = False
         self._manual_input_override = False
+        self._manual_output_override = False
 
-        self.audio_engine = NativeDspEngine(block_frames=1024)
+        self.audio_engine = NativeDspEngine(
+            block_frames=1024,
+            on_routing_resolved=self._on_engine_routing_resolved,
+        )
         self.mini_window: OpenSpeakerMiniWindow | None = None
 
         self._save_after_id: str | None = None
@@ -2418,14 +2425,28 @@ class OpenSpeakerDesktopApp:
             return
 
         selected_primary: AudioDeviceInfo | None = None
+        physical_outputs = [d for d in self._output_devices if is_physical_output_device(d)]
+        dev_cls = str(self.settings.get("active_device_class") or "speaker")
         if self._output_devices:
             out_labels = [d.label for d in self._output_devices]
             self.output_combo.configure(values=out_labels)
             saved_out = str(self.settings.get("output_device_name", "")).strip().lower()
             if saved_out:
-                selected_primary = next((d for d in self._output_devices if d.name.lower() == saved_out), None)
+                candidate = next(
+                    (d for d in self._output_devices if d.name.lower() == saved_out),
+                    None,
+                )
+                if candidate is not None and (
+                    is_physical_output_device(candidate)
+                    or self._manual_output_override
+                    or not physical_outputs
+                ):
+                    selected_primary = candidate
             if selected_primary is None:
-                selected_primary = next((d for d in self._output_devices if d.is_default_output), self._output_devices[0])
+                selected_primary = (
+                    select_physical_output_for_mode(dev_cls, outputs=self._output_devices)
+                    or (physical_outputs[0] if physical_outputs else self._output_devices[0])
+                )
             self.output_device_var.set(selected_primary.label)
             self.settings["output_device_name"] = selected_primary.name
         else:
@@ -2459,11 +2480,12 @@ class OpenSpeakerDesktopApp:
             self.input_combo.configure(values=[auto_option])
             self.input_device_var.set(auto_option)
 
-        # Poblar combo de Bocina Secundaria (B) excluyendo Bocina Principal A
+        # Poblar combo de Bocina Secundaria (B) únicamente con salidas físicas distintas a Bocina A
         sec_none = "Sin bocina secundaria"
         sec_candidates = [
-            d for d in self._output_devices
-            if selected_primary is None or d.name.lower() != selected_primary.name.lower()
+            d
+            for d in physical_outputs
+            if selected_primary is None or not are_same_physical_endpoint(d, selected_primary)
         ]
         self.secondary_combo.configure(values=[sec_none, *[d.label for d in sec_candidates]])
         dual_cfg = self.settings.get("dual_output") or {}
@@ -2476,7 +2498,7 @@ class OpenSpeakerDesktopApp:
             self.secondary_device_var.set(sec_none)
 
         if (
-            str(self.settings.get("active_device_class") or "speaker") == "headphone"
+            dev_cls == "headphone"
             and not self._manual_input_override
         ):
             self._ensure_headphone_capture_priority(
@@ -2491,7 +2513,7 @@ class OpenSpeakerDesktopApp:
                 audio_mode="smart_global",
                 output_device_name=str(self.settings.get("output_device_name", "")),
                 input_device_name=str(self.settings.get("input_device_name", "")),
-                device_class=str(self.settings.get("active_device_class") or "speaker"),
+                device_class=dev_cls,
                 restart_if_running=not was_running,
             )
             self._push_dual_config_to_engine(restart_if_running=not was_running)
@@ -2526,15 +2548,20 @@ class OpenSpeakerDesktopApp:
             return False
 
         current_in = str(self.settings.get("input_device_name") or "").strip()
-        if current_in and is_virtual_audio_cable(current_in):
-            return False
+        if current_in:
+            cur_dev = next(
+                (d for d in self._input_devices if d.name.lower() == current_in.lower()),
+                None,
+            )
+            if cur_dev is not None and is_virtual_loopback_device(cur_dev):
+                return False
 
         self.settings["input_device_name"] = vc_dev.name
         if hasattr(self, "input_device_var"):
             self.input_device_var.set(vc_dev.capture_label)
         if hasattr(self, "diag_feedback_lbl") and self._widget_alive(self.diag_feedback_lbl):
             self.diag_feedback_lbl.configure(
-                text=f"Cable Virtual priorizado automáticamente para Audífonos: {vc_dev.name}"
+                text=f"Loopback virtual priorizado automáticamente para Audífonos: {vc_dev.name}"
             )
         if restart_engine:
             self.audio_engine.configure_routing(
@@ -2545,6 +2572,52 @@ class OpenSpeakerDesktopApp:
                 restart_if_running=True,
             )
         return True
+
+    def _on_engine_routing_resolved(
+        self,
+        origin_dev: AudioDeviceInfo | None,
+        out_a_dev: AudioDeviceInfo | None,
+        out_b_dev: AudioDeviceInfo | None,
+        warning_msg: str = "",
+    ) -> None:
+        """Recibe del motor la ruta WASAPI final resuelta y sincroniza selectores/avisos en la UI."""
+        def _apply() -> None:
+            if self._closing or not self._widget_alive(self.root):
+                return
+            self._updating_ui = True
+            try:
+                if out_a_dev is not None and hasattr(self, "output_device_var"):
+                    cur_out = str(self.settings.get("output_device_name") or "").strip().lower()
+                    if not cur_out or cur_out != out_a_dev.name.lower():
+                        self.settings["output_device_name"] = out_a_dev.name
+                    out_vals = tuple(self.output_combo.cget("values") or ()) if hasattr(self, "output_combo") else ()
+                    if (not out_vals or out_a_dev.label in out_vals) and self.output_device_var.get() != out_a_dev.label:
+                        self.output_device_var.set(out_a_dev.label)
+
+                if origin_dev is not None and hasattr(self, "input_device_var"):
+                    saved_in = str(self.settings.get("input_device_name") or "").strip()
+                    in_vals = tuple(self.input_combo.cget("values") or ()) if hasattr(self, "input_combo") else ()
+                    if saved_in and saved_in.lower() != origin_dev.name.lower():
+                        self.settings["input_device_name"] = origin_dev.name
+                        if not in_vals or origin_dev.capture_label in in_vals:
+                            self.input_device_var.set(origin_dev.capture_label)
+                    elif saved_in and self.input_device_var.get() != origin_dev.capture_label:
+                        if not in_vals or origin_dev.capture_label in in_vals:
+                            self.input_device_var.set(origin_dev.capture_label)
+
+                dual_enabled = bool((self.settings.get("dual_output") or {}).get("enabled", False))
+                if dual_enabled and self._widget_alive(getattr(self, "dual_feedback_lbl", None)):
+                    if warning_msg:
+                        self.dual_feedback_lbl.configure(text=warning_msg)
+                    elif out_b_dev is not None:
+                        self.dual_feedback_lbl.configure(text="")
+                elif warning_msg and self._widget_alive(getattr(self, "diag_feedback_lbl", None)):
+                    self.diag_feedback_lbl.configure(text=warning_msg)
+            finally:
+                self._updating_ui = False
+            self._update_headphone_bridge_warning()
+
+        self._safe_ui_call(_apply)
 
     def _update_headphone_bridge_warning(self) -> None:
         if not hasattr(self, "hp_bridge_note_card") or not hasattr(self, "meter_hdr"):
@@ -2580,6 +2653,7 @@ class OpenSpeakerDesktopApp:
         if not dev:
             return
         self.settings["output_device_name"] = dev.name
+        self._manual_output_override = True
 
         if bool(self.settings.get("auto_device_profile", True)):
             self._apply_saved_device_profile(dev.name)
@@ -2709,7 +2783,7 @@ class OpenSpeakerDesktopApp:
             if not dev:
                 return
             self.settings["input_device_name"] = dev.name
-            self._manual_input_override = not is_virtual_audio_cable(dev.name)
+            self._manual_input_override = not is_virtual_loopback_device(dev)
 
         self.audio_engine.configure_routing(
             audio_mode="smart_global",
@@ -2769,13 +2843,41 @@ class OpenSpeakerDesktopApp:
     def _push_dual_config_to_engine(self, restart_if_running: bool = False) -> None:
         dual = self.settings.get("dual_output") or {}
         if bool(dual.get("enabled")):
-            out_a = resolve_output_device(str(self.settings.get("output_device_name") or ""))
-            out_b = resolve_secondary_output_device(
-                str(dual.get("secondary_device_name") or ""),
-                primary_device=out_a,
+            dev_cls = str(self.settings.get("active_device_class") or "speaker")
+            out_name = str(self.settings.get("output_device_name") or "").strip()
+            out_a = resolve_output_device(
+                out_name,
+                device_class=dev_cls,
+                physical_only=(not out_name),
             )
-            ok, reason = validate_dual_device_routing(None, out_a, out_b)
-            self.dual_feedback_lbl.configure(text="" if ok else reason)
+            sec_name = str(dual.get("secondary_device_name") or "").strip()
+            out_b: AudioDeviceInfo | None = None
+            if sec_name:
+                raw_b = resolve_output_device(sec_name, physical_only=False)
+                if raw_b is not None and out_a is not None and are_same_physical_endpoint(raw_b, out_a):
+                    out_b = raw_b
+                else:
+                    out_b = resolve_secondary_output_device(
+                        sec_name,
+                        primary_device=out_a,
+                        physical_only=True,
+                    )
+            in_dev = resolve_capture_device(
+                str(self.settings.get("input_device_name") or ""),
+                preferred_output=out_a,
+                secondary_output=out_b,
+                avoid_collision=True,
+                prefer_virtual_cable=(dev_cls == "headphone"),
+            )
+            dual_res = resolve_dual_output_routing(
+                in_dev,
+                out_a,
+                out_b,
+                dual_enabled=True,
+                available_inputs=self._input_devices or None,
+            )
+            fb_text = dual_res.warning_msg or dual_res.message
+            self.dual_feedback_lbl.configure(text=fb_text)
         else:
             self.dual_feedback_lbl.configure(text="")
 
@@ -3579,6 +3681,8 @@ class OpenSpeakerDesktopApp:
                     self.dual_state_badge.set_badge("DUAL A+B", bg_pill=COLORS["accent_purple_bg"], fg_pill=COLORS["accent_purple_text"])
                 elif (self.settings.get("dual_output") or {}).get("enabled"):
                     self.dual_state_badge.set_badge("ESPERA", bg_pill=COLORS["bg_control"], fg_pill=COLORS["text_secondary"])
+                    if tel.get("dual_error"):
+                        self.dual_feedback_lbl.configure(text=str(tel.get("dual_error")))
                 else:
                     self.dual_state_badge.set_badge("APAGADO", bg_pill=COLORS["bg_control"], fg_pill=COLORS["text_muted"])
 
@@ -3947,9 +4051,20 @@ class OpenSpeakerDesktopApp:
         finally:
             self._updating_ui = False
         self._recalculate_dsp(sync_immediately=True)
+        self._manual_output_override = False
+        mode_out = select_physical_output_for_mode(
+            target_cls,
+            outputs=self._output_devices,
+            preferred_name=str(self.settings.get("output_device_name") or ""),
+        )
+        if mode_out is not None:
+            self.settings["output_device_name"] = mode_out.name
+            if hasattr(self, "output_device_var"):
+                self.output_device_var.set(mode_out.label)
         if target_cls == "headphone":
             self._manual_input_override = False
-            self._ensure_headphone_capture_priority(restart_engine=False)
+            self._ensure_headphone_capture_priority(primary_output=mode_out, restart_engine=False)
+        self._refresh_audio_devices(restart_engine=False)
         self.audio_engine.configure_routing(
             audio_mode="smart_global",
             output_device_name=str(self.settings.get("output_device_name", "")),
@@ -3957,6 +4072,7 @@ class OpenSpeakerDesktopApp:
             device_class=target_cls,
             restart_if_running=True,
         )
+        self._push_dual_config_to_engine(restart_if_running=False)
         self._update_headphone_bridge_warning()
 
     def _on_hp_filter_changed(self, filter_key: str) -> None:

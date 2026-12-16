@@ -15,6 +15,7 @@ Incluye:
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 import json
 import math
 import os
@@ -22,7 +23,15 @@ from pathlib import Path
 import threading
 from typing import Any
 
-from audio.device_manager import is_likely_bluetooth_device, log_audio, normalize_endpoint_name
+from audio.device_manager import (
+    AudioDeviceInfo,
+    are_same_physical_endpoint,
+    find_non_colliding_capture_device,
+    is_likely_bluetooth_device,
+    log_audio,
+    normalize_endpoint_name,
+    validate_dual_device_routing,
+)
 from core.eq_calculator import clamp, safe_float
 from core.speaker_repository import get_app_data_dir
 
@@ -35,6 +44,143 @@ MAX_DUAL_DELAY_MS = 400.0
 MIN_DRIFT_RATIO = 0.9985   # -0.15 %
 MAX_DRIFT_RATIO = 1.0015   # +0.15 %
 DUAL_SPATIAL_MODES = ("dual_stereo", "dual_mono", "stereo_pair_lr")
+
+
+DUAL_MSG_NO_PRIMARY = "Salida Dual en pausa: Selecciona una salida física principal en 'Bocina A'."
+DUAL_MSG_EMPTY_B = "Salida Dual en pausa: Selecciona una segunda salida física en 'Bocina B'."
+DUAL_MSG_SAME_DEVICE = (
+    "Salida Dual omitida: 'Bocina A' y 'Bocina B' son el mismo dispositivo. Elige dos bocinas físicas distintas."
+)
+
+
+@dataclass(frozen=True)
+class DualRoutingResolution:
+    ok: bool
+    dual_active: bool
+    input_device: AudioDeviceInfo | None
+    output_a: AudioDeviceInfo | None
+    output_b: AudioDeviceInfo | None
+    message: str = ""
+    warning_msg: str = ""
+    origin_reassigned: bool = False
+    case: str = "ok"
+
+
+def resolve_dual_output_routing(
+    in_dev: AudioDeviceInfo | None,
+    out_a_dev: AudioDeviceInfo | None,
+    out_b_dev: AudioDeviceInfo | None,
+    *,
+    dual_enabled: bool = True,
+    available_inputs: list[AudioDeviceInfo] | None = None,
+) -> DualRoutingResolution:
+    """
+    Valida y resuelve la ruta de Salida Dual (Bocina A + Bocina B) distinguiendo 3 casos:
+      1) Salida B vacía -> 'Salida Dual en pausa: Selecciona una segunda salida física en \\'Bocina B\\'.'
+      2) Salida A == Salida B (índice o nombre base) -> 'Salida Dual omitida: ...'
+      3) Origen coincide con Bocina A o Bocina B -> reasigna automáticamente Origen por
+         Prioridad #1 (virtual_loopbacks loopback=True) o Prioridad #2 (otro physical_loopback libre).
+    """
+    if not dual_enabled:
+        return DualRoutingResolution(
+            ok=True,
+            dual_active=False,
+            input_device=in_dev,
+            output_a=out_a_dev,
+            output_b=None,
+            case="disabled",
+        )
+
+    if out_a_dev is None:
+        return DualRoutingResolution(
+            ok=False,
+            dual_active=False,
+            input_device=in_dev,
+            output_a=None,
+            output_b=None,
+            message=DUAL_MSG_NO_PRIMARY,
+            warning_msg=DUAL_MSG_NO_PRIMARY,
+            case="missing_primary",
+        )
+
+    # Caso 1: Salida B vacía
+    if out_b_dev is None:
+        return DualRoutingResolution(
+            ok=False,
+            dual_active=False,
+            input_device=in_dev,
+            output_a=out_a_dev,
+            output_b=None,
+            message=DUAL_MSG_EMPTY_B,
+            warning_msg=DUAL_MSG_EMPTY_B,
+            case="empty_secondary",
+        )
+
+    # Caso 2: Salida A y Salida B tienen el mismo índice o nombre base
+    if are_same_physical_endpoint(out_a_dev, out_b_dev):
+        return DualRoutingResolution(
+            ok=False,
+            dual_active=False,
+            input_device=in_dev,
+            output_a=out_a_dev,
+            output_b=None,
+            message=DUAL_MSG_SAME_DEVICE,
+            warning_msg=DUAL_MSG_SAME_DEVICE,
+            case="same_a_b",
+        )
+
+    # Caso 3: Origen coincide con Bocina A o Bocina B -> reasignar Origen (Prioridad #1 o #2)
+    if in_dev is not None and (
+        are_same_physical_endpoint(in_dev, out_a_dev)
+        or are_same_physical_endpoint(in_dev, out_b_dev)
+    ):
+        safe_cap = find_non_colliding_capture_device(
+            out_a_dev,
+            secondary_output=out_b_dev,
+            inputs=available_inputs,
+        )
+        if safe_cap is not None:
+            warn = (
+                f"Auto-colisión Dual evitada: Origen '{in_dev.name}' coincidía con salida -> "
+                f"reasignado automáticamente a '{safe_cap.name}'."
+            )
+            log_audio(warn, "INFO")
+            return DualRoutingResolution(
+                ok=True,
+                dual_active=True,
+                input_device=safe_cap,
+                output_a=out_a_dev,
+                output_b=out_b_dev,
+                message="",
+                warning_msg=warn,
+                origin_reassigned=True,
+                case="origin_reassigned",
+            )
+
+        _ok, err_msg = validate_dual_device_routing(in_dev, out_a_dev, out_b_dev)
+        return DualRoutingResolution(
+            ok=False,
+            dual_active=False,
+            input_device=in_dev,
+            output_a=out_a_dev,
+            output_b=None,
+            message=err_msg,
+            warning_msg=err_msg,
+            origin_reassigned=False,
+            case="origin_collision_unresolved",
+        )
+
+    return DualRoutingResolution(
+        ok=True,
+        dual_active=True,
+        input_device=in_dev,
+        output_a=out_a_dev,
+        output_b=out_b_dev,
+        message="",
+        warning_msg="",
+        origin_reassigned=False,
+        case="ok",
+    )
 
 
 def pair_key(device_a_name: str, device_b_name: str) -> str:

@@ -17,7 +17,7 @@ DESKTOP_SRC = REPO_ROOT / "desktop-windows" / "src"
 if str(DESKTOP_SRC) not in sys.path:
     sys.path.insert(0, str(DESKTOP_SRC))
 
-from audio import device_manager, dsp_engine, session_isolator  # noqa: E402
+from audio import device_manager, dsp_engine, dual_sync, session_isolator  # noqa: E402
 from core.eq_calculator import (  # noqa: E402
     FIXED_BIQUAD_SLOT_COUNT,
     build_biquad_chain,
@@ -637,7 +637,366 @@ class DspVerificationTests(unittest.TestCase):
         ):
             self.assertIn(expected, mw_src)
 
+    def test_11_wasapi_taxonomy_physical_only_selection_and_mode_switch(self) -> None:
+        realtek_out = device_manager.AudioDeviceInfo(
+            index=10,
+            name="Altavoces (Realtek High Definition Audio)",
+            max_input_channels=0,
+            max_output_channels=2,
+            default_sample_rate=48000,
+            host_api_name="Windows WASAPI",
+            is_wasapi=True,
+            is_loopback=False,
+            is_default_output=True,
+            is_default_input=False,
+        )
+        pbh_hp = device_manager.AudioDeviceInfo(
+            index=11,
+            name="Auriculares (PBH-360BK)",
+            max_input_channels=0,
+            max_output_channels=2,
+            default_sample_rate=48000,
+            host_api_name="Windows WASAPI",
+            is_wasapi=True,
+            is_loopback=False,
+            is_default_output=False,
+            is_default_input=False,
+        )
+        vm_in_render = device_manager.AudioDeviceInfo(
+            index=45,
+            name="Voicemeeter Input (VB-Audio Voicemeeter VAIO)",
+            max_input_channels=0,
+            max_output_channels=2,
+            default_sample_rate=48000,
+            host_api_name="Windows WASAPI",
+            is_wasapi=True,
+            is_loopback=False,
+            is_default_output=False,
+            is_default_input=False,
+        )
+        vm_vaio3_render = device_manager.AudioDeviceInfo(
+            index=44,
+            name="Voicemeeter VAIO3 Input (VB-Audio Voicemeeter VAIO)",
+            max_input_channels=0,
+            max_output_channels=2,
+            default_sample_rate=48000,
+            host_api_name="Windows WASAPI",
+            is_wasapi=True,
+            is_loopback=False,
+            is_default_output=False,
+            is_default_input=False,
+        )
+        realtek_lb = device_manager.AudioDeviceInfo(
+            index=13,
+            name="Altavoces (Realtek High Definition Audio) [Loopback]",
+            max_input_channels=2,
+            max_output_channels=0,
+            default_sample_rate=48000,
+            host_api_name="Windows WASAPI",
+            is_wasapi=True,
+            is_loopback=True,
+            is_default_output=False,
+            is_default_input=False,
+        )
+        vm_in_lb = device_manager.AudioDeviceInfo(
+            index=46,
+            name="Voicemeeter Input (VB-Audio Voicemeeter VAIO) [Loopback]",
+            max_input_channels=2,
+            max_output_channels=0,
+            default_sample_rate=48000,
+            host_api_name="Windows WASAPI",
+            is_wasapi=True,
+            is_loopback=True,
+            is_default_output=False,
+            is_default_input=False,
+        )
+        vm_out_a1_bus = device_manager.AudioDeviceInfo(
+            index=52,
+            name="Voicemeeter Out A1 (VB-Audio Voicemeeter VAIO)",
+            max_input_channels=2,
+            max_output_channels=0,
+            default_sample_rate=48000,
+            host_api_name="Windows WASAPI",
+            is_wasapi=True,
+            is_loopback=False,
+            is_default_output=False,
+            is_default_input=False,
+        )
+
+        outs = [realtek_out, pbh_hp, vm_in_render, vm_vaio3_render]
+        ins = [realtek_lb, vm_in_lb, vm_out_a1_bus]
+        tax = device_manager.classify_wasapi_devices(outputs=outs, inputs=ins)
+
+        self.assertEqual([d.index for d in tax["physical_outputs"]], [10, 11])
+        self.assertEqual([d.index for d in tax["virtual_loopbacks"]], [46])
+        self.assertEqual([d.index for d in tax["physical_loopbacks"]], [13])
+        self.assertEqual([d.index for d in tax["virtual_inputs"]], [52])
+        self.assertTrue(vm_in_render.label.startswith("[Virtual - No recomendado como salida]"))
+        self.assertTrue(vm_vaio3_render.label.startswith("[Virtual - No recomendado como salida]"))
+
+        hp_out = device_manager.select_physical_output_for_mode(
+            "headphone", outputs=outs, preferred_name=realtek_out.name
+        )
+        self.assertIsNotNone(hp_out)
+        self.assertEqual(hp_out.index, 11)
+
+        spk_out = device_manager.select_physical_output_for_mode(
+            "speaker", outputs=outs, preferred_name=pbh_hp.name
+        )
+        self.assertIsNotNone(spk_out)
+        self.assertEqual(spk_out.index, 10)
+
+        with mock.patch.object(device_manager, "list_output_devices", return_value=[vm_in_render, vm_vaio3_render, realtek_out, pbh_hp]):
+            auto_out = device_manager.resolve_output_device("", device_class="speaker", physical_only=True)
+            self.assertIsNotNone(auto_out)
+            self.assertEqual(auto_out.index, 10)
+            self.assertIsNone(
+                device_manager.resolve_secondary_output_device(
+                    vm_in_render.name, primary_device=realtek_out, physical_only=True
+                )
+            )
+            sec_out = device_manager.resolve_secondary_output_device(
+                pbh_hp.name, primary_device=realtek_out, physical_only=True
+            )
+            self.assertIsNotNone(sec_out)
+            self.assertEqual(sec_out.index, 11)
+
+    def test_12_anticollision_virtual_loopback_priority_and_manual_bus(self) -> None:
+        realtek_out = device_manager.AudioDeviceInfo(
+            index=10,
+            name="Altavoces (Realtek High Definition Audio)",
+            max_input_channels=0,
+            max_output_channels=2,
+            default_sample_rate=48000,
+            host_api_name="Windows WASAPI",
+            is_wasapi=True,
+            is_loopback=False,
+            is_default_output=True,
+            is_default_input=False,
+        )
+        pbh_hp = device_manager.AudioDeviceInfo(
+            index=11,
+            name="Auriculares (PBH-360BK)",
+            max_input_channels=0,
+            max_output_channels=2,
+            default_sample_rate=48000,
+            host_api_name="Windows WASAPI",
+            is_wasapi=True,
+            is_loopback=False,
+            is_default_output=False,
+            is_default_input=False,
+        )
+        realtek_lb = device_manager.AudioDeviceInfo(
+            index=13,
+            name="Altavoces (Realtek High Definition Audio) [Loopback]",
+            max_input_channels=2,
+            max_output_channels=0,
+            default_sample_rate=48000,
+            host_api_name="Windows WASAPI",
+            is_wasapi=True,
+            is_loopback=True,
+            is_default_output=False,
+            is_default_input=False,
+        )
+        pbh_lb = device_manager.AudioDeviceInfo(
+            index=14,
+            name="Auriculares (PBH-360BK) [Loopback]",
+            max_input_channels=2,
+            max_output_channels=0,
+            default_sample_rate=48000,
+            host_api_name="Windows WASAPI",
+            is_wasapi=True,
+            is_loopback=True,
+            is_default_output=False,
+            is_default_input=False,
+        )
+        vm_out_a1 = device_manager.AudioDeviceInfo(
+            index=52,
+            name="Voicemeeter Out A1 (VB-Audio Voicemeeter VAIO)",
+            max_input_channels=2,
+            max_output_channels=0,
+            default_sample_rate=48000,
+            host_api_name="Windows WASAPI",
+            is_wasapi=True,
+            is_loopback=False,
+            is_default_output=False,
+            is_default_input=False,
+        )
+        vm_in_lb = device_manager.AudioDeviceInfo(
+            index=46,
+            name="Voicemeeter Input (VB-Audio Voicemeeter VAIO) [Loopback]",
+            max_input_channels=2,
+            max_output_channels=0,
+            default_sample_rate=48000,
+            host_api_name="Windows WASAPI",
+            is_wasapi=True,
+            is_loopback=True,
+            is_default_output=False,
+            is_default_input=False,
+        )
+        cable_in_lb = device_manager.AudioDeviceInfo(
+            index=60,
+            name="CABLE Input (VB-Audio Virtual Cable) [Loopback]",
+            max_input_channels=2,
+            max_output_channels=0,
+            default_sample_rate=48000,
+            host_api_name="Windows WASAPI",
+            is_wasapi=True,
+            is_loopback=True,
+            is_default_output=False,
+            is_default_input=False,
+        )
+
+        # Caso A: Cable + Voicemeeter disponibles -> colisión con Realtek debe elegir CABLE Input [Loopback]
+        inputs_full = [vm_out_a1, realtek_lb, pbh_lb, vm_in_lb, cable_in_lb]
+        with mock.patch.object(device_manager, "list_input_devices", return_value=inputs_full):
+            resolved = device_manager.resolve_capture_device(
+                realtek_lb.name,
+                preferred_output=realtek_out,
+                avoid_collision=True,
+            )
+            self.assertIsNotNone(resolved)
+            self.assertEqual(resolved.index, 60)
+            self.assertTrue(resolved.is_loopback)
+
+            # Selección manual explícita de bus loopback=False (Voicemeeter Out A1) SÍ se respeta
+            manual = device_manager.resolve_capture_device(
+                vm_out_a1.name,
+                preferred_output=realtek_out,
+                avoid_collision=True,
+            )
+            self.assertIsNotNone(manual)
+            self.assertEqual(manual.index, 52)
+            self.assertFalse(manual.is_loopback)
+
+        # Caso B: Solo Voicemeeter Out A1 (loopback=False) + Voicemeeter Input [Loopback] -> elige loopback=True (46), jamás 52
+        with mock.patch.object(device_manager, "list_input_devices", return_value=[vm_out_a1, realtek_lb, vm_in_lb]):
+            resolved_vm = device_manager.resolve_capture_device(
+                realtek_lb.name,
+                preferred_output=realtek_out,
+                avoid_collision=True,
+            )
+            self.assertIsNotNone(resolved_vm)
+            self.assertEqual(resolved_vm.index, 46)
+            self.assertTrue(resolved_vm.is_loopback)
+
+        # Caso C: Sin virtual_loopbacks -> fallback a physical_loopback libre (PBH-360BK [Loopback])
+        with mock.patch.object(device_manager, "list_input_devices", return_value=[vm_out_a1, realtek_lb, pbh_lb]):
+            resolved_phys = device_manager.resolve_capture_device(
+                realtek_lb.name,
+                preferred_output=realtek_out,
+                avoid_collision=True,
+            )
+            self.assertIsNotNone(resolved_phys)
+            self.assertEqual(resolved_phys.index, 14)
+            self.assertTrue(resolved_phys.is_loopback)
+            # Evitar regresión: Voicemeeter Out A1 nunca gana como fallback automático
+            self.assertNotEqual(resolved_phys.index, 52)
+            self.assertIs(pbh_hp.is_physical_output if hasattr(pbh_hp, "is_physical_output") else True, True)
+
+    def test_13_dual_routing_three_cases_and_ui_engine_callbacks(self) -> None:
+        realtek_out = device_manager.AudioDeviceInfo(
+            index=10,
+            name="Altavoces (Realtek High Definition Audio)",
+            max_input_channels=0,
+            max_output_channels=2,
+            default_sample_rate=48000,
+            host_api_name="Windows WASAPI",
+            is_wasapi=True,
+            is_loopback=False,
+            is_default_output=True,
+            is_default_input=False,
+        )
+        pbh_hp = device_manager.AudioDeviceInfo(
+            index=11,
+            name="Auriculares (PBH-360BK)",
+            max_input_channels=0,
+            max_output_channels=2,
+            default_sample_rate=48000,
+            host_api_name="Windows WASAPI",
+            is_wasapi=True,
+            is_loopback=False,
+            is_default_output=False,
+            is_default_input=False,
+        )
+        realtek_lb = device_manager.AudioDeviceInfo(
+            index=13,
+            name="Altavoces (Realtek High Definition Audio) [Loopback]",
+            max_input_channels=2,
+            max_output_channels=0,
+            default_sample_rate=48000,
+            host_api_name="Windows WASAPI",
+            is_wasapi=True,
+            is_loopback=True,
+            is_default_output=False,
+            is_default_input=False,
+        )
+        vm_in_lb = device_manager.AudioDeviceInfo(
+            index=46,
+            name="Voicemeeter Input (VB-Audio Voicemeeter VAIO) [Loopback]",
+            max_input_channels=2,
+            max_output_channels=0,
+            default_sample_rate=48000,
+            host_api_name="Windows WASAPI",
+            is_wasapi=True,
+            is_loopback=True,
+            is_default_output=False,
+            is_default_input=False,
+        )
+
+        # Caso 1: Salida B vacía
+        res1 = dual_sync.resolve_dual_output_routing(
+            realtek_lb, realtek_out, None, dual_enabled=True, available_inputs=[realtek_lb, vm_in_lb]
+        )
+        self.assertFalse(res1.dual_active)
+        self.assertEqual(res1.case, "empty_secondary")
+        self.assertIn("Selecciona una segunda salida física en 'Bocina B'", res1.message)
+
+        # Caso 2: Bocina A == Bocina B
+        res2 = dual_sync.resolve_dual_output_routing(
+            vm_in_lb, realtek_out, realtek_out, dual_enabled=True, available_inputs=[realtek_lb, vm_in_lb]
+        )
+        self.assertFalse(res2.dual_active)
+        self.assertEqual(res2.case, "same_a_b")
+        self.assertIn("Salida Dual omitida: 'Bocina A' y 'Bocina B' son el mismo dispositivo", res2.message)
+
+        # Caso 3: Origen coincide con A -> reasigna automáticamente Origen a virtual_loopback (loopback=True)
+        res3 = dual_sync.resolve_dual_output_routing(
+            realtek_lb, realtek_out, pbh_hp, dual_enabled=True, available_inputs=[realtek_lb, vm_in_lb]
+        )
+        self.assertTrue(res3.dual_active)
+        self.assertTrue(res3.origin_reassigned)
+        self.assertEqual(res3.case, "origin_reassigned")
+        self.assertIsNotNone(res3.input_device)
+        self.assertEqual(res3.input_device.index, 46)
+        self.assertTrue(res3.input_device.is_loopback)
+
+        # Callback on_routing_resolved en NativeDspEngine
+        captured: list[tuple] = []
+        eng = dsp_engine.NativeDspEngine(
+            on_routing_resolved=lambda orig, oa, ob, warn: captured.append((orig, oa, ob, warn))
+        )
+        eng._notify_routing_resolved(vm_in_lb, realtek_out, pbh_hp, res3.warning_msg)
+        self.assertEqual(len(captured), 1)
+        self.assertEqual(captured[0][0].index, 46)
+        self.assertEqual(captured[0][1].index, 10)
+        self.assertEqual(captured[0][2].index, 11)
+        self.assertIn("reasignado automáticamente", captured[0][3])
+
+        # Cableado obligatorio en UI main_window.py
+        mw_src = (DESKTOP_SRC / "ui" / "main_window.py").read_text(encoding="utf-8")
+        for expected in (
+            "on_routing_resolved=self._on_engine_routing_resolved",
+            "def _on_engine_routing_resolved(",
+            "is_physical_output_device",
+            "is_virtual_loopback_device",
+            "select_physical_output_for_mode",
+            "resolve_dual_output_routing",
+        ):
+            self.assertIn(expected, mw_src)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
 

@@ -832,6 +832,7 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
           VERSION: ${{ needs.prepare-and-validate.outputs.version }}
           TARGET_SHA: ${{ github.sha }}
           IS_PRERELEASE: ${{ github.event.inputs.prerelease == 'true' }}
@@ -855,7 +856,7 @@ jobs:
           IS_DRAFT="false"
           IS_IMMUTABLE="false"
 
-          if RELEASE_JSON=$(gh release view "${TAG_NAME}" --json isDraft,isImmutable 2>/dev/null || gh release view "${TAG_NAME}" --json isDraft 2>/dev/null); then
+          if RELEASE_JSON=$(gh release view "${TAG_NAME}" --repo "${GH_REPO}" --json isDraft,isImmutable 2>/dev/null || gh release view "${TAG_NAME}" --repo "${GH_REPO}" --json isDraft 2>/dev/null); then
             RELEASE_EXISTS="true"
             IS_DRAFT=$(printf '%s' "${RELEASE_JSON}" | python3 -c 'import json, sys; d = json.load(sys.stdin); print("true" if d.get("isDraft") else "false")')
             IS_IMMUTABLE=$(printf '%s' "${RELEASE_JSON}" | python3 -c 'import json, sys; d = json.load(sys.stdin); print("true" if d.get("isImmutable") else "false")')
@@ -867,22 +868,23 @@ jobs:
               exit 1
             fi
             echo "Detectado borrador previo de '${TAG_NAME}' (isDraft=true). Eliminando para recreación atómica limpia..."
-            gh release delete "${TAG_NAME}" --yes
+            gh release delete "${TAG_NAME}" --repo "${GH_REPO}" --yes
           fi
 
           gh release create "${TAG_NAME}" ./dist-release/* \
+            --repo "${GH_REPO}" \
             --draft \
             --target "${TARGET_SHA}" \
             --title "OpenSpeaker EQ v${VERSION} — Ecosistema Completo (Windows, Web, Extensiones, Android, iOS)" \
             --notes-file ./release-meta/RELEASE_BODY.md
 
           if [ "${IS_PRERELEASE}" = "true" ]; then
-            gh release edit "${TAG_NAME}" --draft=false --prerelease --latest=false
+            gh release edit "${TAG_NAME}" --repo "${GH_REPO}" --draft=false --prerelease --latest=false
           else
-            gh release edit "${TAG_NAME}" --draft=false --latest
+            gh release edit "${TAG_NAME}" --repo "${GH_REPO}" --draft=false --latest
           fi
 
-          VERIFY_JSON=$(gh release view "${TAG_NAME}" --json tagName,url,isDraft,assets)
+          VERIFY_JSON=$(gh release view "${TAG_NAME}" --repo "${GH_REPO}" --json tagName,url,isDraft,assets)
           printf '%s\n' "${VERIFY_JSON}" | python3 - << 'EOF'
           import json
           import sys

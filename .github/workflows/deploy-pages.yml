@@ -4,6 +4,12 @@ on:
   push:
     branches:
       - main
+    paths:
+      - "web-pwa/**"
+      - "data/speakers.json"
+      - "scripts/generate_icons.py"
+      - "assets/logo-master.png"
+      - ".github/workflows/deploy-pages.yml"
   workflow_dispatch:
 
 permissions:
@@ -16,16 +22,14 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  deploy:
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+  build:
+    name: Compilar y Validar _site (SEO/GEO/WAI-ARIA)
     runs-on: ubuntu-latest
     steps:
       - name: Descargar repositorio
         uses: actions/checkout@v4
 
-      - name: Configurar Python para generar íconos
+      - name: Configurar Python 3.11
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
@@ -35,31 +39,87 @@ jobs:
           python -m pip install --no-cache-dir pillow
           python scripts/generate_icons.py
 
-      - name: Preparar y validar carpeta pública (_site) con SEO, GEO y speakers.json
+      - name: Ensamblar carpeta pública limpia (_site/)
         run: |
           rm -rf _site
           mkdir -p _site/data
           cp -r web-pwa/. _site/
           cp data/speakers.json _site/data/speakers.json
           touch _site/.nojekyll
-          test -f _site/index.html
-          test -f _site/googled3859dbbc79d713b.html
-          test -f _site/llms.txt
-          test -f _site/robots.txt
-          test -f _site/sitemap.xml
-          test -f _site/icons/icon-192.png
-          test -f _site/data/speakers.json
+
+      - name: Validar integridad física, SEO/GEO, catálogo y accesibilidad WAI-ARIA
+        run: |
+          for req in \
+            "_site/index.html" \
+            "_site/googled3859dbbc79d713b.html" \
+            "_site/llms.txt" \
+            "_site/robots.txt" \
+            "_site/sitemap.xml" \
+            "_site/manifest.json" \
+            "_site/sw.js" \
+            "_site/icons/icon-192.png" \
+            "_site/data/speakers.json"; do
+            if [ ! -s "$req" ]; then
+              echo "ERROR: Falta archivo obligatorio o está vacío: $req" >&2
+              exit 1
+            fi
+          done
+
           python - << 'EOF'
-          import json, re, xml.etree.ElementTree as ET
+          import json
+          import re
+          import xml.etree.ElementTree as ET
+
+          # 1. Validar XML bien formado en sitemap.xml
           ET.parse("_site/sitemap.xml")
+
+          # 2. Validar bloque JSON-LD SoftwareApplication en index.html
           with open("_site/index.html", "r", encoding="utf-8") as f:
               html = f.read()
-          match = re.search(r'<script type="application/ld\+json">\s*(\{.*?\})\s*</script>', html, re.S)
-          assert match, "Falta bloque JSON-LD SoftwareApplication en index.html"
+
+          match = re.search(
+              r'<script type="application/ld\+json">\s*(\{.*?\})\s*</script>',
+              html,
+              re.S,
+          )
+          assert match, "Falta bloque JSON-LD SoftwareApplication en _site/index.html"
           ld = json.loads(match.group(1))
-          assert ld.get("@type") == "SoftwareApplication"
-          assert ld.get("name") == "OpenSpeaker EQ"
-          print("SEO/GEO/JSON-LD VERIFIED OK")
+          assert ld.get("@type") == "SoftwareApplication", (
+              f"@type esperado 'SoftwareApplication', encontrado: {ld.get('@type')!r}"
+          )
+          assert ld.get("name") == "OpenSpeaker EQ", (
+              f"name esperado 'OpenSpeaker EQ', encontrado: {ld.get('name')!r}"
+          )
+
+          # 3. Validar catálogo maestro (bocinas incl. kbroad-kts-2466 + 10 audífonos genéricos)
+          with open("_site/data/speakers.json", "r", encoding="utf-8") as sf:
+              spk_db = json.load(sf)
+          speakers = spk_db.get("speakers", [])
+          ids = {s.get("id") for s in speakers}
+          assert "kbroad-kts-2466" in ids, (
+              "Falta el perfil obligatorio kbroad-kts-2466 en _site/data/speakers.json"
+          )
+          hp_count = sum(1 for s in speakers if s.get("deviceClass") == "headphone")
+          spk_count = sum(1 for s in speakers if s.get("deviceClass", "speaker") == "speaker")
+          assert hp_count >= 10, (
+              f"Se esperaban al menos 10 arquetipos de audífonos genéricos, encontrados: {hp_count}"
+          )
+          assert spk_count >= 8, (
+              f"Se esperaban al menos 8 perfiles de bocinas, encontrados: {spk_count}"
+          )
+
+          # 4. Validar presencia de sección Audífonos y ausencia de aria-selected sin role="tab"
+          assert "Audífonos" in html, "Falta la sección/modo Audífonos en _site/index.html"
+          for btn_tag in re.findall(r"<button\b[^>]*>", html, flags=re.IGNORECASE):
+              if "aria-selected=" in btn_tag:
+                  assert re.search(r'role=["\']tab["\']', btn_tag, flags=re.IGNORECASE), (
+                      f"Atributo ARIA inválido (aria-selected sin role='tab'): {btn_tag}"
+                  )
+
+          print(
+              f"PAGES PRE-DEPLOY AUDIT OK: {spk_count} bocinas + {hp_count} audífonos, "
+              "JSON-LD, sitemap XML y WAI-ARIA validados."
+          )
           EOF
 
       - name: Configurar GitHub Pages
@@ -70,6 +130,17 @@ jobs:
         with:
           path: "_site"
 
-      - name: Desplegar en GitHub Pages
+  deploy:
+    name: Desplegar en GitHub Pages
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Esperar propagación del artefacto github-pages
+        run: sleep 15
+
+      - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4

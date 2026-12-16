@@ -52,6 +52,7 @@ jobs:
           for req in \
             "_site/index.html" \
             "_site/googled3859dbbc79d713b.html" \
+            "_site/e7c35f3d63204c6cae17cc0b2d68f911.txt" \
             "_site/llms.txt" \
             "_site/robots.txt" \
             "_site/sitemap.xml" \

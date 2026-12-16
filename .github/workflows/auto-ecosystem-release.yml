@@ -885,11 +885,11 @@ jobs:
           fi
 
           VERIFY_JSON=$(gh release view "${TAG_NAME}" --repo "${GH_REPO}" --json tagName,url,isDraft,assets)
-          printf '%s\n' "${VERIFY_JSON}" | python3 - << 'EOF'
+          VERIFY_JSON="${VERIFY_JSON}" python3 - << 'EOF'
           import json
-          import sys
+          import os
 
-          data = json.load(sys.stdin)
+          data = json.loads(os.environ["VERIFY_JSON"])
           assets = data.get("assets") or []
           print(f"Release sellada: {data.get('tagName')} | isDraft={data.get('isDraft')} | Assets adjuntos: {len(assets)}")
           print(f"URL pública: {data.get('url')}")

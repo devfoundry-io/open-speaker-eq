@@ -24,7 +24,7 @@ from core.eq_calculator import (
 )
 from core.speaker_repository import EMBEDDED_SPEAKERS, SpeakerRepository
 
-APP_VERSION = "2.1.1"
+APP_VERSION = "2.1.2"
 VERSION = APP_VERSION
 
 __all__ = [

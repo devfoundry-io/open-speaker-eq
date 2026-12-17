@@ -1,0 +1,5 @@
+v2.1.2 (20102):
+• Sincronización de versión unificada del ecosistema v2.1.2 (versionCode 20102) en Android 9–17 (API 28–35).
+• Motor DynamicsProcessing con Pre-Ganancia anti-clipping, HPF de 24 dB/oct y limitador protector.
+• Catálogo CC BY 4.0 de 19 perfiles calibrados por RMS (9 bocinas + 10 arquetipos de audífonos) con cambio automático por Bluetooth y widgets 1×1 y 4×1.
+• Integración de metadatos compartidos y canal de publicación automatizado con Fastlane y F-Droid.

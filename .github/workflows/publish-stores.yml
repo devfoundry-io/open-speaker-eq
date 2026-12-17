@@ -1,0 +1,234 @@
+name: Publish Stores (Fastlane)
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "Plataforma y canal de destino"
+        required: true
+        default: "android-internal"
+        type: choice
+        options:
+          - android-internal
+          - android-production
+          - ios-testflight
+          - all
+      upload_metadata:
+        description: "Subir metadatos y changelogs desde fastlane/metadata/android"
+        required: false
+        default: false
+        type: boolean
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-stores-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  deploy-android:
+    name: Publicar Android en Google Play (Fastlane)
+    runs-on: ubuntu-latest
+    if: >-
+      github.event_name == 'release' ||
+      github.event.inputs.target == 'android-internal' ||
+      github.event.inputs.target == 'android-production' ||
+      github.event.inputs.target == 'all'
+    steps:
+      - name: Verificar secretos de firma Android y Google Play
+        id: check_secrets
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          PLAY_STORE_JSON_KEY: ${{ secrets.PLAY_STORE_JSON_KEY }}
+        run: |
+          MISSING=""
+          for VAR_NAME in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD PLAY_STORE_JSON_KEY; do
+            eval "VAL=\${$VAR_NAME:-}"
+            if [ -z "$VAL" ]; then
+              MISSING="${MISSING}${MISSING:+, }${VAR_NAME}"
+            fi
+          done
+
+          if [ -n "$MISSING" ]; then
+            echo "::notice::Secretos de Android/Google Play faltantes (${MISSING}). Se omite la publicación Android sin error."
+            echo "has_secrets=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_secrets=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Descargar repositorio
+        if: steps.check_secrets.outputs.has_secrets == 'true'
+        uses: actions/checkout@v4
+
+      - name: Configurar Python 3.11 para íconos y speakers.json
+        if: steps.check_secrets.outputs.has_secrets == 'true'
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Sincronizar speakers.json e íconos Android
+        if: steps.check_secrets.outputs.has_secrets == 'true'
+        run: |
+          python -m pip install --no-cache-dir pillow
+          python scripts/generate_icons.py
+          mkdir -p android-app/app/src/main/assets
+          cp data/speakers.json android-app/app/src/main/assets/speakers.json
+
+      - name: Configurar JDK 17 (Temurin)
+        if: steps.check_secrets.outputs.has_secrets == 'true'
+        uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "17"
+          cache: "gradle"
+
+      - name: Configurar Android SDK (API 35)
+        if: steps.check_secrets.outputs.has_secrets == 'true'
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          echo "ANDROID_HOME=${SDK_ROOT}" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=${SDK_ROOT}" >> "$GITHUB_ENV"
+          SDKMANAGER="${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses > /dev/null || true
+          "$SDKMANAGER" "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Configurar Gradle 8.10.2
+        if: steps.check_secrets.outputs.has_secrets == 'true'
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.10.2"
+          validate-wrappers: false
+
+      - name: Configurar Ruby 3.3 y Fastlane (android-app)
+        if: steps.check_secrets.outputs.has_secrets == 'true'
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.3"
+          bundler-cache: true
+          working-directory: android-app
+
+      - name: Decodificar keystore y clave JSON de Google Play en RUNNER_TEMP
+        if: steps.check_secrets.outputs.has_secrets == 'true'
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          PLAY_STORE_JSON_KEY: ${{ secrets.PLAY_STORE_JSON_KEY }}
+        run: |
+          KEYSTORE_FILE="${RUNNER_TEMP}/release.keystore"
+          PLAY_KEY_FILE="${RUNNER_TEMP}/play-store-key.json"
+
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 -d > "$KEYSTORE_FILE"
+          printf '%s' "$PLAY_STORE_JSON_KEY" > "$PLAY_KEY_FILE"
+
+          chmod 600 "$KEYSTORE_FILE" "$PLAY_KEY_FILE"
+          echo "ANDROID_KEYSTORE_PATH=${KEYSTORE_FILE}" >> "$GITHUB_ENV"
+          echo "PLAY_STORE_JSON_KEY_PATH=${PLAY_KEY_FILE}" >> "$GITHUB_ENV"
+
+      - name: Ejecutar Fastlane Android
+        if: steps.check_secrets.outputs.has_secrets == 'true'
+        working-directory: android-app
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          UPLOAD_METADATA: ${{ github.event.inputs.upload_metadata == true }}
+        run: |
+          bundle exec fastlane validate_play_credentials
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ github.event.inputs.target }}" = "android-production" ]; then
+            bundle exec fastlane promote_to_production "upload_metadata:${UPLOAD_METADATA}"
+          else
+            bundle exec fastlane deploy_internal "upload_metadata:${UPLOAD_METADATA}"
+          fi
+
+      - name: Limpiar secretos temporales Android
+        if: always()
+        run: |
+          rm -f "${RUNNER_TEMP}/release.keystore" "${RUNNER_TEMP}/play-store-key.json"
+          rm -f "${RUNNER_TEMP}"/*.keystore "${RUNNER_TEMP}"/*.jks
+
+  deploy-ios:
+    name: Publicar iOS en TestFlight (Fastlane)
+    runs-on: macos-latest
+    if: >-
+      github.event_name == 'release' ||
+      github.event.inputs.target == 'ios-testflight' ||
+      github.event.inputs.target == 'all'
+    steps:
+      - name: Verificar secretos de App Store Connect y Match
+        id: check_secrets
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_CONTENT: ${{ secrets.ASC_KEY_CONTENT }}
+          MATCH_GIT_URL: ${{ secrets.MATCH_GIT_URL }}
+          MATCH_PASSWORD: ${{ secrets.MATCH_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          MISSING=""
+          for VAR_NAME in ASC_KEY_ID ASC_ISSUER_ID ASC_KEY_CONTENT MATCH_GIT_URL MATCH_PASSWORD APPLE_TEAM_ID; do
+            eval "VAL=\${$VAR_NAME:-}"
+            if [ -z "$VAL" ]; then
+              MISSING="${MISSING}${MISSING:+, }${VAR_NAME}"
+            fi
+          done
+
+          if [ -n "$MISSING" ]; then
+            echo "::notice::Secretos de App Store Connect/Match faltantes (${MISSING}). Se omite la publicación iOS sin error."
+            echo "has_secrets=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_secrets=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Descargar repositorio
+        if: steps.check_secrets.outputs.has_secrets == 'true'
+        uses: actions/checkout@v4
+
+      - name: Instalar XcodeGen
+        if: steps.check_secrets.outputs.has_secrets == 'true'
+        run: brew install xcodegen
+
+      - name: Sincronizar speakers.json e íconos iOS antes de XcodeGen
+        if: steps.check_secrets.outputs.has_secrets == 'true'
+        run: |
+          mkdir -p ios-app/OpenSpeakerEQ/Resources/Assets.xcassets/AppIcon.appiconset
+          mkdir -p ios-app/SafariExtension/Resources/data
+          mkdir -p ios-app/SafariExtension/Resources/icons
+          cp data/speakers.json ios-app/OpenSpeakerEQ/Resources/speakers.json
+          cp data/speakers.json ios-app/SafariExtension/Resources/data/speakers.json
+          cp web-pwa/icons/icon-48.png ios-app/SafariExtension/Resources/icons/icon-48.png
+          cp web-pwa/icons/icon-128.png ios-app/SafariExtension/Resources/icons/icon-128.png
+          cp web-pwa/icons/icon-192.png ios-app/SafariExtension/Resources/icons/icon-192.png
+          cp web-pwa/icons/icon-512.png ios-app/SafariExtension/Resources/icons/icon-512.png
+          sips -z 1024 1024 web-pwa/icons/icon-512.png --out ios-app/OpenSpeakerEQ/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png
+
+      - name: Configurar Ruby 3.3 y Fastlane (ios-app)
+        if: steps.check_secrets.outputs.has_secrets == 'true'
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.3"
+          bundler-cache: true
+          working-directory: ios-app
+
+      - name: Compilar y subir OpenSpeakerEQ a TestFlight
+        if: steps.check_secrets.outputs.has_secrets == 'true'
+        working-directory: ios-app
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_CONTENT: ${{ secrets.ASC_KEY_CONTENT }}
+          MATCH_GIT_URL: ${{ secrets.MATCH_GIT_URL }}
+          MATCH_PASSWORD: ${{ secrets.MATCH_PASSWORD }}
+          MATCH_GIT_BASIC_AUTHORIZATION: ${{ secrets.MATCH_GIT_BASIC_AUTHORIZATION }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+        run: bundle exec fastlane beta
+
+      - name: Limpiar credenciales temporales iOS
+        if: always()
+        run: |
+          rm -f "${RUNNER_TEMP}"/*.p8 "${RUNNER_TEMP}"/*.p12 "${RUNNER_TEMP}"/*.mobileprovision

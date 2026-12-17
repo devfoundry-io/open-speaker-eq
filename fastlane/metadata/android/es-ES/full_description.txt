@@ -1,0 +1,19 @@
+OpenSpeaker EQ es un ecualizador DSP nativo, gratuito y de código abierto (licencia MIT / catálogo CC BY 4.0) diseñado para proteger bocinas compactas, barras de sonido y audífonos frente a saturación digital y excursión excesiva del cono.
+
+FUNCIONAMIENTO 100 % LOCAL Y SIN TELEMETRÍA
+• Cero cuentas de usuario, cero anuncios, cero servidores externos y cero rastreo.
+• Procesamiento en tiempo real mediante el motor nativo DynamicsProcessing de Android (API 28+): PreEQ de 12 bandas, compresor multibanda (MBC) de 3 bandas, PostEQ de 10 bandas y limitador protector.
+
+PROTECCIÓN ACÚSTICA Y CADENA DSP
+• Pre-ganancia negativa automática (anti-clipping): calcula el margen exacto <= -(pico máximo + 1.0 dB) para evitar recortes digitales.
+• Filtro Paso Alto (HPF) Butterworth de 24 dB/octava calibrado según el límite físico útil (fMin) de cada transductor.
+• Filtros notch estrechos para atenuar resonancias de gabinete, Dynamic Safe Bass y limitador de picos.
+
+CATÁLOGO ACÚSTICO DE 19 PERFILES CALIBRADOS (RMS REAL)
+• 9 perfiles de bocinas (portátiles con radiador pasivo, torres multimedia, barras de sonido, monitores 2.0 y bocinas de fiesta) calibrados con potencia RMS real en vatios (W) e impedancia (Ω), sin cifras comerciales infladas.
+• 10 arquetipos de audífonos genéricos (Over-Ear, On-Ear, IEM cableados, Chi-Fi híbridos DD+BA, TWS con gomitas, semi-in-ear, gaming, conducción ósea, retro y USB-C) con compensación Fit & Seal, Crossfeed (<700 Hz) y De-Esser anti-sibilancia (4.5–10 kHz).
+
+INTEGRACIÓN NATIVA EN ANDROID
+• Cambio automático de perfil al conectar dispositivos Bluetooth.
+• Widgets de escritorio 1×1 y 4×1 para activar o alternar perfiles al instante.
+• Ecualizador manual de 10 bandas ISO con exportación e importación de ajustes.

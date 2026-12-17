@@ -1,0 +1,1 @@
+Offline DSP equalizer & acoustic driver protection for speakers and headphones.

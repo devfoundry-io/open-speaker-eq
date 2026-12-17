@@ -1,0 +1,134 @@
+default_platform(:android)
+
+def resolve_gradle_executable
+  gradlew_path = File.expand_path("../gradlew", __dir__)
+  if File.exist?(gradlew_path)
+    "./gradlew"
+  else
+    "gradle"
+  end
+end
+
+def android_signing_properties
+  keystore_path = ENV["ANDROID_KEYSTORE_PATH"]
+  store_password = ENV["ANDROID_KEYSTORE_PASSWORD"]
+  key_alias = ENV["ANDROID_KEY_ALIAS"]
+  key_password = ENV["ANDROID_KEY_PASSWORD"]
+
+  missing = []
+  missing << "ANDROID_KEYSTORE_PATH" if keystore_path.to_s.strip.empty?
+  missing << "ANDROID_KEYSTORE_PASSWORD" if store_password.to_s.strip.empty?
+  missing << "ANDROID_KEY_ALIAS" if key_alias.to_s.strip.empty?
+  missing << "ANDROID_KEY_PASSWORD" if key_password.to_s.strip.empty?
+
+  unless missing.empty?
+    UI.user_error!("Faltan variables de firma Android: #{missing.join(', ')}")
+  end
+
+  unless File.exist?(keystore_path)
+    UI.user_error!("No se encontró el archivo keystore en ANDROID_KEYSTORE_PATH=#{keystore_path}")
+  end
+
+  {
+    "android.injected.signing.store.file" => File.expand_path(keystore_path),
+    "android.injected.signing.store.password" => store_password,
+    "android.injected.signing.key.alias" => key_alias,
+    "android.injected.signing.key.password" => key_password
+  }
+end
+
+def shared_metadata_path
+  File.expand_path("../../fastlane/metadata/android", __dir__)
+end
+
+def play_json_key_path
+  key_path = ENV["PLAY_STORE_JSON_KEY_PATH"].to_s.strip
+  UI.user_error!("Falta PLAY_STORE_JSON_KEY_PATH.") if key_path.empty?
+  UI.user_error!("No existe el archivo JSON de Google Play en: #{key_path}") unless File.exist?(key_path)
+  File.expand_path(key_path)
+end
+
+def truthy_option?(value)
+  %w[1 true yes y si].include?(value.to_s.strip.downcase)
+end
+
+platform :android do
+  desc "Compila el APK release firmado de OpenSpeaker EQ (com.openspeakereq)"
+  lane :build_apk_release do
+    gradle(
+      task: ":app:assembleRelease",
+      project_dir: File.expand_path("..", __dir__),
+      gradle_path: resolve_gradle_executable,
+      flags: "--no-daemon",
+      print_command: true,
+      print_command_output: true,
+      properties: android_signing_properties
+    )
+  end
+
+  desc "Compila el Android App Bundle (AAB) release firmado para Google Play"
+  lane :build_aab_release do
+    gradle(
+      task: ":app:bundleRelease",
+      project_dir: File.expand_path("..", __dir__),
+      gradle_path: resolve_gradle_executable,
+      flags: "--no-daemon",
+      print_command: true,
+      print_command_output: true,
+      properties: android_signing_properties
+    )
+  end
+
+  desc "Compila AAB firmado y lo sube al track internal de Google Play"
+  lane :deploy_internal do |options|
+    upload_meta = truthy_option?(options[:upload_metadata] || ENV["UPLOAD_METADATA"])
+    build_aab_release
+
+    aab_path = lane_context[SharedValues::GRADLE_AAB_OUTPUT_PATH]
+    UI.user_error!("No se encontró el archivo AAB compilado en GRADLE_AAB_OUTPUT_PATH.") if aab_path.to_s.empty? || !File.exist?(aab_path)
+
+    upload_to_play_store(
+      package_name: "com.openspeakereq",
+      json_key: play_json_key_path,
+      track: "internal",
+      release_status: ENV.fetch("PLAY_RELEASE_STATUS", "completed"),
+      aab: aab_path,
+      metadata_path: shared_metadata_path,
+      skip_upload_apk: true,
+      skip_upload_aab: false,
+      skip_upload_metadata: !upload_meta,
+      skip_upload_changelogs: !upload_meta,
+      skip_upload_images: true,
+      skip_upload_screenshots: true
+    )
+  end
+
+  desc "Promueve la versión activa del track internal hacia production en Google Play"
+  lane :promote_to_production do |options|
+    upload_meta = truthy_option?(options[:upload_metadata] || ENV["UPLOAD_METADATA"])
+    rollout_fraction = ENV.fetch("PLAY_ROLLOUT", "1.0").to_f
+
+    upload_to_play_store(
+      package_name: "com.openspeakereq",
+      json_key: play_json_key_path,
+      track: "internal",
+      track_promote_to: "production",
+      track_promote_release_status: ENV.fetch("PLAY_RELEASE_STATUS", "completed"),
+      rollout: rollout_fraction,
+      metadata_path: shared_metadata_path,
+      skip_upload_apk: true,
+      skip_upload_aab: true,
+      skip_upload_metadata: !upload_meta,
+      skip_upload_changelogs: !upload_meta,
+      skip_upload_images: true,
+      skip_upload_screenshots: true
+    )
+  end
+
+  desc "Valida la clave JSON de la cuenta de servicio de Google Play"
+  lane :validate_play_credentials do
+    validate_play_store_json_key(
+      json_key: play_json_key_path
+    )
+  end
+end

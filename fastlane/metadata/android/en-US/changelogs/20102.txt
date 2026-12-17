@@ -1,0 +1,5 @@
+v2.1.2 (20102):
+• Unified ecosystem release v2.1.2 (versionCode 20102) targeting Android 9–17 (API 28–35).
+• Native DynamicsProcessing chain with automatic anti-clipping pre-gain, 24 dB/oct HPF, and protective limiter.
+• 19 RMS-calibrated CC BY 4.0 profiles (9 speakers + 10 headphone archetypes) with automatic Bluetooth profile switching and 1×1 / 4×1 widgets.
+• Added reproducible Fastlane and F-Droid metadata integration.

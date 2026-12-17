@@ -16,3 +16,16 @@ __pycache__/
 .aistudio/
 .playwright-cli/
 dist-installer/
+
+# Firma móvil, credenciales de tiendas y artefactos de Fastlane
+*.jks
+*.keystore
+*.p8
+*.p12
+*.mobileprovision
+play-store-key.json
+**/fastlane/report.xml
+**/fastlane/Preview.html
+**/fastlane/screenshots/
+**/fastlane/test_output/
+**/vendor/bundle/

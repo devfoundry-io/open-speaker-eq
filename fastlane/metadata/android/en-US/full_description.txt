@@ -1,0 +1,19 @@
+OpenSpeaker EQ is a free, open-source (MIT code / CC BY 4.0 catalog) system-wide DSP equalizer built around real acoustic physics to protect compact speakers, soundbars, and headphones from digital clipping and mechanical over-excursion.
+
+100% OFFLINE WITH ZERO TELEMETRY
+• No user accounts, no ads, no external servers, and zero tracking.
+• Real-time system equalization powered by Android's native DynamicsProcessing engine (API 28+): 12-band PreEQ, 3-band multiband compressor (MBC), 10-band PostEQ, and protective peak limiter.
+
+ACOUSTIC SAFETY & DSP PIPELINE
+• Automatic Negative Pre-Gain (anti-clipping): computes strict headroom <= -(maxPeak + 1.0 dB) from the combined filter curve.
+• 24 dB/oct Butterworth High-Pass Filter (HPF) clamped to each transducer's safe minimum cutoff frequency (fMin).
+• Narrow resonance notch filters, Dynamic Safe Bass, and peak limiting.
+
+19 RMS-CALIBRATED ACOUSTIC PROFILES
+• 9 speaker profiles (compact passive-radiator portables, multimedia towers, soundbars, 2.0 desktop monitors, and party speakers) calibrated on conservative RMS power (W) and impedance (Ω)—never inflated PMPO numbers.
+• 10 generic headphone archetypes (Closed Over-Ear, On-Ear, Wired IEM, Chi-Fi Hybrid DD+BA, Silicone TWS, Semi-In-Ear TWS, Gaming, Open-Ear/Bone Conduction, Retro Foam, and USB-C Flat) featuring Fit & Seal compensation, <700 Hz Crossfeed, and 4.5–10 kHz De-Esser.
+
+NATIVE ANDROID FEATURES
+• Automatic Bluetooth device profile switching.
+• 1×1 and 4×1 home-screen widgets for instant toggle and profile control.
+• Full 10-band ISO manual EQ alongside safe hardware presets.

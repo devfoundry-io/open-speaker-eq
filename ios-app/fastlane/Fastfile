@@ -1,0 +1,128 @@
+require "fileutils"
+
+default_platform(:ios)
+
+def ios_root_dir
+  File.expand_path("..", __dir__)
+end
+
+def repo_root_dir
+  File.expand_path("../..", __dir__)
+end
+
+def sync_ios_resources!
+  speakers_src = File.join(repo_root_dir, "data", "speakers.json")
+  icons_src_dir = File.join(repo_root_dir, "web-pwa", "icons")
+
+  app_resources_dir = File.join(ios_root_dir, "OpenSpeakerEQ", "Resources")
+  appicon_dir = File.join(app_resources_dir, "Assets.xcassets", "AppIcon.appiconset")
+  ext_data_dir = File.join(ios_root_dir, "SafariExtension", "Resources", "data")
+  ext_icons_dir = File.join(ios_root_dir, "SafariExtension", "Resources", "icons")
+
+  FileUtils.mkdir_p(appicon_dir)
+  FileUtils.mkdir_p(ext_data_dir)
+  FileUtils.mkdir_p(ext_icons_dir)
+
+  if File.exist?(speakers_src)
+    FileUtils.cp(speakers_src, File.join(app_resources_dir, "speakers.json"))
+    FileUtils.cp(speakers_src, File.join(ext_data_dir, "speakers.json"))
+  end
+
+  %w[icon-48.png icon-128.png icon-192.png icon-512.png].each do |icon_name|
+    src_icon = File.join(icons_src_dir, icon_name)
+    FileUtils.cp(src_icon, File.join(ext_icons_dir, icon_name)) if File.exist?(src_icon)
+  end
+
+  icon_512 = File.join(icons_src_dir, "icon-512.png")
+  appicon_1024 = File.join(appicon_dir, "AppIcon-1024.png")
+  if File.exist?(icon_512) && !File.exist?(appicon_1024)
+    sh("sips", "-z", "1024", "1024", icon_512, "--out", appicon_1024)
+  end
+end
+
+platform :ios do
+  desc "Sincroniza recursos y genera OpenSpeakerEQ.xcodeproj mediante XcodeGen"
+  lane :generate_project do
+    sync_ios_resources!
+    Dir.chdir(ios_root_dir) do
+      sh("xcodegen", "generate", "--spec", "project.yml")
+    end
+  end
+
+  desc "Firma con Match, compila OpenSpeakerEQ y sube el build a TestFlight"
+  lane :beta do
+    setup_ci if ENV["CI"]
+
+    required_vars = %w[ASC_KEY_ID ASC_ISSUER_ID ASC_KEY_CONTENT MATCH_GIT_URL APPLE_TEAM_ID]
+    missing = required_vars.select { |var| ENV[var].to_s.strip.empty? }
+    unless missing.empty?
+      UI.user_error!("Faltan variables de entorno requeridas para iOS TestFlight: #{missing.join(', ')}")
+    end
+
+    api_key = app_store_connect_api_key(
+      key_id: ENV.fetch("ASC_KEY_ID"),
+      issuer_id: ENV.fetch("ASC_ISSUER_ID"),
+      key_content: ENV.fetch("ASC_KEY_CONTENT"),
+      is_key_content_base64: true,
+      in_house: false
+    )
+
+    generate_project
+
+    match(
+      type: "appstore",
+      readonly: true,
+      app_identifier: [
+        "io.devfoundry.openspeakereq",
+        "io.devfoundry.openspeakereq.SafariExtension"
+      ],
+      api_key: api_key
+    )
+
+    team_id = ENV.fetch("APPLE_TEAM_ID")
+    app_profile = ENV["sigh_io.devfoundry.openspeakereq_appstore_profile-name"]
+    ext_profile = ENV["sigh_io.devfoundry.openspeakereq.SafariExtension_appstore_profile-name"]
+
+    xcodeproj_path = File.join(ios_root_dir, "OpenSpeakerEQ.xcodeproj")
+
+    update_code_signing_settings(
+      path: xcodeproj_path,
+      use_automatic_signing: false,
+      targets: ["OpenSpeakerEQ"],
+      team_id: team_id,
+      code_sign_identity: "Apple Distribution",
+      profile_name: app_profile
+    )
+
+    update_code_signing_settings(
+      path: xcodeproj_path,
+      use_automatic_signing: false,
+      targets: ["OpenSpeakerSafariExtension"],
+      team_id: team_id,
+      code_sign_identity: "Apple Distribution",
+      profile_name: ext_profile
+    )
+
+    build_app(
+      project: xcodeproj_path,
+      scheme: "OpenSpeakerEQ",
+      configuration: "Release",
+      export_method: "app-store",
+      clean: true,
+      xcargs: "CODE_SIGNING_ALLOWED=YES CODE_SIGNING_REQUIRED=YES DEVELOPMENT_TEAM=#{team_id} CODE_SIGN_IDENTITY='Apple Distribution'",
+      export_options: {
+        signingStyle: "manual",
+        teamID: team_id,
+        provisioningProfiles: {
+          "io.devfoundry.openspeakereq" => app_profile,
+          "io.devfoundry.openspeakereq.SafariExtension" => ext_profile
+        }
+      }
+    )
+
+    upload_to_testflight(
+      api_key: api_key,
+      skip_waiting_for_build_processing: true
+    )
+  end
+end

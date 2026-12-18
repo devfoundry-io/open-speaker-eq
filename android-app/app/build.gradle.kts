@@ -15,8 +15,35 @@ android {
         versionName = "2.1.2"
     }
 
+    dependenciesInfo {
+        // Deshabilita el bloque de metadatos de dependencias encriptado de Google (requisito F-Droid)
+        includeInApk = false
+        includeInBundle = false
+    }
+
+    signingConfigs {
+        create("release") {
+            val storeFilePath = project.findProperty("android.injected.signing.store.file")?.toString()
+                ?: System.getenv("ANDROID_KEYSTORE_PATH")
+            if (!storeFilePath.isNullOrBlank()) {
+                storeFile = file(storeFilePath)
+                storePassword = project.findProperty("android.injected.signing.store.password")?.toString()
+                    ?: System.getenv("ANDROID_KEYSTORE_PASSWORD")
+                keyAlias = project.findProperty("android.injected.signing.key.alias")?.toString()
+                    ?: System.getenv("ANDROID_KEY_ALIAS")
+                keyPassword = project.findProperty("android.injected.signing.key.password")?.toString()
+                    ?: System.getenv("ANDROID_KEY_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
         release {
+            val hasReleaseSigning = !project.findProperty("android.injected.signing.store.file")?.toString().isNullOrBlank() ||
+                !System.getenv("ANDROID_KEYSTORE_PATH").isNullOrBlank()
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             isMinifyEnabled = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),

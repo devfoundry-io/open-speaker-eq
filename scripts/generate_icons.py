@@ -2,15 +2,17 @@
 """
 scripts/generate_icons.py
 Genera automáticamente todos los íconos oficiales de OpenSpeaker EQ para
-la Web PWA (web-pwa/icons/) y Android (android-app/app/src/main/res/)
-a partir de una única imagen maestra en assets/logo-master.png o assets/logo-master.jpg.
+la Web PWA (web-pwa/icons/), extensiones (browser-extension/icons/),
+Android (android-app/app/src/main/res/) y metadatos F-Droid / Google Play
+(fastlane/metadata/android/<locale>/images/) a partir de una única imagen
+maestra en assets/logo-master.png o assets/logo-master.jpg.
 """
 
 from pathlib import Path
 import sys
 
 try:
-    from PIL import Image, ImageDraw, ImageOps
+    from PIL import Image, ImageDraw, ImageFont, ImageOps
 except ImportError:
     print(
         "Error: Falta la librería 'Pillow'. Instálala con: python3 -m pip install pillow",
@@ -27,8 +29,45 @@ MASTER_CANDIDATES = (
 WEB_ICONS_DIR = ROOT_DIR / "web-pwa" / "icons"
 EXT_ICONS_DIR = ROOT_DIR / "browser-extension" / "icons"
 ANDROID_RES_DIR = ROOT_DIR / "android-app" / "app" / "src" / "main" / "res"
+FASTLANE_METADATA_DIR = ROOT_DIR / "fastlane" / "metadata" / "android"
 
 BG_COLOR_RGBA = (11, 17, 32, 255)  # #0B1120
+ACCENT_CYAN_RGBA = (56, 189, 248, 255)  # #38BDF8
+TEXT_PRIMARY_RGBA = (248, 250, 252, 255)  # #F8FAFC
+TEXT_MUTED_RGBA = (148, 163, 184, 255)  # #94A3B8
+
+FDROID_LOCALES = {
+    "en-US": (
+        "OpenSpeaker EQ",
+        "Offline DSP Equalizer & Acoustic Driver Protection",
+        "100% Local  ·  Zero Telemetry  ·  MIT Open Source",
+    ),
+    "es-ES": (
+        "OpenSpeaker EQ",
+        "Ecualizador DSP Offline y Protección Acústica",
+        "100 % Local  ·  Cero Telemetría  ·  Código Abierto MIT",
+    ),
+}
+
+FONT_CANDIDATES_BOLD = (
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+    "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
+    "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+    "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
+    "/System/Library/Fonts/Helvetica.ttc",
+    "C:/Windows/Fonts/segoeuib.ttf",
+    "C:/Windows/Fonts/arialbd.ttf",
+)
+
+FONT_CANDIDATES_REGULAR = (
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+    "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+    "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+    "/System/Library/Fonts/Supplemental/Arial.ttf",
+    "/System/Library/Fonts/Helvetica.ttc",
+    "C:/Windows/Fonts/segoeui.ttf",
+    "C:/Windows/Fonts/arial.ttf",
+)
 
 LEGACY_DENSITIES = {
     "mipmap-mdpi": 48,
@@ -118,6 +157,20 @@ def apply_circle_mask(img: Image.Image) -> Image.Image:
     return out
 
 
+def load_font(candidates: tuple[str, ...], size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+    for path_str in candidates:
+        font_path = Path(path_str)
+        if font_path.is_file():
+            try:
+                return ImageFont.truetype(str(font_path), size=size)
+            except OSError:
+                continue
+    try:
+        return ImageFont.load_default(size=size)
+    except TypeError:
+        return ImageFont.load_default()
+
+
 def generate_web_icons(master_rgba: Image.Image) -> None:
     WEB_ICONS_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -203,6 +256,80 @@ def generate_android_icons(master_rgba: Image.Image) -> None:
     header_logo.save(nodpi_dir / "app_logo_header.png", format="PNG")
 
 
+def build_feature_graphic(
+    master_rgba: Image.Image,
+    title: str,
+    subtitle: str,
+    tagline: str,
+) -> Image.Image:
+    width, height = 1024, 500
+    canvas = Image.new("RGBA", (width, height), BG_COLOR_RGBA)
+    overlay = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    ov_draw = ImageDraw.Draw(overlay)
+
+    # Halo radial sutil detrás del logotipo (#0EA5E9)
+    logo_cx, logo_cy = 212, height // 2
+    for radius, alpha in ((175, 16), (145, 24), (115, 32)):
+        ov_draw.ellipse(
+            [
+                (logo_cx - radius, logo_cy - radius),
+                (logo_cx + radius, logo_cy + radius),
+            ],
+            fill=(14, 165, 233, alpha),
+        )
+
+    # Barras ecualizadoras decorativas sutiles en la parte inferior derecha
+    bar_heights = (28, 52, 86, 64, 108, 74, 46, 92, 58, 34)
+    bar_w = 10
+    bar_gap = 12
+    bars_start_x = 368
+    bars_base_y = height - 44
+    for idx, bh in enumerate(bar_heights):
+        bx = bars_start_x + idx * (bar_w + bar_gap)
+        ov_draw.rounded_rectangle(
+            [(bx, bars_base_y - bh), (bx + bar_w, bars_base_y)],
+            radius=4,
+            fill=(56, 189, 248, 36),
+        )
+
+    canvas = Image.alpha_composite(canvas, overlay)
+    draw = ImageDraw.Draw(canvas)
+
+    # Logotipo redondeado a la izquierda
+    logo_size = 228
+    logo = resize_lanczos(master_rgba, logo_size)
+    if not has_transparent_corners(logo):
+        logo = apply_rounded_mask(logo, radius_ratio=0.22)
+    canvas.paste(logo, (logo_cx - logo_size // 2, logo_cy - logo_size // 2), logo)
+
+    # Tipografía principal
+    title_font = load_font(FONT_CANDIDATES_BOLD, 62)
+    subtitle_font = load_font(FONT_CANDIDATES_REGULAR, 24)
+    tagline_font = load_font(FONT_CANDIDATES_BOLD, 18)
+
+    text_x = 368
+    draw.text((text_x, 148), title, font=title_font, fill=TEXT_PRIMARY_RGBA)
+    draw.text((text_x, 226), subtitle, font=subtitle_font, fill=TEXT_MUTED_RGBA)
+    draw.rectangle([(text_x, 278), (text_x + 88, 282)], fill=ACCENT_CYAN_RGBA)
+    draw.text((text_x, 302), tagline, font=tagline_font, fill=ACCENT_CYAN_RGBA)
+
+    return canvas.convert("RGB")
+
+
+def generate_fdroid_assets(master_rgba: Image.Image) -> None:
+    icon_512 = resize_lanczos(master_rgba, 512)
+    if not has_transparent_corners(icon_512):
+        icon_512 = apply_rounded_mask(icon_512, radius_ratio=0.20)
+
+    for locale, (title, subtitle, tagline) in FDROID_LOCALES.items():
+        images_dir = FASTLANE_METADATA_DIR / locale / "images"
+        images_dir.mkdir(parents=True, exist_ok=True)
+
+        icon_512.save(images_dir / "icon.png", format="PNG")
+        feature = build_feature_graphic(master_rgba, title, subtitle, tagline)
+        feature.save(images_dir / "featureGraphic.png", format="PNG")
+
+
 def main() -> int:
     try:
         master_path = find_master_image()
@@ -215,8 +342,12 @@ def main() -> int:
 
     generate_web_icons(master_rgba)
     generate_android_icons(master_rgba)
+    generate_fdroid_assets(master_rgba)
 
-    print(f"OK: Íconos Web PWA y Android generados correctamente desde {master_path.relative_to(ROOT_DIR)}")
+    print(
+        "OK: Íconos Web PWA, Android y recursos gráficos F-Droid/Play "
+        f"generados correctamente desde {master_path.relative_to(ROOT_DIR)}"
+    )
     return 0
 
 

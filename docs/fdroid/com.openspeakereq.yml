@@ -1,0 +1,26 @@
+Categories:
+  - Multimedia
+License: MIT
+AuthorName: DevFoundry
+SourceCode: https://github.com/devfoundry-io/open-speaker-eq
+IssueTracker: https://github.com/devfoundry-io/open-speaker-eq/issues
+Changelog: https://github.com/devfoundry-io/open-speaker-eq/releases
+WebSite: https://devfoundry-io.github.io/open-speaker-eq/
+
+AutoName: OpenSpeaker EQ
+
+RepoType: git
+Repo: https://github.com/devfoundry-io/open-speaker-eq.git
+
+Builds:
+  - versionName: 2.1.2
+    versionCode: 20102
+    commit: v2.1.2
+    subdir: android-app/app
+    gradle:
+      - yes
+
+AutoUpdateMode: Version
+UpdateCheckMode: Tags
+CurrentVersion: 2.1.2
+CurrentVersionCode: 20102

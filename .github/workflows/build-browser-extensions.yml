@@ -25,10 +25,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Descargar repositorio
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Configurar Python para generar íconos
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.11"
 
@@ -123,14 +123,14 @@ jobs:
           test -f dist-extensions/OpenSpeaker-EQ-Firefox.zip
 
       - name: Subir OpenSpeaker-EQ-Chromium.zip
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: OpenSpeaker-EQ-Chromium
           path: dist-extensions/OpenSpeaker-EQ-Chromium.zip
           retention-days: 90
 
       - name: Subir OpenSpeaker-EQ-Firefox.zip
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: OpenSpeaker-EQ-Firefox
           path: dist-extensions/OpenSpeaker-EQ-Firefox.zip

@@ -1,0 +1,5 @@
+v2.1.3 (20103):
+• Doble distribución desde un único código base: flavors foss (com.openspeakereq.foss) y store (com.openspeakereq) para Google Play y F-Droid.
+• Empaquetado Windows MSIX (runFullTrust) con fallback seguro a %LOCALAPPDATA%\OpenSpeakerEQ en entornos de solo lectura.
+• Migración completa de todos los workflows de GitHub Actions a versiones nativas de Node.js 24.
+• Versión unificada del ecosistema v2.1.3 (versionCode 20103) sin telemetría ni DRM.

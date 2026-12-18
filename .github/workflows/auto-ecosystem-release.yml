@@ -39,12 +39,12 @@ jobs:
       prev_tag: ${{ steps.meta.outputs.prev_tag }}
     steps:
       - name: Descargar repositorio completo
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
       - name: Configurar Python 3.11
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.11"
 
@@ -139,7 +139,7 @@ jobs:
 
       - name: Subir fragmento de Release Notes
         if: steps.meta.outputs.should_release == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-notes-fragment
           path: release-meta/CHANGELOG_FRAGMENT.md
@@ -153,10 +153,10 @@ jobs:
     if: needs.prepare-and-validate.outputs.should_release == 'true'
     steps:
       - name: Descargar repositorio
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Configurar Python 3.11 con caché de pip
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.11"
           cache: "pip"
@@ -298,7 +298,7 @@ jobs:
           Get-ChildItem "dist-windows-release" | Select-Object Name, Length
 
       - name: Subir artefacto release-windows
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-windows
           path: dist-windows-release/*
@@ -312,15 +312,15 @@ jobs:
     if: needs.prepare-and-validate.outputs.should_release == 'true'
     steps:
       - name: Descargar repositorio
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Configurar Node.js 20
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: "20"
 
       - name: Configurar Python 3.11
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.11"
 
@@ -413,7 +413,7 @@ jobs:
           ls -lh dist-extensions/
 
       - name: Subir artefacto release-extensions
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-extensions
           path: dist-extensions/*
@@ -427,10 +427,10 @@ jobs:
     if: needs.prepare-and-validate.outputs.should_release == 'true'
     steps:
       - name: Descargar repositorio
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Configurar Python 3.11 para íconos y speakers.json
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.11"
 
@@ -442,7 +442,7 @@ jobs:
           cp data/speakers.json android-app/app/src/main/assets/speakers.json
 
       - name: Configurar JDK 17 (Temurin)
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: "temurin"
           java-version: "17"
@@ -458,7 +458,7 @@ jobs:
           "$SDKMANAGER" "platform-tools" "platforms;android-35" "build-tools;35.0.0"
 
       - name: Configurar Gradle 8.10.2
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v5
         with:
           gradle-version: "8.10.2"
           validate-wrappers: false
@@ -494,7 +494,7 @@ jobs:
           ls -lh dist-android/
 
       - name: Subir artefacto release-android
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-android
           path: dist-android/*
@@ -509,7 +509,7 @@ jobs:
     continue-on-error: true
     steps:
       - name: Descargar repositorio
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Instalar XcodeGen
         run: brew install xcodegen
@@ -596,7 +596,7 @@ jobs:
           ls -lh dist-ios/
 
       - name: Subir artefacto release-ios
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-ios
           path: dist-ios/*
@@ -610,10 +610,10 @@ jobs:
     if: needs.prepare-and-validate.outputs.should_release == 'true'
     steps:
       - name: Descargar repositorio
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Configurar Python 3.11
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.11"
 
@@ -670,7 +670,7 @@ jobs:
           ls -lh dist-web-catalog/
 
       - name: Subir artefacto release-web-catalog
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-web-catalog
           path: dist-web-catalog/*
@@ -693,7 +693,7 @@ jobs:
     steps:
 
       - name: Descargar artefactos compilados en ./dist-release/
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: release-*
           path: ./dist-release

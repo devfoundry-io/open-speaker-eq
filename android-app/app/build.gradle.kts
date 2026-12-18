@@ -11,8 +11,8 @@ android {
         applicationId = "com.openspeakereq"
         minSdk = 28
         targetSdk = 35
-        versionCode = 20102
-        versionName = "2.1.2"
+        versionCode = 20103
+        versionName = "2.1.3"
     }
 
     buildFeatures {

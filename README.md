@@ -16,12 +16,12 @@
   <p>
     <a href="LICENSE"><img src="https://img.shields.io/badge/Code-MIT-blue.svg" alt="MIT License" /></a>
     <a href="data/speakers.json"><img src="https://img.shields.io/badge/Data-CC%20BY%204.0-22C55E.svg" alt="Data License CC BY 4.0" /></a>
-    <a href="https://github.com/devfoundry-io/open-speaker-eq/releases/latest"><img src="https://img.shields.io/badge/Release-v2.1.2-38BDF8.svg" alt="Release v2.1.2" /></a>
+    <a href="https://github.com/devfoundry-io/open-speaker-eq/releases/latest"><img src="https://img.shields.io/badge/Release-v2.1.3-38BDF8.svg" alt="Release v2.1.3" /></a>
     <img src="https://img.shields.io/badge/Offline-100%25%20Local%20%C2%B7%20%240%20%C2%B7%200%20Telemetry%20%C2%B7%20%3C50MB%20RAM-0EA5E9.svg" alt="100% Offline, $0, Zero Telemetry, <50MB RAM" />
   </p>
   <p>
     <a href="https://devfoundry-io.github.io/open-speaker-eq/"><strong>🌐 Launch Web PWA</strong></a> ·
-    <a href="https://github.com/devfoundry-io/open-speaker-eq/releases/latest"><strong>⬇️ Download v2.1.2 (GitHub Releases)</strong></a>
+    <a href="https://github.com/devfoundry-io/open-speaker-eq/releases/latest"><strong>⬇️ Download v2.1.3 (GitHub Releases)</strong></a>
   </p>
 </div>
 

@@ -16,13 +16,13 @@
   <p>
     <a href="LICENSE"><img src="https://img.shields.io/badge/C%C3%B3digo-MIT-blue.svg" alt="Licencia de código: MIT" /></a>
     <a href="data/speakers.json"><img src="https://img.shields.io/badge/Datos-CC%20BY%204.0-22C55E.svg" alt="Licencia de datos: CC BY 4.0" /></a>
-    <a href="https://github.com/devfoundry-io/open-speaker-eq/releases/latest"><img src="https://img.shields.io/badge/Versi%C3%B3n-2.1.2-38BDF8.svg" alt="Versión 2.1.2" /></a>
+    <a href="https://github.com/devfoundry-io/open-speaker-eq/releases/latest"><img src="https://img.shields.io/badge/Versi%C3%B3n-2.1.3-38BDF8.svg" alt="Versión 2.1.3" /></a>
     <img src="https://img.shields.io/badge/Plataformas-Windows%2011%20%7C%20Web%20PWA%20%7C%20Browser%20Extensions%20%7C%20Android%20%7C%20iOS%2FiPadOS-38BDF8.svg" alt="Plataformas soportadas" />
     <img src="https://img.shields.io/badge/Privacidad-100%25%20Local%20%C2%B7%20%240%20%C2%B7%20%3C50MB%20RAM-0EA5E9.svg" alt="100% local, gratuito y ligero" />
   </p>
   <p>
     <a href="https://devfoundry-io.github.io/open-speaker-eq/"><strong>🌐 Abrir Web PWA</strong></a> ·
-    <a href="https://github.com/devfoundry-io/open-speaker-eq/releases/latest"><strong>⬇️ Descargar v2.1.2 (Releases)</strong></a>
+    <a href="https://github.com/devfoundry-io/open-speaker-eq/releases/latest"><strong>⬇️ Descargar v2.1.3 (Releases)</strong></a>
   </p>
 </div>
 
@@ -123,7 +123,7 @@ OpenSpeaker EQ v2.1 incorpora un conmutador superior **`[ Bocinas | Audífonos ]
 * **Comodidades de Interfaz:** Selector de perfiles por dispositivo WASAPI (`device_profiles.json`), asistente de calibración en 3 pasos, Mini-Consola flotante (*Always-on-Top*, `Ctrl+Shift+M`), Historial Deshacer/Rehacer (`Ctrl+Z` / `Ctrl+Y`), imán en `0.0 dB`, tooltips modernos y *Sleep Timer* (`15 / 30 / 60 min` con *fade-out* suave de 5 s).
 
 ### 🌐 App Web PWA (`web-pwa/`)
-* **Ejecución Local Inmediata:** Funciona en cualquier navegador moderno e incluye instalación offline completa (*Service Worker* Network-First, caché `openspeaker-eq-v2.1.2`).
+* **Ejecución Local Inmediata:** Funciona en cualquier navegador moderno e incluye instalación offline completa (*Service Worker* Network-First, caché `openspeaker-eq-v2.1.3`).
 * **Reproductor Local Hi-Fi:** Soporte para arrastrar y soltar archivos (`MP3`, `WAV`, `FLAC`, `OGG`, `M4A`, `AAC`, `OPUS`) con lista de reproducción *gapless* y controles de la `Media Session API`.
 * **Exportadores Universales y Código QR:** Exporta perfiles a **Equalizer APO (`.txt`)**, **EasyEffects (`.json`)** y **Wavelet/AutoEQ (`.txt`)**, comparte enlaces `#profile=...` y genera un **Código QR 100 % local en Canvas** para transferir ajustes al instante a PC o móvil.
 * **Pruebas Acústicas Avanzadas:** Ruido rosa, blanco, marrón, barrido logarítmico completo (`20 Hz–20 kHz`), prueba de fase estéreo y Solo/Mute por banda.

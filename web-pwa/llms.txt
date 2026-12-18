@@ -18,7 +18,7 @@
 ## Official Links & Licensing
 - Live Web App (PWA): https://devfoundry-io.github.io/open-speaker-eq/
 - Source Repository: https://github.com/devfoundry-io/open-speaker-eq
-- Latest Release Downloads (v2.1.2): https://github.com/devfoundry-io/open-speaker-eq/releases/latest
+- Latest Release Downloads (v2.1.3): https://github.com/devfoundry-io/open-speaker-eq/releases/latest
 - English Documentation: https://github.com/devfoundry-io/open-speaker-eq/blob/main/README.md
 - Spanish Documentation: https://github.com/devfoundry-io/open-speaker-eq/blob/main/README.es.md
 - Acoustic Data Catalog (`CC BY 4.0`): https://github.com/devfoundry-io/open-speaker-eq/blob/main/data/speakers.json

@@ -48,13 +48,6 @@
     "description": "Free open-source cross-platform DSP equalizer, headphone optimizer, and dual Bluetooth speaker sync (without echo or clock drift). Runs 100% offline with zero telemetry and <50 MB RAM across Windows 11 (standalone WASAPI loopback without Equalizer APO), Web PWA, Chrome/Firefox Extensions, Android, and iOS."
   }
   </script>
-  <script type="text/javascript">
-      (function(c,l,a,r,i,t,y){
-          c[a]=c[a]||function(){(c[a].q=c[a].q||[]).push(arguments)};
-          t=l.createElement(r);t.async=1;t.src="https://www.clarity.ms/tag/"+i;
-          y=l.getElementsByTagName(r)[0];y.parentNode.insertBefore(t,y);
-      })(window, document, "clarity", "script", "zv34btwjab");
-  </script>
 </head>
 <body>
   <!-- Barra superior fija (compacta <= 56px, siempre visible en las 4 pestañas) -->
@@ -1015,12 +1008,13 @@
       <div class="card-header-row card-header-wrap">
         <div>
           <span class="eyebrow">Ecosistema OpenSpeaker EQ v2.1.2</span>
-          <p class="help-text">100 % gratuito, sin conexión, sin telemetría y &lt; 50 MB RAM para Windows 11, Web PWA, Chrome/Firefox, Android e iOS.</p>
+          <p class="help-text">Apps locales (Windows 11, Android, iOS, extensiones y PWA offline): 100 % sin conexión, $0 y 0 telemetría (&lt; 50 MB RAM). Este sitio web usa Microsoft Clarity solo si aceptas la analítica opcional.</p>
         </div>
         <div class="links-row">
           <a class="link-btn" href="https://github.com/devfoundry-io/open-speaker-eq" target="_blank" rel="noopener noreferrer">GitHub</a>
           <a class="link-btn" href="https://github.com/devfoundry-io/open-speaker-eq/releases/latest" target="_blank" rel="noopener noreferrer">Descargar Apps (v2.1.2)</a>
           <a class="link-btn" href="./llms.txt">llms.txt</a>
+          <button id="openPrivacySettingsBtn" type="button" class="link-btn">Privacidad y cookies</button>
         </div>
       </div>
     </footer>
@@ -1065,11 +1059,27 @@
     </div>
   </dialog>
 
+  <!-- Aviso no bloqueante de privacidad y consentimiento opt-in para Microsoft Clarity -->
+  <div id="privacyConsentBanner" class="privacy-consent-banner" role="region" aria-label="Aviso de privacidad y cookies" hidden>
+    <div class="privacy-consent-copy">
+      <p class="privacy-consent-title">Privacidad clara</p>
+      <p class="privacy-consent-text">
+        Las apps de OpenSpeaker EQ (Windows, Android, iOS, extensiones y modo offline) funcionan <strong>100 % sin conexión y con 0 telemetría</strong>. Este sitio web usa <strong>Microsoft Clarity</strong> solo si aceptas la analítica opcional de uso (sin anuncios).
+      </p>
+      <p id="privacyConsentStatus" class="privacy-consent-status" aria-live="polite" hidden></p>
+    </div>
+    <div class="privacy-consent-actions">
+      <button id="privacyRejectBtn" type="button" class="privacy-btn">Rechazar</button>
+      <button id="privacyAcceptBtn" type="button" class="privacy-btn">Aceptar analítica</button>
+    </div>
+  </div>
+
   <script src="./js/eqCalculator.js"></script>
   <script src="./js/autoEqParser.js"></script>
   <script src="./js/audioEngine.js"></script>
   <script src="./js/micCalibrator.js"></script>
   <script src="./js/desktopBridge.js"></script>
   <script src="./js/app.js"></script>
+  <script src="./js/privacy-consent.js"></script>
 </body>
 </html>

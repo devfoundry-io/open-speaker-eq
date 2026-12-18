@@ -1750,3 +1750,116 @@ button:disabled {
   padding: 11px 12px;
 }
 
+/* ==========================================================================
+   Aviso de privacidad y consentimiento opt-in (Microsoft Clarity ConsentV2)
+   ========================================================================== */
+button.link-btn:focus-visible {
+  outline: 2px solid var(--accent-cyan);
+  outline-offset: 2px;
+}
+
+.privacy-consent-banner {
+  position: fixed;
+  left: 12px;
+  right: 12px;
+  bottom: calc(68px + env(safe-area-inset-bottom, 0px));
+  z-index: 50;
+  max-width: 960px;
+  margin: 0 auto;
+  padding: 14px 16px;
+  border-radius: 14px;
+  background-color: rgba(22, 32, 50, 0.98);
+  backdrop-filter: blur(12px);
+  border: 1px solid var(--border-card);
+  box-shadow: 0 12px 32px rgba(2, 6, 23, 0.55);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+@media (min-width: 768px) {
+  .privacy-consent-banner {
+    left: 24px;
+    right: 24px;
+    bottom: 16px;
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    gap: 20px;
+    padding: 14px 18px;
+  }
+}
+
+.privacy-consent-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.privacy-consent-title {
+  margin: 0;
+  font-size: 0.92rem;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.privacy-consent-text {
+  margin: 0;
+  font-size: 0.82rem;
+  line-height: 1.45;
+  color: var(--text-secondary);
+}
+
+.privacy-consent-text strong {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.privacy-consent-status {
+  margin: 2px 0 0;
+  font-size: 0.78rem;
+  color: var(--accent-cyan-hover);
+}
+
+.privacy-consent-actions {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.privacy-btn {
+  flex: 1 1 0;
+  min-height: 40px;
+  padding: 9px 14px;
+  border-radius: var(--radius-control);
+  border: 1px solid #475569;
+  background-color: var(--bg-control);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 0.84rem;
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease;
+}
+
+@media (min-width: 768px) {
+  .privacy-btn {
+    flex: 0 0 auto;
+    min-width: 148px;
+  }
+}
+
+.privacy-btn:hover {
+  border-color: var(--accent-cyan);
+  background-color: rgba(56, 189, 248, 0.12);
+  color: var(--accent-cyan-hover);
+}
+
+.privacy-btn:focus-visible {
+  outline: 2px solid var(--accent-cyan);
+  outline-offset: 2px;
+}

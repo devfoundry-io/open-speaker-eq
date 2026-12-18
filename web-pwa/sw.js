@@ -18,6 +18,7 @@ const CORE_ASSETS = [
   './js/micCalibrator.js',
   './js/desktopBridge.js',
   './js/app.js',
+  './js/privacy-consent.js',
   './icons/favicon.ico',
   './icons/favicon-32.png',
   './icons/apple-touch-icon.png',

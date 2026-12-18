@@ -470,13 +470,13 @@ jobs:
           cd android-app
           if [ -f gradlew ]; then
             chmod +x gradlew
-            ./gradlew :app:assembleDebug --no-daemon
+            ./gradlew :app:assembleFossRelease --no-daemon
           else
-            gradle :app:assembleDebug --no-daemon
+            gradle :app:assembleFossRelease --no-daemon
           fi
           cd ..
 
-          APK_FOUND=$(find android-app/app/build/outputs/apk -type f -name "*.apk" | head -n 1)
+          APK_FOUND=$(find android-app/app/build/outputs/apk/foss/release -type f -name "*.apk" | head -n 1)
           if [ -z "$APK_FOUND" ] || [ ! -f "$APK_FOUND" ]; then
             echo "ERROR: No se generó ningún archivo APK." >&2
             exit 1

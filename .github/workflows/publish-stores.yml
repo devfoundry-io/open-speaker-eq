@@ -11,6 +11,7 @@ on:
         options:
           - android-internal
           - android-production
+          - windows-msix
           - ios-testflight
           - all
       upload_metadata:
@@ -232,3 +233,109 @@ jobs:
         if: always()
         run: |
           rm -f "${RUNNER_TEMP}"/*.p8 "${RUNNER_TEMP}"/*.p12 "${RUNNER_TEMP}"/*.mobileprovision
+
+  package-windows-msix:
+    name: Empaquetar Windows MSIX (Microsoft Store)
+    runs-on: windows-latest
+    if: >-
+      github.event_name == 'release' ||
+      github.event.inputs.target == 'windows-msix' ||
+      github.event.inputs.target == 'all'
+    steps:
+      - name: Descargar repositorio
+        uses: actions/checkout@v4
+
+      - name: Configurar Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+          cache-dependency-path: "desktop-windows/requirements.txt"
+
+      - name: Instalar dependencias DSP y PyInstaller
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r desktop-windows/requirements.txt
+          pip install pyinstaller
+
+      - name: Generar ícono de Windows (.ico)
+        shell: pwsh
+        run: |
+          python desktop-windows/installer/build_icon.py
+          if (-not (Test-Path "desktop-windows/installer/app_icon.ico")) {
+            throw "No se generó desktop-windows/installer/app_icon.ico"
+          }
+
+      - name: Compilar aplicación autónoma con PyInstaller (--onedir --windowed)
+        shell: pwsh
+        run: |
+          python -m PyInstaller `
+            --onedir `
+            --windowed `
+            --noconfirm `
+            --clean `
+            --name "OpenSpeakerEQ" `
+            --icon "desktop-windows/installer/app_icon.ico" `
+            --add-data "data/speakers.json;data" `
+            --add-data "data/presets.json;data" `
+            --add-data "desktop-windows/installer/app_icon.ico;assets" `
+            --collect-all numpy `
+            --collect-all scipy `
+            --collect-all pyaudiowpatch `
+            --collect-all pycaw `
+            --collect-all comtypes `
+            --collect-all pystray `
+            --collect-all PIL `
+            --collect-all psutil `
+            --hidden-import=pycaw.pycaw `
+            --hidden-import=pystray._win32 `
+            --hidden-import=PIL.Image `
+            --hidden-import=PIL.ImageDraw `
+            --hidden-import=PIL.ImageTk `
+            --hidden-import=PIL._tkinter_finder `
+            --paths "desktop-windows/src" `
+            "desktop-windows/src/main.py"
+
+      - name: Verificar secretos de Microsoft Partner Center
+        shell: pwsh
+        env:
+          MSIX_IDENTITY_NAME: ${{ secrets.MSIX_IDENTITY_NAME }}
+          MSIX_PUBLISHER: ${{ secrets.MSIX_PUBLISHER }}
+          MSIX_PUBLISHER_DISPLAY_NAME: ${{ secrets.MSIX_PUBLISHER_DISPLAY_NAME }}
+        run: |
+          $missing = @()
+          if ([string]::IsNullOrWhiteSpace($env:MSIX_IDENTITY_NAME)) { $missing += "MSIX_IDENTITY_NAME" }
+          if ([string]::IsNullOrWhiteSpace($env:MSIX_PUBLISHER)) { $missing += "MSIX_PUBLISHER" }
+          if ([string]::IsNullOrWhiteSpace($env:MSIX_PUBLISHER_DISPLAY_NAME)) { $missing += "MSIX_PUBLISHER_DISPLAY_NAME" }
+          if ($missing.Count -gt 0) {
+            Write-Host "::notice::Secretos de Microsoft Partner Center faltantes ($($missing -join ', ')). Se continúa con placeholders por defecto."
+          }
+
+      - name: Generar paquete MSIX y checksum SHA-256
+        shell: pwsh
+        env:
+          MSIX_IDENTITY_NAME: ${{ secrets.MSIX_IDENTITY_NAME }}
+          MSIX_PUBLISHER: ${{ secrets.MSIX_PUBLISHER }}
+          MSIX_PUBLISHER_DISPLAY_NAME: ${{ secrets.MSIX_PUBLISHER_DISPLAY_NAME }}
+        run: |
+          $version = (Get-Content "VERSION" -Raw).Trim()
+          python desktop-windows/packaging/build_msix.py
+          $msixPath = "dist-msix\OpenSpeaker-EQ-v${version}-MicrosoftStore.msix"
+          if (-not (Test-Path $msixPath)) {
+            throw "No se generó el archivo MSIX esperado en $msixPath"
+          }
+          $hash = (Get-FileHash -Path $msixPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          $fileName = Split-Path $msixPath -Leaf
+          "$hash  $fileName" | Out-File -FilePath "${msixPath}.sha256" -Encoding ascii -NoNewline
+          Write-Host "SHA-256: $hash  $fileName"
+          Get-ChildItem -Path "dist-msix" | Format-Table Name, Length
+
+      - name: Subir artefacto store-windows-msix
+        uses: actions/upload-artifact@v4
+        with:
+          name: store-windows-msix
+          path: |
+            dist-msix/*.msix
+            dist-msix/*.sha256
+          retention-days: 14
+          if-no-files-found: error

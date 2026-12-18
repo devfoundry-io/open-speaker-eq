@@ -12,6 +12,7 @@ import copy
 import json
 import os
 import sys
+import tempfile
 import unicodedata
 from pathlib import Path
 from typing import Any
@@ -742,17 +743,67 @@ def _normalize_search_text(text: str) -> str:
     return "".join(ch for ch in norm if unicodedata.category(ch) != "Mn")
 
 
+def _is_msix_packaged() -> bool:
+    """Detecta si el ejecutable corre empaquetado como MSIX dentro de WindowsApps."""
+    if sys.platform != "win32":
+        return False
+    exe_str = str(getattr(sys, "executable", "") or "")
+    normalized = exe_str.replace("/", "\\").lower()
+    if "\\windowsapps\\" in normalized:
+        return True
+    try:
+        resolved = str(Path(exe_str).resolve()).replace("/", "\\").lower()
+        return "\\windowsapps\\" in resolved
+    except OSError:
+        return False
+
+
+def _ensure_writable_dir(candidate: Path) -> bool:
+    """Verifica con un archivo temporal si un directorio se puede crear y escribir."""
+    probe_file: Path | None = None
+    try:
+        candidate.mkdir(parents=True, exist_ok=True)
+        fd, raw_path = tempfile.mkstemp(prefix=".openspeakereq_write_", dir=str(candidate))
+        os.close(fd)
+        probe_file = Path(raw_path)
+        return True
+    except OSError:
+        return False
+    finally:
+        if probe_file is not None:
+            try:
+                probe_file.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
 def get_app_data_dir() -> Path:
-    """Devuelve %APPDATA%\\OpenSpeakerEQ en Windows o ~/.config/OpenSpeakerEQ en otros SO."""
+    """Devuelve %APPDATA%\\OpenSpeakerEQ (o %LOCALAPPDATA%\\OpenSpeakerEQ en MSIX/solo lectura) o ~/.config/OpenSpeakerEQ."""
+    candidates: list[Path] = []
     if sys.platform == "win32":
         appdata = os.environ.get("APPDATA")
-        base = Path(appdata) if appdata else (Path.home() / "AppData" / "Roaming")
+        local_appdata = os.environ.get("LOCALAPPDATA")
+        roaming_dir = (Path(appdata) if appdata else (Path.home() / "AppData" / "Roaming")) / "OpenSpeakerEQ"
+        local_dir = (Path(local_appdata) if local_appdata else (Path.home() / "AppData" / "Local")) / "OpenSpeakerEQ"
+
+        if _is_msix_packaged():
+            candidates.extend([local_dir, roaming_dir])
+        else:
+            candidates.extend([roaming_dir, local_dir])
     else:
         xdg = os.environ.get("XDG_CONFIG_HOME")
         base = Path(xdg) if xdg else (Path.home() / ".config")
-    target = base / "OpenSpeakerEQ"
-    target.mkdir(parents=True, exist_ok=True)
-    return target
+        candidates.append(base / "OpenSpeakerEQ")
+
+    candidates.append(Path(tempfile.gettempdir()) / "OpenSpeakerEQ")
+
+    for target in candidates:
+        if _ensure_writable_dir(target):
+            return target
+
+    fallback = candidates[0]
+    fallback.mkdir(parents=True, exist_ok=True)
+    return fallback
 
 
 def resolve_resource_path(relative_path: str) -> Path | None:

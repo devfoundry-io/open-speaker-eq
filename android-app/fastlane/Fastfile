@@ -53,10 +53,10 @@ def truthy_option?(value)
 end
 
 platform :android do
-  desc "Compila el APK release firmado de OpenSpeaker EQ (com.openspeakereq)"
+  desc "Compila el APK release FOSS de OpenSpeaker EQ (com.openspeakereq.foss)"
   lane :build_apk_release do
     gradle(
-      task: ":app:assembleRelease",
+      task: ":app:assembleFossRelease",
       project_dir: File.expand_path("..", __dir__),
       gradle_path: resolve_gradle_executable,
       flags: "--no-daemon",
@@ -66,10 +66,10 @@ platform :android do
     )
   end
 
-  desc "Compila el Android App Bundle (AAB) release firmado para Google Play"
+  desc "Compila el Android App Bundle (AAB) release firmado del flavor store para Google Play"
   lane :build_aab_release do
     gradle(
-      task: ":app:bundleRelease",
+      task: ":app:bundleStoreRelease",
       project_dir: File.expand_path("..", __dir__),
       gradle_path: resolve_gradle_executable,
       flags: "--no-daemon",
@@ -79,13 +79,15 @@ platform :android do
     )
   end
 
-  desc "Compila AAB firmado y lo sube al track internal de Google Play"
+  desc "Compila AAB firmado (store) y lo sube al track internal de Google Play"
   lane :deploy_internal do |options|
     upload_meta = truthy_option?(options[:upload_metadata] || ENV["UPLOAD_METADATA"])
     build_aab_release
 
+    expected_aab = File.expand_path("../app/build/outputs/bundle/storeRelease/app-store-release.aab", __dir__)
     aab_path = lane_context[SharedValues::GRADLE_AAB_OUTPUT_PATH]
-    UI.user_error!("No se encontró el archivo AAB compilado en GRADLE_AAB_OUTPUT_PATH.") if aab_path.to_s.empty? || !File.exist?(aab_path)
+    aab_path = expected_aab if aab_path.to_s.empty? || !File.exist?(aab_path)
+    UI.user_error!("No se encontró el archivo AAB del flavor store en: #{expected_aab}") unless File.exist?(aab_path)
 
     upload_to_play_store(
       package_name: "com.openspeakereq",

@@ -15,6 +15,26 @@ android {
         versionName = "2.1.2"
     }
 
+    buildFeatures {
+        buildConfig = true
+    }
+
+    flavorDimensions += "distribution"
+
+    productFlavors {
+        create("foss") {
+            dimension = "distribution"
+            applicationIdSuffix = ".foss"
+            buildConfigField("String", "DISTRIBUTION_CHANNEL", "\"foss\"")
+            resValue("string", "app_distribution_label", "OpenSpeaker EQ (FOSS)")
+        }
+        create("store") {
+            dimension = "distribution"
+            buildConfigField("String", "DISTRIBUTION_CHANNEL", "\"store\"")
+            resValue("string", "app_distribution_label", "OpenSpeaker EQ")
+        }
+    }
+
     dependenciesInfo {
         // Deshabilita el bloque de metadatos de dependencias encriptado de Google (requisito F-Droid)
         includeInApk = false

@@ -5,6 +5,8 @@
  */
 
 const CACHE_NAME = 'openspeaker-eq-v2.1.3';
+const CACHE_REVISION = 'fdroid1';
+const ACTIVE_CACHE = `${CACHE_NAME}-${CACHE_REVISION}`;
 
 const CORE_ASSETS = [
   './',
@@ -19,6 +21,7 @@ const CORE_ASSETS = [
   './js/desktopBridge.js',
   './js/app.js',
   './js/privacy-consent.js',
+  './js/android-foss.js',
   './icons/favicon.ico',
   './icons/favicon-32.png',
   './icons/apple-touch-icon.png',
@@ -31,7 +34,7 @@ const CORE_ASSETS = [
 self.addEventListener('install', (event) => {
   event.waitUntil(
     caches
-      .open(CACHE_NAME)
+      .open(ACTIVE_CACHE)
       .then((cache) =>
         Promise.allSettled(
           CORE_ASSETS.map((url) =>
@@ -50,7 +53,7 @@ self.addEventListener('activate', (event) => {
     caches
       .keys()
       .then((keys) =>
-        Promise.all(keys.filter((key) => key !== CACHE_NAME).map((key) => caches.delete(key)))
+        Promise.all(keys.filter((key) => key !== ACTIVE_CACHE).map((key) => caches.delete(key)))
       )
       .then(() => self.clients.claim())
   );
@@ -77,7 +80,12 @@ self.addEventListener('fetch', (event) => {
   }
 
   const requestUrl = new URL(event.request.url);
-  if (requestUrl.origin !== self.location.origin || isViteOrApiPath(requestUrl.pathname)) {
+  if (
+    requestUrl.origin !== self.location.origin ||
+    isViteOrApiPath(requestUrl.pathname) ||
+    requestUrl.pathname.includes('/fdroid/') ||
+    /\/fdroid$/.test(requestUrl.pathname)
+  ) {
     return;
   }
 
@@ -96,7 +104,7 @@ self.addEventListener('fetch', (event) => {
         .then((networkResponse) => {
           if (networkResponse && networkResponse.ok) {
             const copy = networkResponse.clone();
-            event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy)));
+            event.waitUntil(caches.open(ACTIVE_CACHE).then((cache) => cache.put(event.request, copy)));
           }
           return networkResponse;
         })
@@ -119,7 +127,7 @@ self.addEventListener('fetch', (event) => {
         .then((networkResponse) => {
           if (networkResponse && networkResponse.ok) {
             const copy = networkResponse.clone();
-            event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy)));
+            event.waitUntil(caches.open(ACTIVE_CACHE).then((cache) => cache.put(event.request, copy)));
           }
           return networkResponse;
         })

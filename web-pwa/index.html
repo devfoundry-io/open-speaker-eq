@@ -1004,6 +1004,73 @@
       </div>
     </section>
 
+    <section class="card android-foss-card" aria-labelledby="androidFossTitle">
+      <div class="android-foss-header">
+        <div class="android-foss-heading">
+          <span class="android-foss-icon-wrap" aria-hidden="true">
+            <svg class="android-foss-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+              <path d="M17.523 15.3414c-.5511 0-.9993-.4486-.9993-.9997s.4482-.9993.9993-.9993c.5511 0 .9993.4482.9993.9993.0001.5511-.4482.9997-.9993.9997m-11.046 0c-.5511 0-.9993-.4486-.9993-.9997s.4482-.9993.9993-.9993c.5511 0 .9993.4482.9993.9993 0 .5511-.4482.9997-.9993.9997m11.4045-6.02l1.9973-3.4592a.416.416 0 00-.1521-.5676.416.416 0 00-.5676.1521l-2.0223 3.503C15.5902 8.2439 13.8533 7.8508 12 7.8508s-3.5902.3931-5.1367 1.0989L4.841 5.4467a.4161.4161 0 00-.5677-.1521.4157.4157 0 00-.1521.5676l1.9973 3.4592C2.6889 11.1867.3432 14.6589 0 18.761h24c-.3435-4.1021-2.6892-7.5743-6.1185-9.4396" />
+            </svg>
+          </span>
+          <div>
+            <span class="eyebrow">Edición Libre · APK Firmado</span>
+            <h2 id="androidFossTitle" class="section-title">Android (FOSS)</h2>
+          </div>
+        </div>
+        <span class="android-foss-badge">100 % offline · 0 telemetría · Actualizaciones automáticas</span>
+      </div>
+
+      <p class="android-foss-description">
+        Recibe actualizaciones automáticas del APK firmado usando nuestro <strong>repositorio F-Droid propio</strong>
+        (compatible con F-Droid, Droid-ify y Neo Store) o mediante <strong>Obtainium</strong>, sin depender de tiendas cerradas.
+      </p>
+
+      <div class="android-foss-actions">
+        <a class="android-foss-cta" href="./fdroid/">
+          <svg class="btn-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+            <path d="M3 3h8v8H3V3zm2 2v4h4V5H5zm8-2h8v8h-8V3zm2 2v4h4V5h-4zM3 13h8v8H3v-8zm2 2v4h4v-4H5zm13-2h3v2h-3v-2zm-3 0h2v3h-2v-3zm3 3h3v2h-3v-2zm-3 3h2v2h-2v-2zm3 0h3v2h-3v-2zm-5-6h1v5h-1v-5z" />
+          </svg>
+          <span>Repositorio F-Droid (QR)</span>
+        </a>
+
+        <div class="android-foss-obtainium-group">
+          <a class="link-btn" href="obtainium://add/https://github.com/devfoundry-io/open-speaker-eq">
+            <svg class="btn-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+              <path d="M12 3a1 1 0 011 1v9.59l3.3-3.3a1 1 0 111.4 1.42l-5 5a1 1 0 01-1.4 0l-5-5a1 1 0 111.4-1.42l3.3 3.3V4a1 1 0 011-1zM5 19a1 1 0 011-1h12a1 1 0 110 2H6a1 1 0 01-1-1z" />
+            </svg>
+            <span>Abrir en Obtainium</span>
+          </a>
+          <button
+            id="copyObtainiumUrlBtn"
+            type="button"
+            class="btn-secondary android-foss-copy-btn"
+            data-copy-url="https://github.com/devfoundry-io/open-speaker-eq"
+            data-default-label="Copiar URL"
+            aria-label="Copiar URL del repositorio de GitHub para Obtainium"
+          >Copiar URL</button>
+        </div>
+      </div>
+
+      <div class="android-foss-meta-row">
+        <a
+          class="android-foss-direct-link"
+          href="https://github.com/devfoundry-io/open-speaker-eq/releases/latest"
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          <span>Descargar APK en GitHub Releases</span>
+          <svg class="btn-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+            <path d="M14 3h7v7h-2V6.41l-9.29 9.3-1.42-1.42 9.3-9.29H14V3zM5 5h6v2H7v10h10v-4h2v6H5V5z" />
+          </svg>
+        </a>
+        <p id="obtainiumCopyStatus" class="android-foss-copy-status" aria-live="polite"></p>
+      </div>
+
+      <p class="android-foss-footnote">
+        Nota: el paquete libre usa la variante <code>com.openspeakereq.foss</code> para convivir sin conflictos de firma junto a la edición oficial de Google Play (<code>com.openspeakereq</code>).
+      </p>
+    </section>
+
     <footer class="card" aria-label="Descargas multiplataforma y repositorio oficial">
       <div class="card-header-row card-header-wrap">
         <div>
@@ -1081,5 +1148,6 @@
   <script src="./js/desktopBridge.js"></script>
   <script src="./js/app.js"></script>
   <script src="./js/privacy-consent.js"></script>
+  <script src="./js/android-foss.js"></script>
 </body>
 </html>

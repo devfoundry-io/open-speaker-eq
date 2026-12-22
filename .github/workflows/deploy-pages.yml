@@ -10,6 +10,9 @@ on:
       - "scripts/generate_icons.py"
       - "assets/logo-master.png"
       - ".github/workflows/deploy-pages.yml"
+  workflow_run:
+    workflows: ["Update F-Droid Repo"]
+    types: [completed]
   workflow_dispatch:
 
 permissions:
@@ -25,6 +28,10 @@ jobs:
   build:
     name: Compilar y Validar _site (SEO/GEO/WAI-ARIA)
     runs-on: ubuntu-latest
+    if: >-
+      github.event_name == 'push' ||
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success')
     steps:
       - name: Descargar repositorio
         uses: actions/checkout@v7
@@ -123,13 +130,29 @@ jobs:
           )
           EOF
 
+      - name: Ensamblar _pages_dist con repositorio F-Droid opcional
+        run: |
+          rm -rf _pages_dist
+          mkdir -p _pages_dist
+          cp -r _site/. _pages_dist/
+
+          if git ls-remote --exit-code --heads origin fdroid-dist >/dev/null 2>&1; then
+            echo "Rama origin/fdroid-dist detectada; fusionando en _pages_dist/fdroid/..."
+            git fetch origin +refs/heads/fdroid-dist:refs/remotes/origin/fdroid-dist --depth=1
+            mkdir -p _pages_dist/fdroid
+            git archive origin/fdroid-dist | tar -x -C _pages_dist/fdroid
+            ls -lh _pages_dist/fdroid
+          else
+            echo "::notice::Rama origin/fdroid-dist aún no existe; se despliega únicamente la PWA."
+          fi
+
       - name: Configurar GitHub Pages
         uses: actions/configure-pages@v6
 
       - name: Subir artefacto de Pages
         uses: actions/upload-pages-artifact@v5
         with:
-          path: "_site"
+          path: "_pages_dist"
 
   deploy:
     name: Desplegar en GitHub Pages

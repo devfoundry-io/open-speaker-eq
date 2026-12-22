@@ -1,0 +1,202 @@
+name: Update F-Droid Repo
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      max_releases:
+        description: "Cantidad máxima de Releases FOSS recientes a indexar en F-Droid"
+        required: false
+        default: "2"
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: "fdroid-repo"
+  cancel-in-progress: false
+
+jobs:
+  build-and-publish-fdroid:
+    name: Generar y publicar repositorio F-Droid (rama fdroid-dist)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verificar secretos del keystore F-Droid
+        id: check_secrets
+        env:
+          FDROID_KEYSTORE_BASE64: ${{ secrets.FDROID_KEYSTORE_BASE64 }}
+          FDROID_KEYSTORE_PASSWORD: ${{ secrets.FDROID_KEYSTORE_PASSWORD }}
+          FDROID_KEY_ALIAS: ${{ secrets.FDROID_KEY_ALIAS }}
+          FDROID_KEY_PASSWORD: ${{ secrets.FDROID_KEY_PASSWORD }}
+        run: |
+          MISSING=""
+          for VAR_NAME in FDROID_KEYSTORE_BASE64 FDROID_KEYSTORE_PASSWORD FDROID_KEY_ALIAS FDROID_KEY_PASSWORD; do
+            eval "VAL=\${$VAR_NAME:-}"
+            if [ -z "$VAL" ]; then
+              MISSING="${MISSING}${MISSING:+, }${VAR_NAME}"
+            fi
+          done
+
+          if [ -n "$MISSING" ]; then
+            echo "::notice::Secretos del repositorio F-Droid faltantes (${MISSING}). Se requieren los 4 Secrets: FDROID_KEYSTORE_BASE64, FDROID_KEYSTORE_PASSWORD, FDROID_KEY_ALIAS, FDROID_KEY_PASSWORD. Se omite la actualización sin error."
+            echo "has_secrets=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_secrets=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Descargar repositorio
+        if: steps.check_secrets.outputs.has_secrets == 'true'
+        uses: actions/checkout@v7
+
+      - name: Configurar JDK 17 (Temurin)
+        if: steps.check_secrets.outputs.has_secrets == 'true'
+        uses: actions/setup-java@v6
+        with:
+          distribution: "temurin"
+          java-version: "17"
+
+      - name: Configurar Python 3.12
+        if: steps.check_secrets.outputs.has_secrets == 'true'
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Instalar fdroidserver, segno, Pillow y habilitar build-tools en PATH
+        if: steps.check_secrets.outputs.has_secrets == 'true'
+        run: |
+          python -m pip install --upgrade pip fdroidserver segno Pillow
+
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=${SDK_ROOT}" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=${SDK_ROOT}" >> "$GITHUB_ENV"
+
+          LATEST_BT=$(ls -1d "${SDK_ROOT}/build-tools/"* 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -z "$LATEST_BT" ]; then
+            SDKMANAGER="${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager"
+            yes | "$SDKMANAGER" --licenses > /dev/null || true
+            "$SDKMANAGER" "build-tools;35.0.0"
+            LATEST_BT="${SDK_ROOT}/build-tools/35.0.0"
+          fi
+
+          echo "build-tools habilitado: ${LATEST_BT}"
+          echo "${LATEST_BT}" >> "$GITHUB_PATH"
+
+      - name: Decodificar keystore F-Droid en RUNNER_TEMP (chmod 600)
+        if: steps.check_secrets.outputs.has_secrets == 'true'
+        env:
+          FDROID_KEYSTORE_BASE64: ${{ secrets.FDROID_KEYSTORE_BASE64 }}
+        run: |
+          KEYSTORE_FILE="${RUNNER_TEMP}/fdroid-repo.jks"
+          printf '%s' "$FDROID_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 -d > "$KEYSTORE_FILE"
+          chmod 600 "$KEYSTORE_FILE"
+          if [ ! -s "$KEYSTORE_FILE" ]; then
+            echo "ERROR: El archivo fdroid-repo.jks decodificado está vacío." >&2
+            exit 1
+          fi
+          echo "FDROID_KEYSTORE_PATH=${KEYSTORE_FILE}" >> "$GITHUB_ENV"
+
+      - name: Descargar APKs FOSS desde las últimas Releases publicadas
+        if: steps.check_secrets.outputs.has_secrets == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RAW_MAX_RELEASES: ${{ github.event.inputs.max_releases || '2' }}
+        run: |
+          if ! [[ "$RAW_MAX_RELEASES" =~ ^[1-9][0-9]*$ ]]; then
+            echo "ERROR: max_releases debe ser un entero positivo (recibido: '${RAW_MAX_RELEASES}')." >&2
+            exit 1
+          fi
+
+          APKS_DIR="${RUNNER_TEMP}/fdroid-apks"
+          rm -rf "$APKS_DIR"
+          mkdir -p "$APKS_DIR"
+
+          TAGS=$(gh release list \
+            --repo "${GH_REPO}" \
+            --exclude-drafts \
+            --exclude-pre-releases \
+            --limit "${RAW_MAX_RELEASES}" \
+            --json tagName \
+            --jq '.[].tagName')
+
+          if [ -z "$TAGS" ]; then
+            echo "ERROR: No se encontraron Releases publicadas en ${GH_REPO}." >&2
+            exit 1
+          fi
+
+          DOWNLOADED=0
+          while IFS= read -r TAG; do
+            [ -z "$TAG" ] && continue
+            TAG_DIR="${RUNNER_TEMP}/fdroid-dl-${TAG}"
+            rm -rf "$TAG_DIR"
+            mkdir -p "$TAG_DIR"
+            echo "Buscando APK en Release ${TAG}..."
+            if gh release download "$TAG" \
+              --repo "${GH_REPO}" \
+              --pattern "OpenSpeaker-EQ-v*-Android.apk" \
+              --dir "$TAG_DIR" 2>/dev/null; then
+              for APK in "${TAG_DIR}"/*.apk; do
+                if [ -s "$APK" ]; then
+                  cp "$APK" "${APKS_DIR}/$(basename "$APK")"
+                  DOWNLOADED=$((DOWNLOADED + 1))
+                  echo "  Descargado: $(basename "$APK")"
+                fi
+              done
+            else
+              echo "  Sin APK FOSS en ${TAG}, se omite."
+            fi
+            rm -rf "$TAG_DIR"
+          done <<< "$TAGS"
+
+          if [ "$DOWNLOADED" -eq 0 ]; then
+            echo "ERROR: No se descargó ningún APK válido (OpenSpeaker-EQ-v*-Android.apk) de las últimas ${RAW_MAX_RELEASES} Releases." >&2
+            exit 1
+          fi
+
+          ls -lh "$APKS_DIR"
+
+      - name: Generar repositorio F-Droid y página QR
+        if: steps.check_secrets.outputs.has_secrets == 'true'
+        env:
+          FDROID_KEYSTORE_PASSWORD: ${{ secrets.FDROID_KEYSTORE_PASSWORD }}
+          FDROID_KEY_ALIAS: ${{ secrets.FDROID_KEY_ALIAS }}
+          FDROID_KEY_PASSWORD: ${{ secrets.FDROID_KEY_PASSWORD }}
+        run: |
+          python scripts/build_fdroid_repo.py \
+            --work-dir "${RUNNER_TEMP}/fdroid-work" \
+            --apks-dir "${RUNNER_TEMP}/fdroid-apks" \
+            --out-dir "${RUNNER_TEMP}/fdroid-public"
+
+          if [ -e "${RUNNER_TEMP}/fdroid-public/config.yml" ] || find "${RUNNER_TEMP}/fdroid-public" -type f \( -name "*.jks" -o -name "*.keystore" \) | grep -q .; then
+            echo "ERROR: Archivo sensible detectado en fdroid-public." >&2
+            exit 1
+          fi
+
+          ls -lh "${RUNNER_TEMP}/fdroid-public"
+          ls -lh "${RUNNER_TEMP}/fdroid-public/repo"
+
+      - name: Publicar salida pública en rama huérfana fdroid-dist
+        if: steps.check_secrets.outputs.has_secrets == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          PUBLIC_DIR="${RUNNER_TEMP}/fdroid-public"
+          cd "$PUBLIC_DIR"
+          git init
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout --orphan fdroid-dist
+          git add -A
+          git commit -m "chore(fdroid): actualizar repositorio F-Droid automático"
+          git remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${GH_REPO}.git"
+          git push --force origin fdroid-dist
+
+      - name: Limpiar keystore y workspace temporal F-Droid
+        if: always()
+        run: |
+          rm -f "${RUNNER_TEMP}/fdroid-repo.jks"
+          rm -rf "${RUNNER_TEMP}/fdroid-work" "${RUNNER_TEMP}/fdroid-apks" "${RUNNER_TEMP}/fdroid-public"
+          rm -rf "${RUNNER_TEMP}"/fdroid-dl-*

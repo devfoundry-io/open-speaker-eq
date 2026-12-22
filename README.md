@@ -47,7 +47,7 @@ If you need a **WASAPI loopback equalizer for Windows 11 without Equalizer APO o
 | **Windows 11** (`desktop-windows/`) | WASAPI Loopback (`pyaudiowpatch`, `numpy`, `pycaw`) | System-wide + browser routing (**Opera GX**, Chrome, Edge, Firefox, Brave) + **Dual Sync (`0–400 ms`)**. | Standalone Inno Setup (`OpenSpeaker-EQ-Setup.exe`), no Equalizer APO needed. |
 | **Web PWA** (`web-pwa/`) | Web Audio API / `AudioWorklet` / `Media Session API` | Gapless local playback (`MP3`, `WAV`, `FLAC`, `OGG`, `M4A`, `AAC`, `OPUS`), mic calibrator, QR preset sharing, APO/EasyEffects/Wavelet export. | Live at [GitHub Pages](https://devfoundry-io.github.io/open-speaker-eq/) with offline Service Worker (`v12`). |
 | **Browser Extensions** (`browser-extension/`) | Manifest V3 (`tabCapture` + `offscreen` Chromium / `audioHook.js` Firefox) | Per-tab EQ on YouTube, Spotify Web, Twitch, Netflix, SoundCloud (0 AMO warnings, safe DOM nodes). | `OpenSpeaker-EQ-Chromium.zip` & `OpenSpeaker-EQ-Firefox.zip`. |
-| **Android 9–17** (`android-app/`) | `DynamicsProcessing` (`12-band PreEQ` + `3-band MBC` + `10-band PostEQ` + Limiter) | Global Android system EQ (API 28–35), Bluetooth auto-profile switching, Dynamic Safe Bass, `1×1` & `4×1` widgets. | Native `OpenSpeaker-EQ-Android.apk` via [Releases](https://github.com/devfoundry-io/open-speaker-eq/releases/latest). |
+| **Android 9–17** (`android-app/`) | `DynamicsProcessing` (`12-band PreEQ` + `3-band MBC` + `10-band PostEQ` + Limiter) | Global Android system EQ (API 28–35), Bluetooth auto-profile switching, Dynamic Safe Bass, `1×1` & `4×1` widgets. | Native `OpenSpeaker-EQ-Android.apk` via [Releases](https://github.com/devfoundry-io/open-speaker-eq/releases/latest), [F-Droid Repo](https://devfoundry-io.github.io/open-speaker-eq/fdroid/), or [Obtainium](https://github.com/ImranR98/Obtainium). |
 | **iOS / iPadOS** (`ios-app/`) | `AVAudioEngine`, `AVAudioUnitEQ`, `Accelerate.vDSP` + Safari Extension | Hi-Fi background local player (Files import + Lock Screen controls) + live Safari Web Extension for YouTube/web audio. | `OpenSpeaker-EQ-iOS-unsigned.ipa` (AltStore / SideStore / Sideloadly / Xcode). |
 
 ---
@@ -104,6 +104,7 @@ If you need a **WASAPI loopback equalizer for Windows 11 without Equalizer APO o
 ## 4. Quick Start & Downloads
 
 * **Direct Releases:** Download `OpenSpeaker-EQ-Setup.exe`, `OpenSpeaker-EQ-Chromium.zip`, `OpenSpeaker-EQ-Firefox.zip`, `OpenSpeaker-EQ-Android.apk`, and `OpenSpeaker-EQ-iOS-unsigned.ipa` from [GitHub Releases](https://github.com/devfoundry-io/open-speaker-eq/releases/latest).
+* **Android Auto-Updates (FOSS):** Add our self-hosted [F-Droid Repository](https://devfoundry-io.github.io/open-speaker-eq/fdroid/) (`fdroidrepos://` / QR) or track GitHub Releases directly with [Obtainium](https://github.com/ImranR98/Obtainium).
 * **Live Web PWA:** Open [https://devfoundry-io.github.io/open-speaker-eq/](https://devfoundry-io.github.io/open-speaker-eq/) or serve locally with `npx http-server web-pwa -p 3000`.
 * **Windows Source Run:**
   ```powershell

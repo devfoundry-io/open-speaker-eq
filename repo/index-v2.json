@@ -1,0 +1,124 @@
+{
+  "repo": {
+    "name": {
+      "en-US": "OpenSpeaker EQ (FOSS)"
+    },
+    "description": {
+      "en-US": "Repositorio oficial F-Droid de OpenSpeaker EQ. Actualizaciones automáticas y verificadas desde GitHub Releases (100 % offline, 0 telemetría)."
+    },
+    "icon": {
+      "en-US": {
+        "name": "/icons/repo-icon.png",
+        "sha256": "a2e73598d61f91953aa21732306825c52ba09bbb568a71734c0d03a9ea6d6147",
+        "size": 842
+      }
+    },
+    "address": "https://devfoundry-io.github.io/open-speaker-eq/fdroid/repo",
+    "timestamp": 1797977183000,
+    "categories": {
+      "fdroid-work": {
+        "name": {
+          "en-US": "fdroid-work"
+        }
+      }
+    }
+  },
+  "packages": {
+    "31d54e11c2cde0b9b04f8cd4ded3ed95805ba6861498d6a01ca3ca3e42cca770": {
+      "metadata": {
+        "added": 1797977183000,
+        "categories": [
+          "fdroid-work"
+        ],
+        "lastUpdated": 1797977183000,
+        "name": {
+          "en-US": "repo-icon"
+        }
+      },
+      "versions": {
+        "31d54e11c2cde0b9b04f8cd4ded3ed95805ba6861498d6a01ca3ca3e42cca770": {
+          "added": 1797977183000,
+          "file": {
+            "name": "/repo-icon.png",
+            "sha256": "31d54e11c2cde0b9b04f8cd4ded3ed95805ba6861498d6a01ca3ca3e42cca770",
+            "size": 175544
+          },
+          "manifest": {
+            "versionName": "31d54e1",
+            "versionCode": 0
+          }
+        }
+      }
+    },
+    "com.openspeakereq": {
+      "metadata": {
+        "added": 1797977183000,
+        "categories": [
+          "fdroid-work"
+        ],
+        "lastUpdated": 1797977183000,
+        "name": {
+          "en-US": "OpenSpeaker EQ"
+        },
+        "icon": {
+          "en-US": {
+            "name": "/icons/com.openspeakereq.20102.png",
+            "sha256": "78176283bbc4eb7cdc8f5f971df4417ad0ad1f16351d8e9e6de5496d2b9dc118",
+            "size": 3012
+          }
+        },
+        "preferredSigner": "5cad33e7e35f9deb5ffa539112fbc1d0038dffa31b51d69da29c462e807327d1"
+      },
+      "versions": {
+        "a6def3cc25fa58cc94aa47025a2dd7fba0fb82a3e870c31dd47c8e498838ea1a": {
+          "added": 1797977183000,
+          "file": {
+            "name": "/OpenSpeaker-EQ-v2.1.2-Android.apk",
+            "sha256": "a6def3cc25fa58cc94aa47025a2dd7fba0fb82a3e870c31dd47c8e498838ea1a",
+            "size": 13377235
+          },
+          "manifest": {
+            "versionName": "2.1.2",
+            "versionCode": 20102,
+            "usesSdk": {
+              "minSdkVersion": 28,
+              "targetSdkVersion": 35
+            },
+            "signer": {
+              "sha256": [
+                "5cad33e7e35f9deb5ffa539112fbc1d0038dffa31b51d69da29c462e807327d1"
+              ]
+            },
+            "usesPermission": [
+              {
+                "name": "android.permission.MODIFY_AUDIO_SETTINGS"
+              },
+              {
+                "name": "android.permission.RECORD_AUDIO"
+              },
+              {
+                "name": "android.permission.FOREGROUND_SERVICE"
+              },
+              {
+                "name": "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"
+              },
+              {
+                "name": "android.permission.POST_NOTIFICATIONS"
+              },
+              {
+                "name": "android.permission.BLUETOOTH",
+                "maxSdkVersion": 30
+              },
+              {
+                "name": "android.permission.BLUETOOTH_CONNECT"
+              },
+              {
+                "name": "com.openspeakereq.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"
+              }
+            ]
+          }
+        }
+      }
+    }
+  }
+}

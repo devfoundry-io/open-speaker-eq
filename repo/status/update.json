@@ -1,0 +1,42 @@
+{
+  "/etc/issue.net": "Ubuntu 26.04.1 LTS",
+  "antiFeatures": {},
+  "apksigner": "/usr/local/lib/android/sdk/build-tools/37.0.0/apksigner",
+  "archivePolicy0": [],
+  "commandLine": [
+    "/opt/hostedtoolcache/Python/3.12.16/x64/bin/fdroid update",
+    "--create-metadata",
+    "--pretty"
+  ],
+  "disabled": [],
+  "endTimestamp": 1797977187508,
+  "failedBuilds": {},
+  "jarsigner": "/opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64/bin/jarsigner",
+  "keytool": "/opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64/bin/keytool",
+  "needsUpdate": [
+    "31d54e11c2cde0b9b04f8cd4ded3ed95805ba6861498d6a01ca3ca3e42cca770",
+    "com.openspeakereq.foss",
+    "com.openspeakereq"
+  ],
+  "noPackages": [
+    "31d54e11c2cde0b9b04f8cd4ded3ed95805ba6861498d6a01ca3ca3e42cca770",
+    "com.openspeakereq.foss",
+    "com.openspeakereq"
+  ],
+  "noUpdateCheck": [
+    "31d54e11c2cde0b9b04f8cd4ded3ed95805ba6861498d6a01ca3ca3e42cca770",
+    "com.openspeakereq.foss",
+    "com.openspeakereq"
+  ],
+  "stages": {
+    "delete_disabled_builds": 1797977178280,
+    "index.make repo": 1797977183946,
+    "prepare_apps repo": 1797977183945,
+    "process_apks": 1797977178280,
+    "read_added_date_from_all_apks": 1797977183929,
+    "remove_apks": 1797977183916,
+    "scan_repo_files": 1797977183915
+  },
+  "startTimestamp": 1797977178000,
+  "subcommand": "update"
+}

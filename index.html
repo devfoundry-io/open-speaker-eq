@@ -1,0 +1,300 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>OpenSpeaker EQ — Repositorio F-Droid Oficial</title>
+  <meta name="description" content="Repositorio F-Droid propio de OpenSpeaker EQ (com.openspeakereq.foss) para actualizaciones automáticas y verificadas. 100 % offline, 0 telemetría." />
+  <meta name="theme-color" content="#0B1120" />
+  <link rel="icon" type="image/png" href="./repo/repo-icon.png" />
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0B1120;
+      --surface: #111827;
+      --surface-alt: #0F172A;
+      --border: #1E293B;
+      --text: #F8FAFC;
+      --muted: #94A3B8;
+      --accent: #38BDF8;
+      --accent-hover: #0EA5E9;
+      --ok: #22C55E;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      background: radial-gradient(circle at top, #132038 0%, var(--bg) 55%);
+      color: var(--text);
+      display: flex;
+      justify-content: center;
+      padding: 2rem 1rem 3rem;
+      line-height: 1.55;
+    }
+    main {
+      width: 100%;
+      max-width: 720px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      padding: 2rem;
+      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.45);
+    }
+    header {
+      display: flex;
+      align-items: center;
+      gap: 1rem;
+      margin-bottom: 1.5rem;
+    }
+    header img {
+      width: 64px;
+      height: 64px;
+      border-radius: 14px;
+      border: 1px solid var(--border);
+      flex-shrink: 0;
+    }
+    h1 {
+      margin: 0;
+      font-size: 1.5rem;
+      letter-spacing: -0.02em;
+    }
+    .subtitle {
+      margin: 0.2rem 0 0;
+      color: var(--muted);
+      font-size: 0.95rem;
+    }
+    .install-grid {
+      display: grid;
+      grid-template-columns: 196px 1fr;
+      gap: 1.5rem;
+      align-items: center;
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 1.25rem;
+      margin-bottom: 1.5rem;
+    }
+    .qr-box {
+      background: #FFFFFF;
+      padding: 0.65rem;
+      border-radius: 12px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .qr-box img {
+      width: 100%;
+      height: auto;
+      display: block;
+    }
+    .cta {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 100%;
+      padding: 0.85rem 1.2rem;
+      background: var(--accent);
+      color: #06131F;
+      font-weight: 700;
+      font-size: 1rem;
+      text-decoration: none;
+      border-radius: 10px;
+      transition: background 0.15s ease;
+    }
+    .cta:hover {
+      background: var(--accent-hover);
+    }
+    .hint {
+      margin: 0.75rem 0 0;
+      font-size: 0.88rem;
+      color: var(--muted);
+    }
+    .field {
+      margin-bottom: 1.1rem;
+    }
+    label {
+      display: block;
+      font-size: 0.82rem;
+      font-weight: 600;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      margin-bottom: 0.35rem;
+    }
+    .copy-row {
+      display: flex;
+      gap: 0.5rem;
+      align-items: stretch;
+    }
+    code.block {
+      flex: 1;
+      display: block;
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 0.7rem 0.85rem;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.84rem;
+      color: var(--text);
+      word-break: break-all;
+    }
+    button.copy-btn {
+      background: transparent;
+      color: var(--accent);
+      border: 1px solid var(--accent);
+      border-radius: 8px;
+      padding: 0 0.9rem;
+      font-weight: 600;
+      font-size: 0.85rem;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    button.copy-btn:hover {
+      background: rgba(56, 189, 248, 0.12);
+    }
+    button.copy-btn.copied {
+      color: var(--ok);
+      border-color: var(--ok);
+    }
+    details {
+      margin-top: 1.25rem;
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 0.75rem 1rem;
+      font-size: 0.9rem;
+    }
+    summary {
+      cursor: pointer;
+      font-weight: 600;
+      color: var(--text);
+    }
+    details ul {
+      margin: 0.65rem 0 0;
+      padding-left: 1.2rem;
+      color: var(--muted);
+    }
+    footer {
+      margin-top: 1.75rem;
+      padding-top: 1.1rem;
+      border-top: 1px solid var(--border);
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 0.75rem;
+      font-size: 0.88rem;
+      color: var(--muted);
+    }
+    footer a {
+      color: var(--accent);
+      text-decoration: none;
+    }
+    footer a:hover {
+      text-decoration: underline;
+    }
+    @media (max-width: 600px) {
+      main { padding: 1.35rem; }
+      .install-grid { grid-template-columns: 1fr; text-align: center; }
+      .qr-box { max-width: 210px; margin: 0 auto; }
+      .copy-row { flex-direction: column; }
+      button.copy-btn { padding: 0.65rem; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <img src="./repo/repo-icon.png" alt="Logo de OpenSpeaker EQ" width="64" height="64" />
+      <div>
+        <h1>OpenSpeaker EQ · Repositorio F-Droid</h1>
+        <p class="subtitle">Paquete FOSS <code>com.openspeakereq.foss</code> · 100 % offline · $0 · 0 telemetría</p>
+      </div>
+    </header>
+
+    <section class="install-grid" aria-label="Instalación rápida en F-Droid">
+      <div class="qr-box">
+        <img src="./qr.svg" alt="Código QR del repositorio F-Droid de OpenSpeaker EQ" width="180" height="180" />
+      </div>
+      <div>
+        <a class="cta" href="fdroidrepos://devfoundry-io.github.io/open-speaker-eq/fdroid/repo?fingerprint=71A07E5A8C4DC38BD7E630B307668AC1C2AF43B8FA56D8421A20925081116983">Añadir a F-Droid / Droid-ify / Neo Store</a>
+        <p class="hint">
+          Pulsa el botón desde tu Android o escanea el código QR dentro de <strong>F-Droid</strong>,
+          <strong>Droid-ify</strong> o <strong>Neo Store</strong> para recibir actualizaciones automáticas y verificadas.
+        </p>
+      </div>
+    </section>
+
+    <section aria-label="Datos manuales del repositorio">
+      <div class="field">
+        <label for="repo-url">URL del repositorio</label>
+        <div class="copy-row">
+          <code id="repo-url" class="block">https://devfoundry-io.github.io/open-speaker-eq/fdroid/repo</code>
+          <button type="button" class="copy-btn" data-copy="https://devfoundry-io.github.io/open-speaker-eq/fdroid/repo">Copiar URL</button>
+        </div>
+      </div>
+
+      <div class="field">
+        <label for="repo-fp">Huella digital SHA-256 (verificación de firma)</label>
+        <div class="copy-row">
+          <code id="repo-fp" class="block">71A0 7E5A 8C4D C38B D7E6 30B3 0766 8AC1 C2AF 43B8 FA56 D842 1A20 9250 8111 6983</code>
+          <button type="button" class="copy-btn" data-copy="71A07E5A8C4DC38BD7E630B307668AC1C2AF43B8FA56D8421A20925081116983">Copiar hex</button>
+        </div>
+      </div>
+    </section>
+
+    <details>
+      <summary>APKs incluidos en este índice (2)</summary>
+      <ul>
+        <li><code>OpenSpeaker-EQ-v2.1.2-Android.apk</code></li><li><code>OpenSpeaker-EQ-v2.1.3-Android.apk</code></li>
+      </ul>
+      <p class="hint">URL completa con huella: <code>https://devfoundry-io.github.io/open-speaker-eq/fdroid/repo?fingerprint=71A07E5A8C4DC38BD7E630B307668AC1C2AF43B8FA56D8421A20925081116983</code></p>
+    </details>
+
+    <footer>
+      <a href="../">&larr; Volver a la Web PWA de OpenSpeaker EQ</a>
+      <a href="https://github.com/devfoundry-io/open-speaker-eq/releases" target="_blank" rel="noopener noreferrer">GitHub Releases</a>
+    </footer>
+  </main>
+
+  <script>
+    (function () {
+      var buttons = document.querySelectorAll(".copy-btn");
+      buttons.forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          var value = btn.getAttribute("data-copy") || "";
+          var original = btn.textContent;
+          function markCopied() {
+            btn.textContent = "Copiado";
+            btn.classList.add("copied");
+            window.setTimeout(function () {
+              btn.textContent = original;
+              btn.classList.remove("copied");
+            }, 1800);
+          }
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(value).then(markCopied).catch(function () {
+              fallbackCopy(value, markCopied);
+            });
+          } else {
+            fallbackCopy(value, markCopied);
+          }
+        });
+      });
+      function fallbackCopy(text, done) {
+        var ta = document.createElement("textarea");
+        ta.value = text;
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        try {
+          document.execCommand("copy");
+          done();
+        } catch (_) {}
+        document.body.removeChild(ta);
+      }
+    })();
+  </script>
+</body>
+</html>

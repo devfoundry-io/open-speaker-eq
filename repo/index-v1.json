@@ -1,0 +1,102 @@
+{
+  "repo": {
+    "timestamp": 1797977183000,
+    "version": 20002,
+    "name": "OpenSpeaker EQ (FOSS)",
+    "icon": "repo-icon.png",
+    "address": "https://devfoundry-io.github.io/open-speaker-eq/fdroid/repo",
+    "description": "Repositorio oficial F-Droid de OpenSpeaker EQ. Actualizaciones autom\u00e1ticas y verificadas desde GitHub Releases (100 % offline, 0 telemetr\u00eda)."
+  },
+  "requests": {
+    "install": [],
+    "uninstall": []
+  },
+  "apps": [
+    {
+      "categories": [
+        "fdroid-work"
+      ],
+      "suggestedVersionCode": "2147483647",
+      "license": "Unknown",
+      "name": "OpenSpeaker EQ",
+      "added": 1797977183000,
+      "icon": "com.openspeakereq.20102.png",
+      "packageName": "com.openspeakereq",
+      "lastUpdated": 1797977183000
+    },
+    {
+      "categories": [
+        "fdroid-work"
+      ],
+      "suggestedVersionCode": "2147483647",
+      "license": "Unknown",
+      "name": "repo-icon",
+      "added": 1797977183000,
+      "packageName": "31d54e11c2cde0b9b04f8cd4ded3ed95805ba6861498d6a01ca3ca3e42cca770",
+      "lastUpdated": 1797977183000
+    }
+  ],
+  "packages": {
+    "31d54e11c2cde0b9b04f8cd4ded3ed95805ba6861498d6a01ca3ca3e42cca770": [
+      {
+        "added": 1797977183000,
+        "apkName": "repo-icon.png",
+        "hash": "31d54e11c2cde0b9b04f8cd4ded3ed95805ba6861498d6a01ca3ca3e42cca770",
+        "hashType": "sha256",
+        "packageName": "31d54e11c2cde0b9b04f8cd4ded3ed95805ba6861498d6a01ca3ca3e42cca770",
+        "size": 175544,
+        "versionName": "31d54e1"
+      }
+    ],
+    "com.openspeakereq": [
+      {
+        "added": 1797977183000,
+        "apkName": "OpenSpeaker-EQ-v2.1.2-Android.apk",
+        "hash": "a6def3cc25fa58cc94aa47025a2dd7fba0fb82a3e870c31dd47c8e498838ea1a",
+        "hashType": "sha256",
+        "minSdkVersion": 28,
+        "packageName": "com.openspeakereq",
+        "sig": "5453a1ce2bc5708d6e62b198858f164a",
+        "signer": "5cad33e7e35f9deb5ffa539112fbc1d0038dffa31b51d69da29c462e807327d1",
+        "size": 13377235,
+        "targetSdkVersion": 35,
+        "uses-permission": [
+          [
+            "android.permission.MODIFY_AUDIO_SETTINGS",
+            null
+          ],
+          [
+            "android.permission.RECORD_AUDIO",
+            null
+          ],
+          [
+            "android.permission.FOREGROUND_SERVICE",
+            null
+          ],
+          [
+            "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK",
+            null
+          ],
+          [
+            "android.permission.POST_NOTIFICATIONS",
+            null
+          ],
+          [
+            "android.permission.BLUETOOTH",
+            30
+          ],
+          [
+            "android.permission.BLUETOOTH_CONNECT",
+            null
+          ],
+          [
+            "com.openspeakereq.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
+            null
+          ]
+        ],
+        "versionCode": 20102,
+        "versionName": "2.1.2"
+      }
+    ]
+  }
+}

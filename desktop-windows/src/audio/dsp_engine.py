@@ -23,6 +23,7 @@ from dataclasses import dataclass
 import inspect
 import math
 import queue
+import re
 import threading
 import time
 import traceback
@@ -33,6 +34,7 @@ from audio.device_manager import (
     PORTAUDIO_LOCK,
     AudioDeviceInfo,
     are_same_physical_endpoint,
+    clear_wasapi_device_cache,
     com_thread_scope,
     configure_audio_logger,
     find_loopback_for_endpoint_name,
@@ -461,6 +463,204 @@ def _build_candidate_channels(channels: int) -> list[int]:
     return ordered or [2, 1]
 
 
+_PORTAUDIO_ERR_CODE_RE = re.compile(r"(-99\d\d)")
+_HANDS_FREE_TOKENS = ("hands-free", "handsfree", "ag audio", "manos libres")
+_LOOPBACK_SUFFIX_RE = re.compile(r"\s*\[loopback\]\s*$", re.IGNORECASE)
+
+
+def _portaudio_error_code(exc: BaseException | None) -> int | None:
+    """Extrae el código numérico de PortAudio (p. ej. -9996, -9997, -9999) de un OSError."""
+    if exc is None:
+        return None
+    errno_val = getattr(exc, "errno", None)
+    if isinstance(errno_val, int) and errno_val <= -9000:
+        return errno_val
+    args = getattr(exc, "args", ())
+    if args and isinstance(args[0], int) and args[0] <= -9000:
+        return args[0]
+    msg = str(exc)
+    match = _PORTAUDIO_ERR_CODE_RE.search(msg)
+    if match:
+        try:
+            return int(match.group(1))
+        except ValueError:
+            pass
+    low = msg.lower()
+    if "invalid device" in low:
+        return -9996
+    if "invalid sample rate" in low:
+        return -9997
+    if "invalid number of channels" in low:
+        return -9998
+    if "unanticipated host error" in low:
+        return -9999
+    return None
+
+
+def _is_device_unavailable_error(exc: BaseException | None) -> bool:
+    """True si la excepción corresponde a PortAudio -9996 (Invalid device)."""
+    return _portaudio_error_code(exc) == -9996
+
+
+def _is_hands_free_name(name: str) -> bool:
+    low = str(name or "").lower()
+    return any(tok in low for tok in _HANDS_FREE_TOKENS)
+
+
+def _normalize_fallback_name(name: str) -> str:
+    cleaned = _LOOPBACK_SUFFIX_RE.sub("", str(name or "")).strip().lower()
+    return " ".join(cleaned.split())
+
+
+def _names_match_with_mme_truncation(target_name: str, candidate_name: str) -> bool:
+    """
+    Compara nombres de dispositivos entre Host APIs (WASAPI -> DirectSound -> MME):
+      - Excluye estrictamente perfiles 'Hands-Free' / 'AG Audio' salvo que el
+        dispositivo original seleccionado por el usuario también sea Hands-Free.
+      - Acepta coincidencia normalizada exacta o coincidencia por prefijo de
+        >= 20–31 caracteres cuando MME trunca el nombre a 31 caracteres.
+    """
+    t_norm = _normalize_fallback_name(target_name)
+    c_norm = _normalize_fallback_name(candidate_name)
+    if not t_norm or not c_norm:
+        return False
+    if _is_hands_free_name(candidate_name) and not _is_hands_free_name(target_name):
+        return False
+    if t_norm == c_norm:
+        return True
+    if len(c_norm) < len(t_norm):
+        if len(t_norm) > 31 and 20 <= len(c_norm) <= 31 and t_norm.startswith(c_norm):
+            return True
+        if len(c_norm) >= 20 and c_norm == t_norm[:31].rstrip():
+            return True
+    elif len(t_norm) == 31 and c_norm.startswith(t_norm):
+        return True
+    return False
+
+
+def _format_device_unavailable_error(device_name: str, exc: BaseException | None = None) -> str:
+    """Genera el mensaje accionable en español cuando una salida falla con Error -9996."""
+    safe_name = str(device_name or "salida seleccionada").strip()
+    if exc is None or _is_device_unavailable_error(exc):
+        return (
+            f"No se pudo abrir la salida '{safe_name}' (Error -9996: dispositivo ocupado o no disponible). "
+            "Verifica que no esté asignada en Voicemeeter (A1/A2/A3), desactiva el 'Control exclusivo' "
+            "en Propiedades de Sonido de Windows, deshabilita el perfil 'Hands-Free' Bluetooth o prueba "
+            "desactivar la Salida Dual."
+        )
+    return f"No se pudo abrir la salida '{safe_name}': {exc}"
+
+
+def _find_output_fallback_candidates(
+    pa: Any,
+    target_dev: AudioDeviceInfo,
+) -> list[tuple[str, int, dict[str, Any]]]:
+    """
+    Busca la misma salida física en Host APIs de respaldo en orden estricto:
+      1) Windows DirectSound
+      2) MME
+    Ignora dispositivos loopback, sin canales de salida y perfiles Hands-Free
+    (a menos que el objetivo original también sea Hands-Free).
+    """
+    if pa is None or not (
+        hasattr(pa, "get_host_api_count")
+        and hasattr(pa, "get_host_api_info_by_index")
+        and hasattr(pa, "get_device_count")
+        and hasattr(pa, "get_device_info_by_index")
+    ):
+        return []
+
+    host_priority_map: dict[int, tuple[int, str]] = {}
+    try:
+        host_count = int(pa.get_host_api_count())
+    except Exception:
+        return []
+
+    for h_idx in range(host_count):
+        try:
+            h_info = pa.get_host_api_info_by_index(h_idx)
+        except Exception:
+            continue
+        h_name = str(h_info.get("name") or "").strip()
+        h_low = h_name.lower()
+        if "directsound" in h_low:
+            host_priority_map[h_idx] = (0, "Windows DirectSound")
+        elif h_low == "mme" or " mme" in h_low or h_low.startswith("mme"):
+            host_priority_map[h_idx] = (1, "MME")
+
+    if not host_priority_map:
+        return []
+
+    try:
+        dev_count = int(pa.get_device_count())
+    except Exception:
+        return []
+
+    target_norm = _normalize_fallback_name(target_dev.name)
+    target_ch = max(1, int(target_dev.max_output_channels or 2))
+    scored: list[tuple[tuple[int, int, int, int], str, int, dict[str, Any]]] = []
+
+    for idx in range(dev_count):
+        try:
+            raw = pa.get_device_info_by_index(idx)
+        except Exception:
+            continue
+        if not isinstance(raw, dict):
+            continue
+        host_idx = int(raw.get("hostApi", -1))
+        host_entry = host_priority_map.get(host_idx)
+        if host_entry is None:
+            continue
+        if bool(raw.get("isLoopbackDevice", False)):
+            continue
+        max_out_ch = int(raw.get("maxOutputChannels") or 0)
+        if max_out_ch < 1:
+            continue
+        cand_name = str(raw.get("name") or "").strip()
+        if not _names_match_with_mme_truncation(target_dev.name, cand_name):
+            continue
+        prio, api_label = host_entry
+        exact_rank = 0 if _normalize_fallback_name(cand_name) == target_norm else 1
+        ch_rank = 0 if max_out_ch >= target_ch else 1
+        scored.append(((prio, exact_rank, ch_rank, idx), api_label, int(idx), raw))
+
+    scored.sort(key=lambda item: item[0])
+    return [(api_label, dev_idx, raw) for _, api_label, dev_idx, raw in scored]
+
+
+def _safe_close_streams_and_pa(
+    pa: Any,
+    streams: Sequence[tuple[str, Any]],
+    *,
+    mark_inactive: bool = False,
+) -> None:
+    """
+    Detiene y cierra TODOS los streams abiertos ANTES de invocar pa.terminate().
+    Evita cierres abruptos o errores de PortAudio al re-enumerar dispositivos Bluetooth.
+    """
+    with PORTAUDIO_LOCK:
+        for label, stream in streams:
+            if stream is None:
+                continue
+            try:
+                if hasattr(stream, "stop_stream"):
+                    stream.stop_stream()
+            except Exception as exc:
+                log_audio(f"Error deteniendo stream de {label}: {exc}", "WARN")
+            try:
+                if hasattr(stream, "close"):
+                    stream.close()
+            except Exception as exc:
+                log_audio(f"Error cerrando stream de {label}: {exc}", "WARN")
+        if pa is not None:
+            try:
+                pa.terminate()
+            except Exception as exc:
+                log_audio(f"Error cerrando PyAudioWPatch: {exc}", "WARN")
+        if mark_inactive:
+            mark_portaudio_stream_inactive()
+
+
 def _open_stream_with_fallback(
     pa: Any,
     *,
@@ -473,9 +673,11 @@ def _open_stream_with_fallback(
     in_rate: int | None = None,
 ) -> tuple[Any, int, int, str]:
     """
-    Negocia automáticamente (rate, channels, sample_format) al abrir el stream WASAPI.
+    Negocia automáticamente (rate, channels, sample_format) al abrir el stream.
     Captura OSError (-9997 Invalid sample rate, -9998 Invalid number of channels, etc.)
-    y prueba la siguiente combinación candidata.
+    y prueba la siguiente combinación candidata. Si todas las combinaciones de la tasa
+    nativa devuelven -9996 (Invalid device), aborta inmediatamente las tasas alternativas
+    para nunca enmascarar el error raíz -9996 con un -9997 posterior.
     """
     candidate_rates = _build_candidate_rates(rate, is_input=is_input, in_rate=in_rate)
     candidate_channels = _build_candidate_channels(channels)
@@ -485,11 +687,15 @@ def _open_stream_with_fallback(
     )
 
     last_exc: Exception | None = None
+    root_device_exc: Exception | None = None
     direction = "entrada" if is_input else "salida"
 
-    for cand_rate in candidate_rates:
+    for rate_idx, cand_rate in enumerate(candidate_rates):
+        all_failed_invalid_device = True
+        rate_attempted = False
         for cand_ch in candidate_channels:
             for pa_fmt, fmt_name in format_candidates:
+                rate_attempted = True
                 kwargs: dict[str, Any] = {
                     "format": pa_fmt,
                     "channels": int(cand_ch),
@@ -516,18 +722,111 @@ def _open_stream_with_fallback(
                     )
                     return stream, int(cand_rate), int(cand_ch), fmt_name
                 except OSError as exc:
+                    err_code = _portaudio_error_code(exc)
                     last_exc = exc
+                    if err_code == -9996:
+                        if root_device_exc is None:
+                            root_device_exc = exc
+                    else:
+                        all_failed_invalid_device = False
                     log_audio(
                         f"Stream {direction} idx={device_index} rechazó {fmt_name} "
-                        f"({cand_rate} Hz, {cand_ch} ch): {exc}. Probando siguiente combinación...",
-                        "DEBUG" if "-9996" in str(exc) else "WARN",
+                        f"({cand_rate} Hz, {cand_ch} ch): {exc}"
+                        + ("." if (rate_idx == 0 and err_code == -9996) else ". Probando siguiente combinación..."),
+                        "DEBUG" if err_code == -9996 else "WARN",
                     )
 
+        if rate_attempted and all_failed_invalid_device and root_device_exc is not None:
+            remaining = candidate_rates[rate_idx + 1 :]
+            if remaining:
+                log_audio(
+                    f"Stream {direction} idx={device_index} devolvió Error -9996 (Invalid device) "
+                    f"en todas las combinaciones a {cand_rate} Hz; abortando tasas alternativas "
+                    f"{remaining} para preservar el error raíz.",
+                    "WARN",
+                )
+            raise root_device_exc
+
+    if root_device_exc is not None:
+        raise root_device_exc
     if last_exc is not None:
         raise last_exc
     raise RuntimeError(
         f"No se pudo abrir stream de {direction} idx={device_index} con ninguna combinación."
     )
+
+
+def _open_physical_output_with_host_fallback(
+    pa: Any,
+    target_dev: AudioDeviceInfo,
+    *,
+    label: str,
+    device_index: int,
+    channels: int,
+    rate: int,
+    frames_per_buffer: int,
+    stream_callback: Callable[..., Any] | None = None,
+    in_rate: int | None = None,
+) -> tuple[Any, int, int, str, str, int, str]:
+    """
+    Abre una salida física (A o B) intentando primero Windows WASAPI.
+    Solo ante errores -9996 (Invalid device) o -9999 (Unanticipated host error),
+    intenta abrir el mismo dispositivo físico vía Windows DirectSound y luego MME.
+    Nunca se usa para entradas Loopback (que permanecen estrictamente en WASAPI).
+    """
+    primary_api = str(target_dev.host_api_name or "Windows WASAPI")
+    try:
+        stream, actual_sr, actual_ch, fmt_name = _open_stream_with_fallback(
+            pa,
+            device_index=device_index,
+            channels=channels,
+            rate=rate,
+            is_input=False,
+            frames_per_buffer=frames_per_buffer,
+            stream_callback=stream_callback,
+            in_rate=in_rate,
+        )
+        return stream, actual_sr, actual_ch, fmt_name, primary_api, int(device_index), target_dev.name
+    except OSError as wasapi_exc:
+        err_code = _portaudio_error_code(wasapi_exc)
+        if err_code not in (-9996, -9999):
+            raise
+        candidates = _find_output_fallback_candidates(pa, target_dev)
+        if not candidates:
+            raise
+        log_audio(
+            f"Salida {label} '{target_dev.name}' falló en WASAPI ({err_code}); "
+            f"probando {len(candidates)} candidato(s) en DirectSound/MME...",
+            "WARN",
+        )
+        for api_label, cand_idx, cand_info in candidates:
+            cand_name = str(cand_info.get("name") or target_dev.name).strip()
+            raw_sr = cand_info.get("defaultSampleRate")
+            cand_rate = int(round(float(raw_sr))) if raw_sr and float(raw_sr) > 0 else int(rate or 48000)
+            cand_ch = max(1, int(cand_info.get("maxOutputChannels") or channels or 2))
+            try:
+                stream, actual_sr, actual_ch, fmt_name = _open_stream_with_fallback(
+                    pa,
+                    device_index=cand_idx,
+                    channels=cand_ch,
+                    rate=cand_rate,
+                    is_input=False,
+                    frames_per_buffer=frames_per_buffer,
+                    stream_callback=stream_callback,
+                    in_rate=in_rate,
+                )
+                log_audio(
+                    f"Salida {label} falló en WASAPI ({err_code}); usando fallback "
+                    f"{api_label} idx={cand_idx} ('{cand_name}') @ {actual_sr} Hz ({actual_ch} ch, {fmt_name})",
+                    "WARN",
+                )
+                return stream, actual_sr, actual_ch, fmt_name, api_label, int(cand_idx), cand_name
+            except OSError as fb_exc:
+                log_audio(
+                    f"Fallback {api_label} idx={cand_idx} ('{cand_name}') también rechazó salida {label}: {fb_exc}",
+                    "WARN",
+                )
+        raise wasapi_exc
 
 
 def _safe_stream_output_latency(stream: Any, default_sec: float = 0.020) -> float:
@@ -1383,6 +1682,10 @@ class NativeDspEngine:
         self._frames_played: int = 0
         self._last_error: str = ""
         self._last_error_details: str = ""
+        self._consecutive_fatal_failures: int = 0
+        self._next_allowed_start_ts: float = 0.0
+        self._active_output_host_api: str = "Windows WASAPI"
+        self._active_dual_host_api: str = "Windows WASAPI"
         self._same_endpoint_conflict: bool = False
         self._route_conflict: bool = False
         self._is_testing_speaker: bool = False
@@ -2317,8 +2620,24 @@ class NativeDspEngine:
         out_b_stream = None
         pa_marked_active = False
 
+        in_dev: AudioDeviceInfo | None = None
+        out_dev: AudioDeviceInfo | None = None
+        out_b_dev: AudioDeviceInfo | None = None
+        out_a_host_api = "Windows WASAPI"
+        out_b_host_api = "Windows WASAPI"
+
         with com_thread_scope():
             try:
+                now_ts = time.monotonic()
+                wait_backoff = self._next_allowed_start_ts - now_ts
+                if wait_backoff > 0.0:
+                    log_audio(
+                        f"Aplicando espera progresiva de {wait_backoff:.1f} s tras fallos consecutivos de audio...",
+                        "WARN",
+                    )
+                    if self._stop_event.wait(wait_backoff):
+                        return
+
                 log_audio("Iniciando motor WASAPI en modo callback...", "INFO")
                 in_dev, out_dev = self._resolve_stream_devices()
                 if in_dev is None or out_dev is None:
@@ -2381,43 +2700,53 @@ class NativeDspEngine:
                         pass
                     return
 
-                out_b_dev: AudioDeviceInfo | None = None
-                if self._dual_enabled:
+                def _resolve_dual_target(
+                    cur_in: AudioDeviceInfo,
+                    cur_out: AudioDeviceInfo,
+                    *,
+                    force_refresh_inputs: bool = False,
+                ) -> tuple[AudioDeviceInfo, AudioDeviceInfo | None, str]:
+                    if not self._dual_enabled:
+                        return cur_in, None, ""
                     sec_pref = str(self._secondary_device_name or "").strip()
                     out_b_candidate: AudioDeviceInfo | None = None
                     if sec_pref:
                         raw_b = resolve_output_device(sec_pref, physical_only=False)
-                        if raw_b is not None and are_same_physical_endpoint(raw_b, out_dev):
+                        if raw_b is not None and are_same_physical_endpoint(raw_b, cur_out):
                             out_b_candidate = raw_b
                         else:
                             out_b_candidate = resolve_secondary_output_device(
                                 sec_pref,
-                                primary_device=out_dev,
+                                primary_device=cur_out,
                                 physical_only=True,
                             )
-
-                    avail_inputs = list_input_devices(include_loopbacks=True, force_refresh=False)
+                    avail_inputs = list_input_devices(
+                        include_loopbacks=True,
+                        force_refresh=force_refresh_inputs,
+                    )
                     dual_res = resolve_dual_output_routing(
-                        in_dev,
-                        out_dev,
+                        cur_in,
+                        cur_out,
                         out_b_candidate,
                         dual_enabled=True,
                         available_inputs=avail_inputs,
                     )
-                    if dual_res.origin_reassigned and dual_res.input_device is not None:
-                        in_dev = dual_res.input_device
+                    new_in = (
+                        dual_res.input_device
+                        if (dual_res.origin_reassigned and dual_res.input_device is not None)
+                        else cur_in
+                    )
                     if not dual_res.ok:
                         log_audio(f"Salida Dual omitida por seguridad: {dual_res.message}", "WARN")
                         with self._telemetry_lock:
                             self._dual_error = dual_res.message or "Bocina B no disponible."
                             self._dual_active = False
-                        out_b_dev = None
-                        routing_warning = dual_res.message
-                    else:
-                        out_b_dev = dual_res.output_b
-                        routing_warning = dual_res.warning_msg
-                        with self._telemetry_lock:
-                            self._dual_error = ""
+                        return new_in, None, dual_res.message
+                    with self._telemetry_lock:
+                        self._dual_error = ""
+                    return new_in, dual_res.output_b, dual_res.warning_msg
+
+                in_dev, out_b_dev, routing_warning = _resolve_dual_target(in_dev, out_dev)
 
                 req_in_sr = int(in_dev.default_sample_rate)
                 req_out_sr = int(out_dev.default_sample_rate)
@@ -2449,74 +2778,165 @@ class NativeDspEngine:
                 )
                 self._notify_routing_resolved(in_dev, out_dev, out_b_dev, routing_warning)
 
-                with PORTAUDIO_LOCK:
-                    mark_portaudio_stream_active()
-                    pa_marked_active = True
-                    pa = pyaudio.PyAudio()
+                actual_in_sr = req_in_sr
+                actual_in_ch = req_in_ch
+                in_fmt_name = "float32"
+                actual_out_sr = req_out_sr
+                actual_out_ch = req_out_ch
+                out_fmt_name = "float32"
+                actual_out_b_sr = req_out_sr
+                actual_out_b_ch = req_out_ch
+                out_b_fmt_name = "float32"
+                in_is_f32 = True
+                out_is_f32 = True
+                lat_a_sec = 0.020
+                lat_b_sec = 0.0
+                dual_ready = False
 
-                    live_in_idx = resolve_live_device_index(pa, in_dev, is_input=True)
-                    in_stream, actual_in_sr, actual_in_ch, in_fmt_name = _open_stream_with_fallback(
-                        pa,
-                        device_index=live_in_idx,
-                        channels=req_in_ch,
-                        rate=req_in_sr,
-                        is_input=True,
-                        frames_per_buffer=self.block_frames,
-                        stream_callback=self._on_input_data,
-                    )
+                # Hasta 1 re-enumeración completa segura de PortAudio si una salida falla con -9996
+                for attempt in range(2):
+                    if attempt == 1:
+                        log_audio(
+                            "Re-enumerando dispositivos PortAudio (intento 2/2) tras Error -9996 "
+                            "para actualizar índices Bluetooth obsoletos...",
+                            "WARN",
+                        )
+                        _safe_close_streams_and_pa(
+                            pa,
+                            [("entrada", in_stream), ("salida A", out_stream), ("salida B", out_b_stream)],
+                            mark_inactive=pa_marked_active,
+                        )
+                        pa = None
+                        in_stream = None
+                        out_stream = None
+                        out_b_stream = None
+                        pa_marked_active = False
 
-                    live_out_idx = resolve_live_device_index(pa, out_dev, is_input=False)
-                    out_stream, actual_out_sr, actual_out_ch, out_fmt_name = _open_stream_with_fallback(
-                        pa,
-                        device_index=live_out_idx,
-                        channels=req_out_ch,
-                        rate=req_out_sr,
-                        is_input=False,
-                        frames_per_buffer=self.block_frames,
-                        stream_callback=self._on_output_data,
-                        in_rate=actual_in_sr,
-                    )
+                        clear_wasapi_device_cache()
+                        list_input_devices(include_loopbacks=True, force_refresh=True)
+                        list_output_devices(force_refresh=True)
+                        ref_in, ref_out = self._resolve_stream_devices()
+                        if ref_in is None or ref_out is None:
+                            raise OSError(-9996, f"Dispositivo '{out_dev.name}' no disponible tras re-enumerar")
+                        in_dev, out_dev = ref_in, ref_out
+                        in_dev, out_b_dev, _ = _resolve_dual_target(
+                            in_dev,
+                            out_dev,
+                            force_refresh_inputs=False,
+                        )
+                        req_in_sr = int(in_dev.default_sample_rate)
+                        req_out_sr = int(out_dev.default_sample_rate)
+                        req_in_ch = max(1, int(in_dev.max_input_channels))
+                        req_out_ch = max(1, int(out_dev.max_output_channels))
+                        with self._telemetry_lock:
+                            self._active_capture_label = in_dev.name
+                            self._active_output_label = out_dev.name
 
-                    in_is_f32 = in_fmt_name == "float32"
-                    out_is_f32 = out_fmt_name == "float32"
-                    lat_a_sec = _safe_stream_output_latency(out_stream, 0.020)
+                    with PORTAUDIO_LOCK:
+                        mark_portaudio_stream_active()
+                        pa_marked_active = True
+                        pa = pyaudio.PyAudio()
 
-                    actual_out_b_sr = actual_out_sr
-                    actual_out_b_ch = actual_out_ch
-                    out_b_fmt_name = out_fmt_name
-                    lat_b_sec = 0.0
-                    dual_ready = False
+                        # El origen Loopback permanece estrictamente en WASAPI (sin fallback DirectSound/MME)
+                        live_in_idx = resolve_live_device_index(pa, in_dev, is_input=True)
+                        in_stream, actual_in_sr, actual_in_ch, in_fmt_name = _open_stream_with_fallback(
+                            pa,
+                            device_index=live_in_idx,
+                            channels=req_in_ch,
+                            rate=req_in_sr,
+                            is_input=True,
+                            frames_per_buffer=self.block_frames,
+                            stream_callback=self._on_input_data,
+                        )
 
-                    if out_b_dev is not None:
+                        # Salida física A con preservación de -9996 y fallback WASAPI -> DirectSound -> MME
+                        live_out_idx = resolve_live_device_index(pa, out_dev, is_input=False)
                         try:
-                            live_b_idx = resolve_live_device_index(pa, out_b_dev, is_input=False)
-                            out_b_stream, actual_out_b_sr, actual_out_b_ch, out_b_fmt_name = _open_stream_with_fallback(
+                            (
+                                out_stream,
+                                actual_out_sr,
+                                actual_out_ch,
+                                out_fmt_name,
+                                out_a_host_api,
+                                _used_out_idx,
+                                _used_out_name,
+                            ) = _open_physical_output_with_host_fallback(
                                 pa,
-                                device_index=live_b_idx,
-                                channels=max(1, int(out_b_dev.max_output_channels)),
-                                rate=int(out_b_dev.default_sample_rate),
-                                is_input=False,
+                                out_dev,
+                                label="A",
+                                device_index=live_out_idx,
+                                channels=req_out_ch,
+                                rate=req_out_sr,
                                 frames_per_buffer=self.block_frames,
-                                stream_callback=self._on_output_b_data,
-                                in_rate=actual_out_sr,
+                                stream_callback=self._on_output_data,
+                                in_rate=actual_in_sr,
                             )
-                            lat_b_sec = _safe_stream_output_latency(out_b_stream, 0.025)
-                            dual_ready = True
-                            log_audio(
-                                f"Salida Dual activa -> Bocina B [{live_b_idx}] {out_b_dev.name} | "
-                                f"{actual_out_b_sr} Hz/{actual_out_b_ch} ch ({out_b_fmt_name})",
-                                "INFO",
-                            )
-                        except Exception as b_exc:
-                            log_audio(
-                                f"No se pudo abrir Bocina B '{out_b_dev.name}': {b_exc}. Continuando solo con Bocina A.",
-                                "WARN",
-                                exc_info=True,
-                            )
-                            out_b_stream = None
-                            with self._telemetry_lock:
-                                self._dual_error = f"Error abriendo Bocina B: {b_exc}"
-                                self._dual_degraded = True
+                        except OSError as out_exc:
+                            if _is_device_unavailable_error(out_exc) and attempt == 0:
+                                log_audio(
+                                    f"Salida A '{out_dev.name}' falló con -9996 incluso tras probar DirectSound/MME; "
+                                    "cerrando streams abiertos antes de re-enumerar PortAudio...",
+                                    "WARN",
+                                )
+                                continue
+                            raise
+
+                        in_is_f32 = in_fmt_name == "float32"
+                        out_is_f32 = out_fmt_name == "float32"
+                        lat_a_sec = _safe_stream_output_latency(out_stream, 0.020)
+
+                        actual_out_b_sr = actual_out_sr
+                        actual_out_b_ch = actual_out_ch
+                        out_b_fmt_name = out_fmt_name
+                        out_b_host_api = "Windows WASAPI"
+                        lat_b_sec = 0.0
+                        dual_ready = False
+
+                        if out_b_dev is not None:
+                            try:
+                                live_b_idx = resolve_live_device_index(pa, out_b_dev, is_input=False)
+                                (
+                                    out_b_stream,
+                                    actual_out_b_sr,
+                                    actual_out_b_ch,
+                                    out_b_fmt_name,
+                                    out_b_host_api,
+                                    used_b_idx,
+                                    used_b_name,
+                                ) = _open_physical_output_with_host_fallback(
+                                    pa,
+                                    out_b_dev,
+                                    label="B",
+                                    device_index=live_b_idx,
+                                    channels=max(1, int(out_b_dev.max_output_channels)),
+                                    rate=int(out_b_dev.default_sample_rate),
+                                    frames_per_buffer=self.block_frames,
+                                    stream_callback=self._on_output_b_data,
+                                    in_rate=actual_out_sr,
+                                )
+                                lat_b_sec = _safe_stream_output_latency(out_b_stream, 0.025)
+                                dual_ready = True
+                                log_audio(
+                                    f"Salida Dual activa -> Bocina B [{used_b_idx}] {used_b_name} "
+                                    f"({out_b_host_api}) | {actual_out_b_sr} Hz/{actual_out_b_ch} ch ({out_b_fmt_name})",
+                                    "INFO",
+                                )
+                            except Exception as b_exc:
+                                b_msg = (
+                                    _format_device_unavailable_error(out_b_dev.name, b_exc)
+                                    if _is_device_unavailable_error(b_exc)
+                                    else str(b_exc)
+                                )
+                                log_audio(
+                                    f"No se pudo abrir Salida Dual B '{out_b_dev.name}' tras fallback "
+                                    f"DirectSound/MME ({b_exc}). Degradando limpiamente y continuando solo con Salida A.",
+                                    "WARN",
+                                )
+                                out_b_stream = None
+                                with self._telemetry_lock:
+                                    self._dual_error = f"Salida Dual omitida: {b_msg}"
+                                    self._dual_degraded = True
+                        break
 
                 self._out_a_fifo.configure(
                     sample_rate_hz=actual_out_sr,
@@ -2561,8 +2981,10 @@ class NativeDspEngine:
                     self._in_is_float32 = in_is_f32
                     self._out_is_float32 = out_is_f32
                     self._out_b_is_float32 = out_b_fmt_name == "float32"
+                    self._active_output_host_api = out_a_host_api
+                    self._active_dual_host_api = out_b_host_api if dual_ready else ""
                     self._dual_active = dual_ready
-                    self._dual_degraded = False
+                    self._dual_degraded = bool(out_b_dev is not None and not dual_ready)
                     self._dual_output_label = out_b_dev.name if (dual_ready and out_b_dev) else ""
                     self._dual_latency_a_ms = lat_a_sec * 1000.0
                     self._dual_latency_b_ms = lat_b_sec * 1000.0
@@ -2655,6 +3077,8 @@ class NativeDspEngine:
 
                 with self._telemetry_lock:
                     self._stream_started_ts = time.monotonic()
+                    self._consecutive_fatal_failures = 0
+                    self._next_allowed_start_ts = 0.0
 
                 if self._bypassed:
                     self._set_status("bypass", "BYPASS A/B (Sonido original sin EQ)")
@@ -2724,36 +3148,38 @@ class NativeDspEngine:
                             self._set_status("ready", "Motor listo — reproduce audio en Windows")
 
             except Exception as exc:
-                tb = traceback.format_exc()
-                short_reason = str(exc).strip() or exc.__class__.__name__
-                with self._telemetry_lock:
-                    self._last_error = short_reason
-                    self._last_error_details = f"{exc}\n{tb}"
-                self._set_status("error", f"Error de motor: {short_reason}")
-                log_audio(f"Excepción fatal en _stream_worker: {exc}\n{tb}", "ERROR")
+                if _is_device_unavailable_error(exc):
+                    failed_out_name = (
+                        out_dev.name
+                        if out_dev is not None
+                        else (self._output_device_name or "salida seleccionada")
+                    )
+                    user_msg = _format_device_unavailable_error(failed_out_name, exc)
+                    with self._telemetry_lock:
+                        self._consecutive_fatal_failures += 1
+                        backoff_sec = min(8.0, float(2 ** min(3, self._consecutive_fatal_failures - 1)))
+                        self._next_allowed_start_ts = time.monotonic() + backoff_sec
+                        self._last_error = user_msg
+                        self._last_error_details = f"{user_msg}\n[{exc}]"
+                    self._set_status("error", user_msg)
+                    log_audio(user_msg, "ERROR")
+                else:
+                    tb = traceback.format_exc()
+                    short_reason = str(exc).strip() or exc.__class__.__name__
+                    with self._telemetry_lock:
+                        self._consecutive_fatal_failures += 1
+                        backoff_sec = min(8.0, float(2 ** min(3, self._consecutive_fatal_failures - 1)))
+                        self._next_allowed_start_ts = time.monotonic() + backoff_sec
+                        self._last_error = short_reason
+                        self._last_error_details = f"{exc}\n{tb}"
+                    self._set_status("error", f"Error de motor: {short_reason}")
+                    log_audio(f"Excepción fatal en _stream_worker: {exc}\n{tb}", "ERROR")
             finally:
-                with PORTAUDIO_LOCK:
-                    for label, stream in (
-                        ("entrada", in_stream),
-                        ("salida A", out_stream),
-                        ("salida B", out_b_stream),
-                    ):
-                        if stream is not None:
-                            try:
-                                stream.stop_stream()
-                            except Exception as exc:
-                                log_audio(f"Error deteniendo stream de {label}: {exc}", "WARN")
-                            try:
-                                stream.close()
-                            except Exception as exc:
-                                log_audio(f"Error cerrando stream de {label}: {exc}", "WARN")
-                    if pa is not None:
-                        try:
-                            pa.terminate()
-                        except Exception as exc:
-                            log_audio(f"Error cerrando PyAudioWPatch: {exc}", "WARN")
-                    if pa_marked_active:
-                        mark_portaudio_stream_inactive()
+                _safe_close_streams_and_pa(
+                    pa,
+                    [("entrada", in_stream), ("salida A", out_stream), ("salida B", out_b_stream)],
+                    mark_inactive=pa_marked_active,
+                )
                 with self._telemetry_lock:
                     self._stream_started_ts = 0.0
 
